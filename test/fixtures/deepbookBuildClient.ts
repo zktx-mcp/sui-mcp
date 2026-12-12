@@ -21,6 +21,9 @@ export function createDeepbookBuildClient(input: {
   coinBalances?: Record<string, string>;
   gasPayments?: GrpcTypes.ObjectReference[];
   sharedObjectIds?: string[];
+  // Node-resolved expiration. Default: NONE with gas objects, VALID_DURING
+  // with an empty gas payment. The SDK applies it only when none was set.
+  expiration?: GrpcTypes.TransactionExpiration | undefined;
 }) {
   const client = new SuiGrpcClient({ network: "mainnet", baseUrl: "https://unused.invalid" });
   const balanceFor = (coinType: string) => ({
@@ -56,13 +59,22 @@ export function createDeepbookBuildClient(input: {
     }
     transaction.gasPayment = { owner: transaction.sender!, price: 1n, budget: transaction.gasPayment!.budget!,
       objects: input.gasPayments ?? [{ objectId: gasCoinId, version: 1n, digest: "7".repeat(44) }] };
-    transaction.expiration = transaction.gasPayment.objects.length === 0
+    transaction.expiration = input.expiration ? structuredClone(input.expiration) : transaction.gasPayment.objects.length === 0
       ? { kind: GrpcTypes.TransactionExpiration_TransactionExpirationKind.VALID_DURING,
           minEpoch: 1n, epoch: 2n, chain: input.expectedChainIdentifier, nonce: 7 }
       : { kind: GrpcTypes.TransactionExpiration_TransactionExpirationKind.NONE };
     return Promise.resolve({ response: { transaction: { transaction, effects: { status: input.buildFailure ? { success: false, error: input.buildFailure } : { success: true } } } } }) as never;
   });
   return client;
+}
+
+// A gRPC VALIDITY expiration as a node returns it: an epoch window plus an
+// optional proposer restriction for one committee epoch.
+export function validityExpiration(input: { chain: string; minEpoch?: bigint; maxEpoch?: bigint; nonce?: number;
+  allowedProposers?: { epoch: bigint; proposers: readonly number[] } | undefined }): GrpcTypes.TransactionExpiration {
+  return { kind: GrpcTypes.TransactionExpiration_TransactionExpirationKind.VALIDITY,
+    minEpoch: input.minEpoch ?? 1n, epoch: input.maxEpoch ?? 2n, chain: input.chain, nonce: input.nonce ?? 7,
+    ...(input.allowedProposers ? { allowedProposers: { epoch: input.allowedProposers.epoch, proposers: [...input.allowedProposers.proposers] } } : {}) };
 }
 
 // The declared coin catalog is independent of transactions returned by the SDK.

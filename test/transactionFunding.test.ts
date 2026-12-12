@@ -8,11 +8,11 @@ import { describe, expect, it, vi } from "vitest";
 import { Transaction } from "@mysten/sui/transactions";
 import { bcs, TypeTagSerializer } from "@mysten/sui/bcs";
 import { deriveDynamicFieldID, fromBase58, fromHex, normalizeSuiAddress, SUI_TYPE_ARG, toBase58, toHex } from "@mysten/sui/utils";
-import { describeTransactionFunding, readTransactionFunding, transactionFundingEvidenceSchema } from "../src/core/action/transactionFunding.js";
+import { assertTransactionFundingMatches, describeTransactionFunding, readTransactionFunding, transactionFundingEvidenceSchema, TransactionFundingError } from "../src/core/action/transactionFunding.js";
 import { createTransactionObjectOwnershipProducer } from "../src/core/action/transactionObjectOwnershipProducer.js";
 import { createReviewTimeSimulationProducer } from "../src/core/action/reviewTimeSimulationEvidence.js";
 import { createSuccessfulReviewTimeSimulationClient } from "./fixtures/reviewTimeSimulation.js";
-import { createDeepbookBuildClient, buildFixtureCoin, BUILD_CHAIN } from "./fixtures/deepbookBuildClient.js";
+import { createDeepbookBuildClient, buildFixtureCoin, BUILD_CHAIN, validityExpiration } from "./fixtures/deepbookBuildClient.js";
 import { InMemoryLocalTransactionMaterialStore } from "../src/core/session/transactionMaterialStore.js";
 
 const account = normalizeSuiAddress("0xa");
@@ -34,12 +34,21 @@ function reservedRef(amount: bigint, epoch = 1, owner = account) {
   return { objectId: normalizeSuiAddress(toHex(masked)), version: 0n, digest: toBase58(payload) };
 }
 
-async function material(mode: "objects" | "address" | "mixed" | "address_input_object_gas" | "object_input_address_gas", balance = "1000000000", expirationEpoch?: number | string) {
+type FundingMode = "objects" | "address" | "mixed" | "address_input_object_gas" | "object_input_address_gas";
+
+async function material(mode: FundingMode, balance = "1000000000", expirationEpoch?: number | string, nodeExpiration?: GrpcTypes.TransactionExpiration) {
+  const built = await builtMaterial(mode, balance, expirationEpoch, nodeExpiration);
+  return { ...built, description: describeTransactionFunding(Transaction.from(built.bytes).getData(), account, BUILD_CHAIN) };
+}
+
+// Real SDK build and stored material, without the product's funding description.
+async function builtMaterial(mode: FundingMode, balance = "1000000000", expirationEpoch?: number | string, nodeExpiration?: GrpcTypes.TransactionExpiration) {
   const address = mode === "objects" ? "0" : mode === "mixed" ? "100000000" : balance;
   const coins = mode === "address" ? "0" : mode === "mixed" ? "250000000" : "1000000000";
   const client = createDeepbookBuildClient({ expectedChainIdentifier: BUILD_CHAIN,
     addressBalances: { [SUI_TYPE_ARG]: address }, coinBalances: { [SUI_TYPE_ARG]: coins },
-    gasPayments: mode === "address" || mode === "object_input_address_gas" ? [] : mode === "mixed" ? [reservedRef(100000000n), gasRef] : [gasRef] });
+    gasPayments: mode === "address" || mode === "object_input_address_gas" ? [] : mode === "mixed" ? [reservedRef(100000000n), gasRef] : [gasRef],
+    expiration: nodeExpiration });
   const tx = new Transaction(); tx.setSender(account); tx.setGasBudget(50000000n);
   if (expirationEpoch !== undefined) tx.setExpiration({ Epoch: expirationEpoch });
   tx.moveCall({ target: "0x2::clock::timestamp_ms", arguments: [tx.object(clock)] });
@@ -52,7 +61,12 @@ async function material(mode: "objects" | "address" | "mixed" | "address_input_o
   const result = await createDeepbookSwapTransactionMaterialDigestProducer({ materialStore: store })({ materialHandle: handle, now });
   if (result.status !== "completed") throw new Error("Material digest missing");
   const digest = result.evidence;
-  return { client, bytes, store, handle, digest, description: describeTransactionFunding(Transaction.from(bytes).getData(), account, BUILD_CHAIN) };
+  return { client, bytes, store, handle, digest };
+}
+
+function fundingErrorKind(run: () => unknown): string | undefined {
+  try { run(); } catch (error) { return error instanceof TransactionFundingError ? error.kind : "untyped"; }
+  return undefined;
 }
 
 const objects = { getObject: vi.fn(async ({ objectId }: { objectId: string }) => ({ object: { objectId,
@@ -60,7 +74,7 @@ const objects = { getObject: vi.fn(async ({ objectId }: { objectId: string }) =>
     : { $kind: "AddressOwner" as const, AddressOwner: account },
   type: objectId === clock ? "0x2::clock::Clock" : objectId === gasObject ? "0x2::coin::Coin<0x2::sui::SUI>" : `0x2::coin::Coin<${mainnetCoins.USDC!.type}>` } })) };
 
-async function ownership(m: Awaited<ReturnType<typeof material>>) {
+async function ownership(m: Awaited<ReturnType<typeof builtMaterial>>) {
   return createTransactionObjectOwnershipProducer({ materialStore: m.store, objectSource: objects,
     fundingSource: m.client.core, network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({
     materialHandle: m.handle, materialDigest: m.digest, now });
@@ -265,5 +279,173 @@ describe("transaction funding across the real SDK build and stored evidence", ()
     const evidence = await readTransactionFunding(m.description, m.client.core);
     expect(transactionFundingEvidenceSchema.safeParse({ ...evidence, gasMode: "coin_objects" }).success).toBe(false);
     expect(transactionFundingEvidenceSchema.safeParse({ ...evidence, addressBalances: [] }).success).toBe(false);
+  });
+});
+
+// The node fixture returns VALIDITY exactly as a gRPC response; the real SDK
+// resolver applies it and serializes the transaction. Expected values below are
+// written from the request, never derived from the product description.
+describe("node-resolved Validity expiration", () => {
+  const otherChain = toBase58(new Uint8Array(32).fill(1));
+  const activeList = { epoch: 1n, proposers: [0, 3] } as const;
+  const otherEpochList = { epoch: 9n, proposers: [2] } as const;
+  const simulate = (m: Awaited<ReturnType<typeof builtMaterial>>, addressGas: boolean) => {
+    const client = createSuccessfulReviewTimeSimulationClient(account, { gasObjectId: addressGas ? null : gasObject });
+    return { client, run: createReviewTimeSimulationProducer({ client, materialStore: m.store, network: "mainnet",
+      chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ transactionMaterial: m.handle, transactionMaterialDigest: m.digest, now }) };
+  };
+
+  it.each([
+    { mode: "objects", restriction: undefined, stored: null },
+    { mode: "objects", restriction: activeList, stored: { epoch: "1", proposers: [0, 3] } },
+    { mode: "address", restriction: undefined, stored: null },
+    { mode: "address", restriction: activeList, stored: { epoch: "1", proposers: [0, 3] } },
+    // A list for another epoch is ignored by consensus; it stays in bytes and evidence.
+    { mode: "address", restriction: otherEpochList, stored: { epoch: "9", proposers: [2] } }
+  ] as const)("verifies $mode gas with Validity proposers $stored through ownership, simulation and stored evidence", async ({ mode, restriction, stored }) => {
+    const m = await material(mode, "1000000000", undefined, validityExpiration({ chain: BUILD_CHAIN, allowedProposers: restriction }));
+    objects.getObject.mockClear();
+    const expectedWindow = { minEpoch: "1", maxEpoch: "2", chain: BUILD_CHAIN, nonce: 7, allowedProposers: stored };
+    expect(Transaction.from(m.bytes).getData().expiration).toEqual({ $kind: "Validity",
+      Validity: { ...expectedWindow, minTimestamp: null, maxTimestamp: null } });
+    expect(m.description.expiration).toEqual({ kind: "validity", ...expectedWindow });
+    expect(m.description.gasMode).toBe(mode === "address" ? "address_balance" : "coin_objects");
+
+    const owned = await ownership(m);
+    if (owned.status !== "completed") throw new Error(JSON.stringify(owned));
+    expect(owned.evidence.funding).toMatchObject({ expiration: { kind: "validity", ...expectedWindow }, observedEpoch: "1" });
+    expect(owned.evidence.funding.addressBalances.map((row) => row.requiredRaw)).toEqual(mode === "address" ? ["350000000"] : []);
+    expect(objects.getObject.mock.calls.map(([input]) => input.objectId).sort()).toEqual((mode === "address" ? [clock] : [clock, gasObject]).sort());
+
+    const simulation = simulate(m, mode === "address"), simulated = await simulation.run;
+    if (simulated.status !== "completed") throw new Error(JSON.stringify(simulated));
+    expect(simulated.evidence.transaction.funding).toEqual(m.description);
+    expect(simulation.client.rpcCalls).toHaveLength(1);
+    expect(simulation.client.rpcCalls[0]).toMatchObject({ checks: GrpcTypes.SimulateTransactionRequest_TransactionChecks.ENABLED, doGasSelection: true });
+    expect(Buffer.from(simulation.client.rpcCalls[0]!.transaction!.bcs!.value!).equals(Buffer.from(m.bytes))).toBe(true);
+
+    // Stored JSON re-parses unchanged and still matches the stored bytes.
+    const reread = clonePrivateReviewArtifacts(JSON.parse(JSON.stringify({ transactionObjectOwnership: owned.evidence })));
+    expect(reread.transactionObjectOwnership).toEqual(owned.evidence);
+    expect(verifyTransactionObjectOwnershipEvidence({ transactionMaterial: m.handle, transactionMaterialDigest: m.digest,
+      transactionBytes: m.bytes, evidence: reread.transactionObjectOwnership!, now })).toEqual(owned.evidence);
+    expect(m.client.transactionExecutionService.simulateTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("verifies the same objects for a control that differs only in the proposer restriction, and binds evidence to its own bytes", async () => {
+    const plain = await material("address", "1000000000", undefined, validityExpiration({ chain: BUILD_CHAIN }));
+    const restricted = await material("address", "1000000000", undefined, validityExpiration({ chain: BUILD_CHAIN, allowedProposers: activeList }));
+    expect(restricted.description).toEqual({ ...plain.description, expiration: { ...plain.description.expiration, allowedProposers: { epoch: "1", proposers: [0, 3] } } });
+    expect(restricted.digest.transactionDigest).not.toBe(plain.digest.transactionDigest);
+    objects.getObject.mockClear();
+    const [plainOwned, restrictedOwned] = [await ownership(plain), await ownership(restricted)];
+    if (plainOwned.status !== "completed" || restrictedOwned.status !== "completed") throw new Error("Expected both controls to verify");
+    expect(restrictedOwned.evidence.objects).toEqual(plainOwned.evidence.objects);
+    // Contract assembly, ownership re-check and simulation re-check share this comparison.
+    expect(() => assertTransactionFundingMatches(plain.description, restrictedOwned.evidence.funding)).toThrow(/does not match/);
+    expect(() => verifyTransactionObjectOwnershipEvidence({ transactionMaterial: restricted.handle, transactionMaterialDigest: restricted.digest,
+      transactionBytes: plain.bytes, evidence: restrictedOwned.evidence, now })).toThrow(/does not match stored transaction material/);
+  });
+
+  it.each([
+    { name: "a different chain", expiration: () => validityExpiration({ chain: otherChain }), kind: "chain_mismatch", blockedReason: "network_mismatch" },
+    { name: "a window wider than two epochs", expiration: () => validityExpiration({ chain: BUILD_CHAIN, minEpoch: 1n, maxEpoch: 3n }), kind: "unsupported_expiration", blockedReason: "object_resolution_failed" },
+    { name: "an inverted window", expiration: () => validityExpiration({ chain: BUILD_CHAIN, minEpoch: 2n, maxEpoch: 1n }), kind: "unsupported_expiration", blockedReason: "object_resolution_failed" },
+    { name: "a missing minimum epoch", expiration: () => { const value = validityExpiration({ chain: BUILD_CHAIN }); delete value.minEpoch; return value; },
+      kind: "unsupported_expiration", blockedReason: "object_resolution_failed" }
+  ] as const)("blocks Validity with $name before object or balance reads", async ({ expiration, kind, blockedReason }) => {
+    const m = await builtMaterial("address", "1000000000", undefined, expiration());
+    expect(fundingErrorKind(() => describeTransactionFunding(Transaction.from(m.bytes).getData(), account, BUILD_CHAIN))).toBe(kind);
+    const fundingSource = { getCurrentSystemState: vi.fn(async () => ({ systemState: { epoch: "1" } })),
+      getBalance: vi.fn(async () => ({ balance: { coinType: SUI_TYPE_ARG, addressBalance: "1000000000" } })) };
+    const objectSource = { getObject: vi.fn((input: { objectId: string }) => objects.getObject(input)) };
+    const result = await createTransactionObjectOwnershipProducer({ materialStore: m.store, objectSource, fundingSource,
+      network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ materialHandle: m.handle, materialDigest: m.digest, now });
+    expect(result).toMatchObject({ status: "blocked", blockedReason, checks: [expect.objectContaining({ id: `transaction_funding_${kind}` })] });
+    expect(result).not.toHaveProperty("evidence");
+    expect(objectSource.getObject).not.toHaveBeenCalled(); expect(fundingSource.getBalance).not.toHaveBeenCalled();
+    expect(await simulate(m, true).run).toMatchObject({ status: "blocked", checks: [expect.objectContaining({ id: "review_time_simulation_result_invalid" })] });
+  });
+
+  it.each(["0", "3"])("reports a Validity window that excludes observed epoch %s as expired, not as missing funds", async (epoch) => {
+    const m = await material("address", "1000000000", undefined, validityExpiration({ chain: BUILD_CHAIN, allowedProposers: activeList }));
+    const fundingSource = { getCurrentSystemState: vi.fn(async () => ({ systemState: { epoch } })),
+      getBalance: vi.fn(async () => ({ balance: { coinType: SUI_TYPE_ARG, addressBalance: "0" } })) };
+    await expect(readTransactionFunding(m.description, fundingSource)).rejects.toMatchObject({ kind: "expired" });
+    expect(fundingSource.getBalance).not.toHaveBeenCalled();
+    const objectSource = { getObject: vi.fn((input: { objectId: string }) => objects.getObject(input)) };
+    const result = await createTransactionObjectOwnershipProducer({ materialStore: m.store, objectSource, fundingSource,
+      network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ materialHandle: m.handle, materialDigest: m.digest, now });
+    expect(result).toMatchObject({ status: "blocked", blockedReason: "object_resolution_failed", checks: [expect.objectContaining({ id: "transaction_funding_expired" })] });
+    expect(objectSource.getObject).not.toHaveBeenCalled();
+    // Control: inside the window, the same empty balance is an insufficient-balance result.
+    fundingSource.getCurrentSystemState.mockResolvedValue({ systemState: { epoch: "2" } });
+    await expect(readTransactionFunding(m.description, fundingSource)).rejects.toMatchObject({ kind: "insufficient_balance" });
+  });
+
+  it("requires an explicit expiration variant even when gas objects cover replay protection", async () => {
+    const m = await material("objects");
+    const data = Transaction.from(m.bytes).getData();
+    expect(m.description.expiration).toEqual({ kind: "none" });
+    for (const expiration of [undefined, null, { $kind: null, None: true }]) {
+      expect(fundingErrorKind(() => describeTransactionFunding({ ...data, expiration }, account, BUILD_CHAIN))).toBe("unsupported_expiration");
+    }
+  });
+
+  it("rejects malformed or unverifiable Validity records instead of treating them as no expiration", async () => {
+    const m = await material("address", "1000000000", undefined, validityExpiration({ chain: BUILD_CHAIN, allowedProposers: activeList }));
+    const data = Transaction.from(m.bytes).getData();
+    if (data.expiration?.$kind !== "Validity") throw new Error("Expected SDK Validity decoding");
+    const validity = data.expiration.Validity;
+    for (const expiration of [
+      { $kind: "Validity", Validity: { ...validity, maxTimestamp: "1" } },
+      { $kind: "Validity", Validity: { ...validity, minTimestamp: "1" } },
+      { $kind: "Validity", Validity: { ...validity, minEpoch: null } },
+      { $kind: "Validity", Validity: { ...validity, nonce: 2 ** 32 } },
+      { $kind: "Validity", Validity: { ...validity, allowedProposers: { epoch: "1", proposers: [] } } },
+      { $kind: "Validity", Validity: { ...validity, allowedProposers: { epoch: "1", proposers: [2 ** 32] } } },
+      { $kind: "Validity", Validity: { ...validity, allowedProposers: { epoch: "01", proposers: [0] } } },
+      { $kind: "Validity", Validity: { ...validity, allowedProposers: undefined } },
+      { $kind: "ValidDuring", ValidDuring: validity },
+      { $kind: "ValidDuring", Validity: validity },
+      { Validity: validity, ValidDuring: validity },
+      { $kind: "Unknown", Unknown: validity }
+    ]) expect(fundingErrorKind(() => describeTransactionFunding({ ...data, expiration }, account, BUILD_CHAIN)), JSON.stringify(expiration)).toBe("unsupported_expiration");
+    // Stored or external input may name the variant only by its key.
+    expect(describeTransactionFunding({ ...data, expiration: { Validity: validity } }, account, BUILD_CHAIN).expiration).toEqual(m.description.expiration);
+    // Address-balance gas still requires an epoch window.
+    expect(fundingErrorKind(() => describeTransactionFunding({ ...data, expiration: { $kind: "None", None: true } }, account, BUILD_CHAIN))).toBe("unsupported_expiration");
+
+    const evidence = await readTransactionFunding(m.description, m.client.core);
+    if (evidence.expiration.kind !== "validity") throw new Error("Expected Validity funding evidence");
+    for (const expiration of [{ ...evidence.expiration, maxEpoch: "3" }, { ...evidence.expiration, chain: otherChain },
+      { ...evidence.expiration, allowedProposers: { epoch: "1", proposers: [3, 0] } },
+      { ...evidence.expiration, allowedProposers: { epoch: "1", proposers: [3, 3] } },
+      { ...evidence.expiration, allowedProposers: { epoch: "1", proposers: [] } }, { ...evidence.expiration, kind: "valid_during" }]) {
+      expect(transactionFundingEvidenceSchema.safeParse({ ...evidence, expiration }).success, JSON.stringify(expiration)).toBe(false);
+    }
+  });
+
+  it("applies proposer ordering only for the committee epoch to which the list belongs", async () => {
+    const m = await material("objects", "1000000000", undefined, validityExpiration({ chain: BUILD_CHAIN, allowedProposers: activeList }));
+    if (m.description.expiration.kind !== "validity") throw new Error("Expected Validity");
+    const expiration = { ...m.description.expiration, allowedProposers: { epoch: "1", proposers: [2, 1] } };
+    const description = { ...m.description, expiration };
+    const source = (epoch: string) => ({
+      getCurrentSystemState: async () => ({ systemState: { epoch } }),
+      getBalance: async () => { throw new Error("Object-only funding must not read address balances"); }
+    });
+    await expect(readTransactionFunding(description, source("1"))).rejects.toMatchObject({ kind: "unsupported_expiration" });
+    // A later committee ignores the list. Do not strip it or sort it when retaining evidence.
+    const retained = await readTransactionFunding(description, source("2"));
+    expect(retained.expiration).toEqual(expiration);
+  });
+
+  it("keeps stored ValidDuring evidence readable without rewriting it as Validity", async () => {
+    const m = await material("address");
+    const evidence = await readTransactionFunding(m.description, m.client.core);
+    expect(evidence.expiration).toEqual({ kind: "valid_during", minEpoch: "1", maxEpoch: "2", chain: BUILD_CHAIN, nonce: 7 });
+    expect(transactionFundingEvidenceSchema.parse(JSON.parse(JSON.stringify(evidence)))).toEqual(evidence);
+    expect(transactionFundingEvidenceSchema.safeParse({ ...evidence, expiration: { ...evidence.expiration, allowedProposers: null } }).success).toBe(false);
   });
 });

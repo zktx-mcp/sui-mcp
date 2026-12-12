@@ -1,5 +1,6 @@
 import { verifyInstalledMinimum } from "../../src/adapters/reviewAdapters.js";
-import { isFixtureSharedObject } from "./transactionMaterial.js";
+import type { GrpcTypes } from "@mysten/sui/grpc";
+import { createFixtureReviewComputation } from "./reviewComputation.js";
 import type { DeepbookSwapReviewQuoteSource } from "../../src/adapters/deepbook/deepbookReviewEvidence.js";
 import { seedApprovedConnection } from "./walletJournal.js";
 import { suiGrants } from "./walletGrants.js";
@@ -16,11 +17,6 @@ import { join } from "node:path";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import type { ActionPlan } from "../../src/core/action/types.js";
 import { validateSupportedAdapterLifecycle } from "../../src/adapters/adapterLifecycleValidators.js";
-import { buildSupportedReviewAdapters } from "../../src/adapters/reviewAdapters.js";
-import { createDeepbookSwapHumanReadableReviewProducer } from "../../src/adapters/deepbook/deepbookHumanReviewProducer.js";
-import { createTransactionObjectOwnershipProducer } from "../../src/core/action/transactionObjectOwnershipProducer.js";
-import { createReviewTimeSimulationProducer } from "../../src/core/action/reviewTimeSimulationEvidence.js";
-import { producePtbVisualizationArtifact } from "../../src/core/action/ptbVisualizationProducer.js";
 import { SqliteActivityStore } from "../../src/core/activity/sqliteActivityStore.js";
 import { LocalSessionStore } from "../../src/core/session/sessionStore.js";
 import { WalletWorkflow } from "../../src/core/session/walletWorkflow.js";
@@ -29,7 +25,6 @@ import type { WalletRuntime } from "../../src/core/session/walletRuntime.js";
 import { createCardStore } from "../../src/mcp-ui/readCards.js";
 import { createDeepbookUsdcChartService } from "../../src/core/read/deepbookUsdcChartService.js";
 import { verifySuiChainReceipt, type SuiChainReceiptVerifierClient } from "../../src/core/action/suiChainReceiptVerifier.js";
-import { recordTestTransactionMaterial } from "./transactionMaterial.js";
 import { withGrpcSimulation, createSuccessfulReviewTimeSimulationClient, createFailedReviewTimeSimulationClient } from "./reviewTimeSimulation.js";
 import { deepbookDisplayQuote } from "./deepbookQuote.js";
 import { RuntimeDataAccess } from "../../src/runtime/shared/dataAccess.js";
@@ -48,6 +43,8 @@ export async function walletWorkflowFixture(options: {
   quoteSource?: DeepbookSwapReviewQuoteSource;
   existingStore?: SqliteActivityStore;
   availableDeepRaw?: string; receiptDetails?: boolean; eventLog?: EventLogSink; addressBalance?: boolean;
+  // Node-resolved expiration returned by the synthetic build source.
+  nodeExpiration?: GrpcTypes.TransactionExpiration;
   createRuntime?: (directory: string, context: { account: string }) => WalletRuntime | Promise<WalletRuntime>;
   accountReader?: Parameters<typeof createCardStore>[0]["readService"]["summarizeAccountInventory"] } = {}) {
   const chainIdentifier = BUILD_CHAIN;
@@ -102,38 +99,17 @@ export async function walletWorkflowFixture(options: {
   const simulate = vi.fn((input: Parameters<ReturnType<typeof createSuccessfulReviewTimeSimulationClient>["core"]["simulateTransaction"]>[0]) =>
     createSuccessfulReviewTimeSimulationClient(sourceAccount).core.simulateTransaction(input));
   const simulation = withGrpcSimulation({ core: { simulateTransaction: simulate } });
-  const digests = new Map<string, Awaited<ReturnType<typeof recordTestTransactionMaterial>>["digest"]>();
-  let lastBytes: Uint8Array | undefined;
   const quote = vi.fn(async () => deepbookDisplayQuote({ fetchedAt: now().toISOString() }));
-  const computation = { validateAdapterLifecycle: validateSupportedAdapterLifecycle,
-    adapters: buildSupportedReviewAdapters({ deepbook: {
-      deepbookQuoteSource: options.quoteSource ?? { quoteDeepbookDisplayAmount: quote },
-      deepbookDeepBalanceSource: async () => options.availableDeepRaw ?? "25000",
-      gasFeePolicySource: async () => ({ enabled: false, additionalTakerFeeRaw: "1000000" }),
-      deepbookTransactionMaterialProducer: async (input) => {
-        const material = await recordTestTransactionMaterial({ swap: input, materialStore, reviewSessionId: input.reviewSessionId,
-          planId: input.plan.id, account: input.account, now: input.now, expiresAt: new Date(input.quotePolicy.expiresAt), includeSharedObject: true, addressBalance: options.addressBalance });
-        digests.set(input.reviewSessionId, material.digest);
-        lastBytes = materialStore.getTransactionMaterial(material.handle, input.now)!.transactionBytes;
-        return { status: "completed" as const, evidence: material.handle, ...(material.guardCommand !== undefined ? { guardCommand:material.guardCommand } : {}), checks: [] };
-      },
-      deepbookTransactionMaterialDigestProducer: async (input) => ({ status: "completed" as const, evidence: digests.get(input.materialHandle.reviewSessionId)!, checks: [] }),
-      transactionObjectOwnershipProducer: createTransactionObjectOwnershipProducer({ materialStore,
-        fundingSource: { getCurrentSystemState: async () => ({ systemState: { epoch: "1" } }),
-          getBalance: async ({ coinType }) => ({ balance: { coinType, addressBalance: "2000000000" } }) },
-        objectSource: { getObject: async ({ objectId }) => ({ object: { objectId,
-          owner: isFixtureSharedObject(objectId) ? { $kind: "Shared" as const, Shared: { initialSharedVersion: "1" } } : { $kind: "AddressOwner" as const, AddressOwner: sourceAccount },
-          type: isFixtureSharedObject(objectId) ? "0x2::clock::Clock" : "0x2::coin::Coin<0x2::sui::SUI>" } }) },
-        network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier }),
-      deepbookHumanReadableReviewProducer: createDeepbookSwapHumanReadableReviewProducer(),
-      reviewTimeSimulationProducer: createReviewTimeSimulationProducer({ client: simulation, materialStore,
-        network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier }),
-      ptbVisualizationProducer: (input) => producePtbVisualizationArtifact({ materialStore, ...input })
-    } }) };
+  const review = createFixtureReviewComputation({ materialStore, chainIdentifier, sourceAccount: () => sourceAccount, simulation,
+    quoteSource: options.quoteSource ?? { quoteDeepbookDisplayAmount: quote },
+    get availableDeepRaw() { return options.availableDeepRaw; },
+    addressBalance: options.addressBalance, nodeExpiration: options.nodeExpiration });
+  const computation = review.computation;
   const submit = vi.fn(async (_bytes: Uint8Array, _signature: string) => ({}));
   let chainFailure = false;
   const failedChain = createFailedReviewTimeSimulationClient("Fixture Move abort");
   const chainRead = vi.fn(async () => {
+    const lastBytes = review.lastBytes();
     if (!lastBytes) throw new Error("Fixture transaction is missing");
     return (chainFailure ? failedChain : simulation).core.simulateTransaction({ transaction: lastBytes, checksEnabled: true,
       include: { transaction: true, effects: true, balanceChanges: true, objectTypes: true } });

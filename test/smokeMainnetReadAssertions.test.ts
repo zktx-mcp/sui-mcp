@@ -5,12 +5,15 @@ import {
   summarizeActivitySmokePayload
 } from "../src/runtime/smokeMainnetReadAssertions.js";
 
+const account = `0x${"a".repeat(64)}`;
+
 describe("smoke mainnet read assertions", () => {
   it("summarizes valid activity scan smoke payloads without raw transaction details", () => {
     const record = summarizeActivitySmokePayload(activityPayload({
       accountSource: "explicit_filter",
       transactions: [{ digest: "abc" }]
     }), "read_scan_sui_account_activity", {
+      expectedAccount: account,
       expectedAccountSource: "explicit_filter",
       requireAnalysis: false
     });
@@ -20,7 +23,6 @@ describe("smoke mainnet read assertions", () => {
       rowCount: 1,
       emptyAccepted: false,
       transactionCount: 1,
-      account: "0xabc",
       accountSource: "explicit_filter",
       relationship: "affected",
       sourceTransport: "graphql",
@@ -45,6 +47,20 @@ describe("smoke mainnet read assertions", () => {
     });
   });
 
+  it("rejects transaction facts for a different account even when the scan account matches", () => {
+    const payload = activityPayload({ accountSource: "explicit_filter", transactions: [{ digest: "abc" }] });
+    const { requestedAccountTransactionFacts } = payload.data as {
+      requestedAccountTransactionFacts: Array<{ requestedAccount: string; requestedAccountEffect: { account: string } }>;
+    };
+    const fact = requestedAccountTransactionFacts[0]!;
+    fact.requestedAccount = fact.requestedAccountEffect.account = `0x${"b".repeat(64)}`;
+    expect(() => summarizeActivitySmokePayload(payload, "read_scan_sui_account_activity", {
+      expectedAccount: account,
+      expectedAccountSource: "explicit_filter",
+      requireAnalysis: false
+    })).toThrow("does not match the requested account");
+  });
+
   it("treats empty activity pages as valid smoke outcomes", () => {
     const record = summarizeActivitySmokePayload(activityPayload({
       accountSource: "active_account_context",
@@ -54,6 +70,7 @@ describe("smoke mainnet read assertions", () => {
         limitations: ["empty_result"]
       }
     }), "read_summarize_sui_activity_scan", {
+      expectedAccount: account,
       expectedAccountSource: "active_account_context",
       requireAnalysis: true
     });
@@ -72,7 +89,7 @@ describe("smoke mainnet read assertions", () => {
       transactions: [{
         digest: "abc",
         requestedAccountEffect: {
-          account: "0xabc",
+          account,
           scope: "requested_account",
           role: "affected_only",
           sentByAccount: false,
@@ -112,6 +129,7 @@ describe("smoke mainnet read assertions", () => {
         coinFlows: [{ coinType: "0x3::coin::RWA" }]
       }
     }), "read_summarize_sui_activity_scan", {
+      expectedAccount: account,
       expectedAccountSource: "active_account_context",
       requireAnalysis: true,
       expectNoDetails: true
@@ -143,6 +161,7 @@ describe("smoke mainnet read assertions", () => {
         coinFlows: []
       }
     }), "read_summarize_sui_activity_scan", {
+      expectedAccount: account,
       expectedAccountSource: "active_account_context",
       requireAnalysis: true,
       expectNoDetails: true
@@ -166,6 +185,7 @@ describe("smoke mainnet read assertions", () => {
         coinFlows: []
       }
     }), "read_summarize_sui_activity_scan", {
+      expectedAccount: account,
       expectedAccountSource: "active_account_context",
       requireAnalysis: true,
       expectNoDetails: true
@@ -186,6 +206,7 @@ describe("smoke mainnet read assertions", () => {
     };
 
     expect(() => summarizeActivitySmokePayload(payload, "read_summarize_sui_activity_scan", {
+      expectedAccount: account,
       expectedAccountSource: "active_account_context",
       requireAnalysis: false
     })).toThrow(SmokeResponseShapeError);
@@ -203,6 +224,7 @@ describe("smoke mainnet read assertions", () => {
         }
       }]
     }), "read_scan_sui_account_activity", {
+      expectedAccount: account,
       expectedAccountSource: "active_account_context",
       requireAnalysis: false
     })).toThrow(SmokeResponseShapeError);
@@ -227,6 +249,7 @@ describe("smoke mainnet read assertions", () => {
         }
       }]
     }), "read_scan_sui_account_activity", {
+      expectedAccount: account,
       expectedAccountSource: "active_account_context",
       requireAnalysis: false
     })).toThrow(SmokeResponseShapeError);
@@ -239,6 +262,7 @@ describe("smoke mainnet read assertions", () => {
       functionTarget: "0x2::coin::transfer",
       transactions: []
     }), "read_scan_sui_function_activity", {
+      expectedAccount: account,
       expectedAccountSource: "explicit_filter",
       expectedRelationship: "sent",
       requireFunction: true,
@@ -260,6 +284,7 @@ describe("smoke mainnet read assertions", () => {
       functionTarget: "0x2::coin::transfer",
       transactions: []
     }), "read_scan_sui_function_activity", {
+      expectedAccount: account,
       expectedAccountSource: "explicit_filter",
       expectedRelationship: "sent",
       requireFunction: true,
@@ -272,6 +297,7 @@ describe("smoke mainnet read assertions", () => {
     delete (payload.data as Record<string, unknown>).orderingVerified;
 
     expect(() => summarizeActivitySmokePayload(payload, "read_scan_sui_account_activity", {
+      expectedAccount: account,
       expectedAccountSource: "explicit_filter",
       requireAnalysis: false
     })).toThrow(SmokeResponseShapeError);
@@ -299,7 +325,7 @@ function activityPayload(input: {
     ok: true,
     data: {
       status: "ok",
-      account: "0xabc",
+      account,
       accountSource: input.accountSource,
       relationship: input.relationship ?? "affected",
       ...(input.functionTarget === undefined ? {} : { function: input.functionTarget }),
@@ -313,7 +339,7 @@ function activityPayload(input: {
       orderingVerified: true,
       persistence: { stored: true },
       requestedAccount: {
-        account: "0xabc",
+        account,
         relationship: input.relationship ?? "affected",
         sentCount: 0,
         affectedOnlyCount: 0,
@@ -339,7 +365,7 @@ function activityPayload(input: {
 function requestedAccountFactForFixture(transaction: unknown): Record<string, unknown> {
   const transactionObject = objectValue(transaction);
   const effect = objectValue(transactionObject?.requestedAccountEffect) ?? {
-    account: "0xabc",
+    account,
     scope: "requested_account",
     role: "affected_only",
     sentByAccount: false,
@@ -370,7 +396,7 @@ function requestedAccountFactForFixture(transaction: unknown): Record<string, un
   const digest = typeof transactionObject?.digest === "string" ? transactionObject.digest : "abc";
   return {
     digest,
-    requestedAccount: "0xabc",
+    requestedAccount: account,
     accountScope: "requested_account",
     accountRole: effect.role ?? "affected_only",
     sentByAccount: effect.sentByAccount ?? false,

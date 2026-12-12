@@ -110,7 +110,7 @@ export SUI_MCP_GRPC_URL="https://fullnode.mainnet.sui.io:443"
 export SUI_MCP_GRAPHQL_URL="https://graphql.mainnet.sui.io/graphql" # optional override; default is the built-in mainnet GraphQL endpoint
 export SUI_MCP_SMOKE_ADDRESS="0x..."
 export SUI_MCP_SMOKE_DEEPBOOK_POOL_KEY="DEEP_SUI"
-export SUI_MCP_SMOKE_QUOTE_AMOUNT="1000000000" # raw integer units; for SUI, 1000000000 = 1 SUI
+export SUI_MCP_SMOKE_QUOTE_AMOUNT="1000000000" # raw base-coin units for base_to_quote; the DEEP_SUI base coin is DEEP (6 decimals), so 1000000000 = 1,000 DEEP
 # Optional: export SUI_MCP_SMOKE_INSPECT_DIGEST="..."
 # Optional: export SUI_MCP_SMOKE_INSPECT_RANDOM_LATEST="true"
 npm run build
@@ -122,7 +122,7 @@ npm run smoke:mainnet
 `SUI_MCP_SMOKE_INSPECT_DIGEST` is optional. Use a digest whose sender or returned balance-change owner is `SUI_MCP_SMOKE_ADDRESS` to exercise the stored digest-lookup path; otherwise the lookup can still return `ok` with `persistence.stored: false`.
 `SUI_MCP_SMOKE_INSPECT_RANDOM_LATEST=true` is optional and only used when `SUI_MCP_SMOKE_INSPECT_DIGEST` is unset. It samples one digest from the latest GraphQL transaction page and calls `read_inspect_sui_transaction` without passing the smoke address. This checks current transaction-read shape without pinning a specific user address or exercising the stored relation path.
 
-DeepBook orderbook and raw-quantity quote reads use an internal mainnet SDK simulation sender placeholder, not a user's wallet. The display-amount quote path is covered by automated tests, not by this smoke script. Without the complete optional swap input group, the script does not run account-bound transaction-material computation or digest binding. See Optional account-bound review smoke for that explicit path; read-only success is not evidence that it ran.
+DeepBook orderbook and raw-quantity quote reads use an internal mainnet SDK simulation sender placeholder, not a user's wallet. The default read path calls only the raw-quantity quote tool, `read_quote_deepbook_action`, with `SUI_MCP_SMOKE_QUOTE_AMOUNT`. Only when the complete optional swap input group is set does the account-bound review computation request a display-amount quote, for `SUI_MCP_SMOKE_SWAP_AMOUNT_DISPLAY`, directly from the read service with the smoke address as the simulation sender. Without that group, the script does not run account-bound transaction-material computation or digest binding. See Optional account-bound review smoke for that explicit path; read-only success is not evidence that it ran.
 
 Wallet and activity reads pass `SUI_MCP_SMOKE_ADDRESS` explicitly. All four live activity scan/summary calls require `accountSource: "explicit_filter"`. A temporary SQLite database stores known-account history for persistence and optional review computation, without creating a current wallet row or active read context. The script never creates a wallet connection, a review URL or an HTTP wallet result. Wallet approval is checked separately. This smoke script does not record raw GraphQL payloads, transaction bytes, signatures, raw transaction details, or compact transaction aggregates.
 
@@ -140,9 +140,14 @@ The smoke command calls:
 - `read_inspect_sui_transaction` when `SUI_MCP_SMOKE_INSPECT_DIGEST` is set;
 - sent-function activity tools when `SUI_MCP_SMOKE_FUNCTION_TARGET` is set to a full `package::module::function`.
 
+The smoke compares the full requested address with the account in each activity
+response, including its requested-account facts. A mismatch fails that step.
+Activity summaries in the result file and on stdout retain `accountSource` and
+the verified metrics but omit the address, including when a later step fails.
+
 Empty activity pages are valid smoke outcomes. They are recorded with `rowCount: 0` and `emptyAccepted: true`.
 
-The result file records tool names, environment-variable presence, activity status, row counts, source method, window/order flags, persistence status, function-target presence, and evidence-boundary metrics.
+The result file records tool names, environment-variable presence, activity status, row counts, source method, window/order flags, persistence status, function-target presence, evidence-boundary metrics, and the `accountBoundSwapReview` summary described below. A step is listed in `tools` only after its own response passes the smoke checks; `attemptedTools` lists every tool call that was started. The run stops at the first failed step, and the summaries of steps that passed before it stay in the failure record. When a tool returns an error, the diagnostic names the tool and includes a plain `error.kind` when available. It omits the response body.
 
 It does not store raw GraphQL payloads, transaction bytes, signatures, raw transaction details, or compact transaction aggregates.
 
@@ -154,8 +159,8 @@ The default read path does not call display-amount quote or DeepBook account
 inventory. Account-bound review computation is separate within the same utility
 and runs only for the complete explicit swap input group. That optional path
 uses the known-account history already prepared in the temporary database; it does not create a live connection, card permission or signing authority. Use its recorded
-status and evidence stages rather than treating read-path success as material
-verification or wallet acceptance.
+`reviewReady` and evidence stages rather than treating read-path success, or
+`status: "completed"`, as a ready review, material verification or wallet acceptance.
 
 ## Sui GraphQL Function Filter Probe Notes
 
@@ -268,14 +273,63 @@ It is not an MCP tool, not a CI check, not packaged product functionality, not r
 
 ### Optional account-bound review smoke
 
-Set `SUI_MCP_SMOKE_SWAP_PROTOCOL`, `SUI_MCP_SMOKE_SWAP_FROM_SYMBOL`, `SUI_MCP_SMOKE_SWAP_TO_SYMBOL` and
-`SUI_MCP_SMOKE_SWAP_AMOUNT_DISPLAY` together to opt into read-only account-bound review
-computation. Protocol is explicitly `deep`; the smoke does not silently select a protocol.
-A partially configured group is an error. `SUI_MCP_SMOKE_SWAP_MAX_SLIPPAGE_BPS` keeps the
-existing explicit override. The script uses the same runtime review composition,
-material store and evidence validation as the product, and records whether
-transaction review data was emitted. This can involve mainnet simulation but
-never wallet pairing, signing or submission. The temporary database supplies
-known-account history for that explicit address; it does not create a current
-wallet connection, saved read context or proof of ownership. Without the complete
-optional group, the result records that review computation was not run.
+To include a read-only swap review, set `SUI_MCP_SMOKE_SWAP_PROTOCOL` to
+`deep` and provide `SUI_MCP_SMOKE_SWAP_FROM_SYMBOL`,
+`SUI_MCP_SMOKE_SWAP_TO_SYMBOL` and `SUI_MCP_SMOKE_SWAP_AMOUNT_DISPLAY` together.
+A partial group is a configuration error. The last value is a display amount
+such as `1` for 1 SUI, separate from the raw `SUI_MCP_SMOKE_QUOTE_AMOUNT`.
+The script uses 50 bps unless you set `SUI_MCP_SMOKE_SWAP_MAX_SLIPPAGE_BPS`.
+
+The session store and review computation use the product's runtime composition
+and share one transaction material store and its evidence checks. The temporary
+database supplies known-account history for that explicit address. It does not create a current
+wallet connection, saved read context or proof of ownership. This check can
+involve mainnet simulation but never wallet pairing, signing or submission.
+
+The command writes a timestamped JSON result file. A successful run
+records `ok: true` and exits with code 0. A failed run records `ok: false` and
+`errorCategory`, writes a diagnostic to stderr and exits with code 1.
+The review runs before the read-only tool calls. A later tool failure preserves
+its summary. The field `accountBoundSwapReview.status` describes only the review.
+
+- `not_run`, with `notRunReason: "missing_env"`: the optional group is absent.
+- `completed`: the review was computed, stored and read back unchanged through the session store, whatever its outcome.
+- `failed`, with the review step's own `errorCategory`: `config_error` for a partial or invalid group, `review_verification_failed` when storing or reading back the review failed or differed, or another category for an unexpected error during the review step. Review verification failures also record `verificationStage`.
+- `not_reached`: the run failed before the review step, for example at endpoint verification. This does not mean the optional inputs were absent.
+
+For a `completed` review, the following fields describe the verified result.
+
+- `reviewReady`: `true` only when the stored review is `ready_for_wallet_review` with transaction review data. A blocked or refresh-required review is a completed review step with `reviewReady: false`. Read `reviewStatus`, `blockedReason`, `refreshReason` and `failedCheckIds` for the reason.
+- `persistedReview: "read_back_unchanged"`: the session store's re-verified read returned the same status, revision, account, plan, review state and reviewed transaction digest.
+- `readBackAt`: the time the session store used for that read-back. `reviewReady` applies only at this time. The review quote expires 30 seconds after it was fetched, and the recorded result is not current approval, signing or submission authority.
+- `funding`: the transaction shape only: `gasMode`, `expirationKind`, and for `validity`, whether `allowedProposers` is `present` or `absent`. No bytes, object references, balances, epochs or nonce are recorded.
+
+`verificationStage` is `store` when the session store rejected the computed
+review, `read` when the review could not be read back, or `compare` when the
+read-back review differed from the stored one. `materialDeadlineReached` is
+present only when the transaction material's quote deadline and the time the
+failed step actually used are both known. It records whether that time had
+reached the deadline. It does not identify the cause. Lost transaction material
+and an elapsed deadline can produce the same stored result and can occur together.
+The smoke does not retry, extend the deadline or restore material.
+
+`account_bound_swap_review` is listed in `tools` only for a `completed` review.
+The record never contains transaction bytes, signatures, raw tool payloads,
+error objects or wallet permissions. In this example the review was ready when
+read back and a later activity read failed.
+
+```json
+{
+  "ok": false,
+  "errorCategory": "tool_failure",
+  "attemptedTools": ["read_summarize_wallet_assets", "read_inspect_deepbook_orderbook", "read_quote_deepbook_action", "read_scan_sui_account_activity", "read_summarize_sui_activity_scan"],
+  "tools": ["account_bound_swap_review", "read_summarize_wallet_assets", "read_inspect_deepbook_orderbook", "read_quote_deepbook_action", "read_scan_sui_account_activity"],
+  "accountBoundSwapReview": { "status": "completed", "reviewReady": true, "reviewStatus": "ready_for_wallet_review", "persistedReview": "read_back_unchanged", "readBackAt": "2026-01-01T00:00:00.000Z" }
+}
+```
+
+If the review was stored as ready and the verified read changes it to
+refresh-required at its deadline, the result includes
+`"accountBoundSwapReview": { "status": "failed", "errorCategory": "review_verification_failed", "verificationStage": "compare", "materialDeadlineReached": true }`,
+with `"errorCategory": "review_verification_failed"` for the run. The examples
+omit other recorded fields.

@@ -160,9 +160,7 @@ export function createTransactionObjectOwnershipProducer(
       funding = await readTransactionFunding(description, options.fundingSource);
       objectRefs = extractObjectRefsFromStoredTransactionBytes(material.transactionBytes, funding.gasObjectIds);
     } catch (error) {
-      if (error instanceof TransactionFundingError) return { status: "blocked",
-        blockedReason: error.kind === "insufficient_balance" || error.kind === "insufficient_gas" ? error.kind : "object_resolution_failed",
-        checks: [failReviewCheck("transaction_funding_" + error.kind, "Transaction funding", error.message, error.kind === "unavailable" ? "network" : "wallet")] };
+      if (error instanceof TransactionFundingError) return fundingBlocked(error);
       return {
         status: "blocked",
         blockedReason: "object_resolution_failed",
@@ -466,6 +464,17 @@ function isAcceptableOwnershipFact(fact: TransactionObjectOwnershipFact): boolea
   return fact.roles.every((role) => role === "shared_object")
     ? fact.ownership === "shared_object" || fact.ownership === "immutable_object"
     : false;
+}
+
+// Expiration, chain and balance failures keep distinct reasons and check ids so
+// an ended epoch limit is never reported as missing funds or a failed source read.
+function fundingBlocked(error: TransactionFundingError): TransactionObjectOwnershipProducerOutcome {
+  const blockedReason: BlockedReason = error.kind === "insufficient_balance" || error.kind === "insufficient_gas" ? error.kind
+    : error.kind === "chain_mismatch" ? "network_mismatch" : "object_resolution_failed";
+  const source = error.kind === "unavailable" || error.kind === "chain_mismatch" ? "network"
+    : error.kind === "insufficient_balance" || error.kind === "insufficient_gas" ? "wallet" : "adapter";
+  return { status: "blocked", blockedReason,
+    checks: [failReviewCheck("transaction_funding_" + error.kind, "Transaction funding", error.message, source)] };
 }
 
 function objectReadBlocked(): TransactionObjectOwnershipProducerOutcome {

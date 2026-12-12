@@ -276,8 +276,58 @@ funding verifier uses the SDK's public BCS, base58 and dynamic-field primitives
 for the documented reservation format; it does not replace SDK coin selection
 or import private package paths. Reservation epochs cover N and N+1.
 
-Address-balance gas uses an empty payment array with ValidDuring replay
+Address-balance gas uses an empty payment array with epoch-window replay
 protection. A reservation reference can also fund a gas coin together with
 actual coin objects. Source reads and checks-enabled review simulation remain
 required; protocol feature availability alone does not prove wallet acceptance
 or execution success.
+
+### Transaction expiration
+
+The installed SDK's `TransactionData["expiration"]` has four kinds: `None`,
+`Epoch`, `ValidDuring` and `Validity`. The funding description handles each
+kind explicitly. Adding a kind to the SDK is a type error until it is handled.
+With SuiGrpcClient, the node may choose the expiration, and the SDK keeps
+an expiration that the caller already set. The review never replaces or narrows
+the expiration it receives. Doing so would change the transaction bytes.
+
+| SDK kind | Review handling |
+| --- | --- |
+| `None` | Requires a nonempty gas payment. Any reservation still needs independent epoch verification. |
+| `Epoch` | Requires a nonempty gas payment and an epoch at least as late as the observed epoch. A numeric SDK value must be a safe, nonnegative integer. |
+| `ValidDuring` | An epoch window, as described below. |
+| `Validity` | The same epoch window, plus `allowedProposers`. `allowedProposers` is either `null` or `{ epoch, proposers }` with a nonempty list of u32 committee indices. |
+
+An epoch window must meet all of these conditions:
+
+- It has no timestamp bounds.
+- `maxEpoch` is `minEpoch` or `minEpoch + 1`.
+- Its chain is the verified mainnet chain.
+- It contains the epoch observed at review time.
+
+Address-balance gas requires `ValidDuring` or `Validity`.
+
+**Transaction build.** When the node supplies a proposer list, the pinned SDK
+rejects an empty list during resolution and requires strictly increasing indices
+when serializing the transaction. This encoding rule applies even to a list for
+another epoch. The DeepBook builder reports these failures as
+`deepbook_transaction_material_build_failed` before ownership verification runs.
+Other build errors can produce the same check ID.
+
+**Ownership and funding.** After a successful build, the review decodes the
+stored transaction bytes. The private funding evidence preserves the `Validity`
+window, nonce and proposer restriction exactly as decoded. The funding check
+applies the proposer list only at its own epoch and verifies the order of
+indices for that epoch. A list for another epoch stays in the bytes and evidence.
+
+The following checks can reject a decoded transaction before the ownership
+stage reads funding balances or individual objects. Quote and build steps can
+already have read balances.
+
+- `transaction_funding_unsupported_expiration` indicates a missing or unsupported expiration, invalid bounds or a proposer restriction rejected by the funding checks.
+- `transaction_funding_chain_mismatch` indicates a window bound to another chain.
+- `transaction_funding_expired` means the expiration or reservation does not cover the observed epoch.
+
+**Review-time simulation.** With checks enabled, the node checks the current
+committee, gas-price-dependent list limit and protocol activation. The review
+requires identical transaction BCS and a matching effects digest.

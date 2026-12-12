@@ -23,11 +23,14 @@ import { CARD_TOOLS, CARD_METADATA_KEY, CARD_DISPLAY_METADATA_KEY, cardReceiptDi
 import { walletWorkflowFixture, deferred } from "./fixtures/walletWorkflow.js";
 import { findForbiddenMcpFields } from "../src/core/action/forbiddenFields.js";
 import { DEFAULT_SUI_GRPC_URL, DEFAULT_SUI_GRAPHQL_URL } from "../src/runtime/config.js";
+import { Transaction } from "@mysten/sui/transactions";
+import { BUILD_CHAIN, validityExpiration } from "./fixtures/deepbookBuildClient.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
-async function harness(ui = true, receiptDetails = false, accountReader?: NonNullable<Parameters<typeof walletWorkflowFixture>[0]>["accountReader"]) {
-  const f = await walletWorkflowFixture({ receiptDetails, ...(accountReader ? { accountReader } : {}) }), server = new McpServer({ name: "wallet-flow-fixture", version: "1" });
+async function harness(ui = true, receiptDetails = false, accountReader?: NonNullable<Parameters<typeof walletWorkflowFixture>[0]>["accountReader"],
+  source: Pick<NonNullable<Parameters<typeof walletWorkflowFixture>[0]>, "addressBalance" | "nodeExpiration"> = {}) {
+  const f = await walletWorkflowFixture({ ...source, receiptDetails, ...(accountReader ? { accountReader } : {}) }), server = new McpServer({ name: "wallet-flow-fixture", version: "1" });
   // These registrations consume only the real stores/workflow below; no read
   // service or unrelated protocol dependency is replaced as part of the check.
   const deps = { sessions: f.sessions, activityStore: f.activity, cards: { store: f.cards }, workflow: f.workflow, logger: f.logger } as unknown as McpServerDeps;
@@ -456,6 +459,61 @@ async function prepareProductReview(h: Awaited<ReturnType<typeof harness>>, conn
   await vi.waitFor(() => expect(h.f.run(() => h.f.sessions.readReviewSession(review.id)?.status)).toBe("ready_for_wallet_review"));
   return review;
 }
+
+// The synthetic node returns a VALIDITY expiration with an active proposer list;
+// the real SDK resolver writes it into the transaction. Preparation, SQLite
+// storage, the card read, the saved card resource and the status tool are product
+// code over the same stored review.
+it.each([false, true])("prepares, stores and re-reads one Validity review through the card and session tools (address-balance gas: %s)", async (addressBalance) => {
+  const h = await harness(true, false, undefined, { addressBalance,
+    nodeExpiration: validityExpiration({ chain: BUILD_CHAIN, allowedProposers: { epoch: 1n, proposers: [0, 3] } }) });
+  const { f, call, client } = h, { connection } = await f.approve();
+  const review = await prepareProductReview(h, connection.connectionId);
+  const status = data(await call(TOOL_NAMES.sessionGetReviewStatus, { reviewSessionId: review.id }));
+  const plan = status.plans[0];
+  // The pre-signing handoff check: re-verified stored bytes, artifacts and digest.
+  const material = await f.run(() => f.sessions.prepareReviewedTransaction(review.id, plan.id, f.account, f.now()));
+  const digest = material.reviewedTransactionDigest;
+  expect(Transaction.from(material.transactionBytesBase64).getData().expiration).toEqual({ $kind: "Validity", Validity: {
+    chain: BUILD_CHAIN, minEpoch: "1", maxEpoch: "2", nonce: 7, minTimestamp: null, maxTimestamp: null, allowedProposers: { epoch: "1", proposers: [0, 3] } } });
+  expect(material.artifacts.transactionObjectOwnership?.funding).toMatchObject({ gasMode: addressBalance ? "address_balance" : "coin_objects",
+    observedEpoch: "1", expiration: { kind: "validity", chain: BUILD_CHAIN, minEpoch: "1", maxEpoch: "2", nonce: 7, allowedProposers: { epoch: "1", proposers: [0, 3] } } });
+  expect(status).toMatchObject({ reviewSessionId: review.id, status: "ready_for_wallet_review", account: f.account,
+    reviewState: { planId: plan.id, account: f.account, transactionReviewData: { reviewedTransactionDigest: digest } } });
+  const reviewed = status.reviewState.transactionReviewData;
+  // The one-SUI fixture quotes 123456789 raw USDC. The minimum subtracts
+  // floor(123456789 * 50 / 10000), independent of the card projection.
+  expect(status.reviewState.humanReadableReview.assetFlow.outgoing).toEqual([
+    expect.objectContaining({ role: "input", rawAmount: "1000000000" })
+  ]);
+  expect(reviewed.rawQuantities).toEqual(expect.arrayContaining([
+    expect.objectContaining({ role: "expected_output", rawAmount: "123456789" }),
+    expect.objectContaining({ role: "minimum_output", rawAmount: "122839506" })
+  ]));
+  expect(reviewed.slippageOrMinOut).toMatchObject({ status: "required_and_verified", maxSlippageBps: 50, minOutRaw: "122839506" });
+  const card = await review.read();
+  const saved = await f.run(() => client.readResource({ uri: CARD_RESOURCE_PREFIX + review.ref.cardId }));
+  expect(JSON.stringify(saved)).not.toContain(review.ref.permission);
+  for (const snapshot of [card, JSON.parse((saved.contents[0] as { text: string }).text)]) {
+    const view = (snapshot.data as any).review;
+    expect(view).toMatchObject({ reviewSessionId: review.id, account: f.account, reviewRevision: status.reviewRevision,
+      status: "ready_for_wallet_review", plan: { id: plan.id } });
+    expect(view.state.transactionReviewData.reviewedTransactionDigest).toBe(digest);
+    expect(view.state.transactionReviewData.rawQuantities).toEqual(reviewed.rawQuantities);
+    expect(view.state.transactionReviewData.slippageOrMinOut).toEqual(reviewed.slippageOrMinOut);
+    expect((snapshot.data as any).allowedActions).toContain("request_signature");
+    expect(findForbiddenMcpFields(snapshot)).toEqual([]);
+  }
+  expect(findForbiddenMcpFields(status)).toEqual([]);
+  expect(JSON.stringify(status)).not.toContain(material.transactionBytesBase64);
+  // Past the review's quote expiry the same stored review is no longer signable.
+  f.advance(Date.parse(status.reviewState.humanReadableReview.freshness.expiresAt) - f.now().getTime() + 1);
+  expect(((await review.read()).data as any)).toMatchObject({ review: { status: "refresh_required" } });
+  expect(((await review.read()).data as any).allowedActions).not.toContain("request_signature");
+  expect(data(await call(TOOL_NAMES.sessionGetReviewStatus, { reviewSessionId: review.id })).status).toBe("refresh_required");
+  await expect(f.run(() => f.sessions.prepareReviewedTransaction(review.id, plan.id, f.account, f.now()))).rejects.toThrow();
+  expect(f.sign).not.toHaveBeenCalled(); expect(f.submit).not.toHaveBeenCalled();
+});
 
 it("keeps an old Review bound to the disconnected wallet while a new Review uses the reconnected wallet", async () => {
   const h = await harness(), { f, call } = h, { connection } = await f.approve();

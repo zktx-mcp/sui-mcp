@@ -16,6 +16,7 @@ function fixtureLimits(input: DeepbookSwapTransactionMaterialProducerInput) {
 import { SUI_MAINNET_CHAIN_IDENTIFIER as BUILD_CHAIN } from "../../src/runtime/suiEndpoint.js";
 import type { TransactionFundingEvidence } from "../../src/core/action/transactionFunding.js";
 import { Inputs, Transaction } from "@mysten/sui/transactions";
+import type { GrpcTypes } from "@mysten/sui/grpc";
 import type {
   LocalTransactionMaterialDigestCommitment,
   LocalTransactionMaterialHandle,
@@ -24,7 +25,8 @@ import type {
 
 export async function buildTestTransactionBytes(
   account: string,
-  options: { swap?: DeepbookSwapTransactionMaterialProducerInput | undefined; includeSharedObject?: boolean | undefined; moveCallTarget?: string | undefined; addressBalance?: boolean | undefined } = {}
+  options: { swap?: DeepbookSwapTransactionMaterialProducerInput | undefined; includeSharedObject?: boolean | undefined; moveCallTarget?: string | undefined; addressBalance?: boolean | undefined;
+    nodeExpiration?: GrpcTypes.TransactionExpiration | undefined } = {}
 ): Promise<Uint8Array> {
   const transaction = new Transaction();
   transaction.setSender(account);
@@ -41,7 +43,7 @@ export async function buildTestTransactionBytes(
     const limits = fixtureLimits(options.swap);
     const addressBalances = options.addressBalance ? { [limits.baseType]: "2000000000", [limits.quoteType]: "2000000000", [limits.deepType]: "2000000000" } : {};
     const client = createDeepbookBuildClient({ expectedChainIdentifier: BUILD_CHAIN, addressBalances,
-      ...(options.addressBalance ? { gasPayments: [] } : {}) });
+      ...(options.addressBalance ? { gasPayments: [] } : {}), expiration: options.nodeExpiration });
     const sdk = new DeepBookClient({ address: account, network: "mainnet", client });
     appendGuardedSwap(transaction, sdk, limits);
     return transaction.build({ client });
@@ -85,6 +87,7 @@ export async function recordTestTransactionMaterial(input: {
   includeSharedObject?: boolean | undefined;
   addressBalance?: boolean | undefined;
   moveCallTarget?: string | undefined;
+  nodeExpiration?: GrpcTypes.TransactionExpiration | undefined;
 }): Promise<{
   guardCommand?: number;
   handle: LocalTransactionMaterialHandle;
@@ -93,7 +96,8 @@ export async function recordTestTransactionMaterial(input: {
   const transactionBytes = await buildTestTransactionBytes(input.account, {
     swap: input.swap, includeSharedObject: input.includeSharedObject,
     addressBalance: input.addressBalance,
-    moveCallTarget: input.moveCallTarget
+    moveCallTarget: input.moveCallTarget,
+    nodeExpiration: input.nodeExpiration
   });
   const handle = input.materialStore.recordTransactionMaterial(
     {

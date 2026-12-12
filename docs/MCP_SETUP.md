@@ -654,7 +654,7 @@ export SUI_MCP_GRPC_URL="https://fullnode.mainnet.sui.io:443"
 export SUI_MCP_GRAPHQL_URL="https://graphql.mainnet.sui.io/graphql" # optional override; default is the built-in mainnet GraphQL endpoint
 export SUI_MCP_SMOKE_ADDRESS="0x..."
 export SUI_MCP_SMOKE_DEEPBOOK_POOL_KEY="DEEP_SUI"
-export SUI_MCP_SMOKE_QUOTE_AMOUNT="1000000000" # raw integer units; for SUI, 1000000000 = 1 SUI
+export SUI_MCP_SMOKE_QUOTE_AMOUNT="1000000000" # raw base-coin units for base_to_quote; the DEEP_SUI base coin is DEEP (6 decimals), so 1000000000 = 1,000 DEEP
 # Optional: export SUI_MCP_SMOKE_INSPECT_DIGEST="..."
 # Optional: export SUI_MCP_SMOKE_INSPECT_RANDOM_LATEST="true"
 # Optional: export SUI_MCP_SMOKE_FUNCTION_TARGET="0x...::module::function"
@@ -676,19 +676,25 @@ When `SUI_MCP_SMOKE_FUNCTION_TARGET` is set to a full `package::module::function
 - `read_summarize_sui_function_activity_scan` for the explicit `SUI_MCP_SMOKE_ADDRESS` with limit 5.
 
 All four activity calls supply the address explicitly and require
-`accountSource: "explicit_filter"`. They do not use or establish saved read context.
+`accountSource: "explicit_filter"`. The smoke checks the full address against
+the returned account. It omits that address from the result file and standard
+output. These calls do not use or establish saved read context.
 
 The raw-quantity DeepBook quote smoke path does not call the display-amount quote.
+It calls `read_quote_deepbook_action` with `SUI_MCP_SMOKE_QUOTE_AMOUNT`. Only the
+optional account-bound review requests a display-amount quote, for
+`SUI_MCP_SMOKE_SWAP_AMOUNT_DISPLAY`, directly from the read service.
 Without the complete optional swap input group, account-bound transaction-material
 computation is not run. The optional account-bound review smoke uses the same
-producer and records its actual evidence stages; read-only smoke success alone
-does not prove that stage ran or that a wallet will accept the transaction.
+producer and records its actual evidence stages and `reviewReady`; read-only
+smoke success alone does not prove that stage ran, that the review was ready, or
+that a wallet will accept the transaction.
 
 Empty account or function activity pages are valid smoke outcomes. They are recorded with `rowCount: 0` and `emptyAccepted: true`.
 
 When `SUI_MCP_SMOKE_FUNCTION_TARGET` is unset, function activity smoke is recorded as not run with `notRunReason: "missing_env"`.
 
-The smoke result file records tool names, environment-variable presence, activity status, row counts, source method, window/order flags, persistence status, whether a function target was present, and evidence-boundary metrics.
+The smoke result file records tool names, environment-variable presence, activity status, row counts, source method, window/order flags, persistence status, whether a function target was present, evidence-boundary metrics, and the `accountBoundSwapReview` summary described in [Optional account-bound review smoke](#optional-account-bound-review-smoke). A step is listed in `tools` only after its own response passes the smoke checks; `attemptedTools` lists every tool call that was started. The run stops at the first failed step, and the summaries of steps that passed before it stay in the failure record. When a tool returns an error, the diagnostic names the tool and includes a plain `error.kind` when available. It omits the response body.
 
 Recorded metrics include:
 
@@ -848,14 +854,28 @@ The app sections above link to each client's configuration guide. Menu labels ca
 
 ### Optional account-bound review smoke
 
-Set `SUI_MCP_SMOKE_SWAP_PROTOCOL`, `SUI_MCP_SMOKE_SWAP_FROM_SYMBOL`, `SUI_MCP_SMOKE_SWAP_TO_SYMBOL` and
-`SUI_MCP_SMOKE_SWAP_AMOUNT_DISPLAY` together to opt into read-only account-bound review
-computation. Protocol is explicitly `deep`; the smoke does not silently select a protocol.
-A partially configured group is an error. `SUI_MCP_SMOKE_SWAP_MAX_SLIPPAGE_BPS` keeps the
-existing explicit override. The script uses the same runtime review composition,
-material store and evidence validation as the product, and records whether
-transaction review data was emitted. This can involve mainnet simulation but
-never wallet pairing, signing or submission. The temporary database supplies
-known-account history for that explicit address; it does not create a current
-wallet connection, saved read context or proof of ownership. Without the complete
-optional group, the result records that review computation was not run.
+To include a read-only swap review, set `SUI_MCP_SMOKE_SWAP_PROTOCOL` to
+`deep` and provide `SUI_MCP_SMOKE_SWAP_FROM_SYMBOL`,
+`SUI_MCP_SMOKE_SWAP_TO_SYMBOL` and `SUI_MCP_SMOKE_SWAP_AMOUNT_DISPLAY` together.
+A partial group is a configuration error. The last value is a display amount
+such as `1` for 1 SUI, separate from the raw `SUI_MCP_SMOKE_QUOTE_AMOUNT`.
+The script uses 50 bps unless you set `SUI_MCP_SMOKE_SWAP_MAX_SLIPPAGE_BPS`.
+
+The session store and review computation use the product's runtime composition
+and share one transaction material store and its evidence checks. The temporary
+database supplies known-account history for that explicit address. It does not create a current
+wallet connection, saved read context or proof of ownership. This check can
+involve mainnet simulation but never wallet pairing, signing or submission.
+
+Check the timestamped JSON result file. The top-level `ok` describes
+the whole run. For example, if a later activity read fails, the command exits
+with code 1 and records `ok: false` while retaining the earlier review result.
+
+Read `accountBoundSwapReview.status` to see how far the review got.
+
+- `not_reached` means an earlier step failed. `not_run` means the optional input group was absent.
+- `completed` means storage and verified read-back agreed. Check `reviewReady` at `readBackAt`. A blocked or refresh-required review has `reviewReady: false`.
+- `failed` includes the review error category. For `review_verification_failed`, check `verificationStage` and, if present, `materialDeadlineReached`. An elapsed deadline alone cannot explain a failed check.
+
+Readiness at that time grants no approval or signing authority. See the
+[smoke report fields and failure examples](UTILITY_INDEX.md#optional-account-bound-review-smoke).

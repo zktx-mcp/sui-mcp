@@ -24,7 +24,7 @@ vi.mock("@modelcontextprotocol/client", () => ({ Client: class {
       ...(call.name.includes("function") ? { function: fixture.functionTarget } : {}),
       source: { transport: "graphql", method: "Query.transactions" }, persistence: { stored: false },
       transactions: [], requestedAccountTransactionFacts: [], hasMore: false, windowComplete: true, orderingVerified: true,
-      requestedAccount: { balanceChangeCompleteness: "complete", coinFlows: [], sentCount: 0, affectedOnlyCount: 0 },
+      requestedAccount: { account: fixture.account, balanceChangeCompleteness: "complete", coinFlows: [], sentCount: 0, affectedOnlyCount: 0 },
       ...(call.name.includes("summarize") ? { analysis: { overview: { transactionCount: 0 }, limitations: [], coinFlows: [] } } : {})
     } : { status: "ok" };
     return { content: [{ type: "text", text: JSON.stringify({ ok: true, data }) }] };
@@ -62,7 +62,7 @@ it("runs all four activity smoke calls with the explicit address and independent
   vi.stubEnv("SUI_MCP_SMOKE_QUOTE_AMOUNT", "1000000000");
   vi.stubEnv("SUI_MCP_SMOKE_FUNCTION_TARGET", fixture.functionTarget);
   const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
-  vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   await import("../src/runtime/smokeMainnetRead.js");
   await vi.waitFor(() => expect(fixture.report, JSON.stringify(stderr.mock.calls)).toBeDefined());
@@ -77,4 +77,8 @@ it("runs all four activity smoke calls with the explicit address and independent
     for (const kind of ["scan", "summary"]) expect(group[kind]).toMatchObject({ accountSource: "explicit_filter", status: "empty_page" });
   }
   expect(fixture.report!.accountBoundSwapReview).toMatchObject({ status: "not_run" });
+  const output = stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
+  expect(output).toContain("functionActivitySmoke");
+  expect(output).not.toContain(fixture.account);
+  expect(JSON.stringify(fixture.report)).not.toContain(fixture.account);
 });

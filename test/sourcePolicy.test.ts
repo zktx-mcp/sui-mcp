@@ -1001,7 +1001,14 @@ describe("source policy", () => {
     expect(deepbookReviewSource).toMatch(/function quoteSourceFailureOutcome/);
     expect(deepbookReviewSource).toMatch(/error\.kind === "quote_unavailable"[\s\S]{0,140}status:\s*"refresh_required"/);
     expect(deepbookReviewSource).toMatch(/status:\s*"blocked",\s*blockedReason:\s*"object_resolution_failed",\s*checks/);
-    expect(runtimeSource).toMatch(/createRuntimeReviewDependencies/);
+    // Product and smoke entry points share one session/material/producer composition.
+    const smokeSource = readFileSync(join(process.cwd(), "src/runtime/smokeMainnetRead.ts"), "utf8");
+    for (const source of [runtimeSource, smokeSource]) {
+      expect(source).toMatch(/createRuntimeReviewComposition\s*\(/);
+      expect(source).not.toMatch(/new LocalSessionStore|createRuntimeReviewDependencies/);
+    }
+    // The smoke entry test verifies persistence and re-reading through this composition.
+    expect(readFileSync(join(process.cwd(), "src/runtime/reviewComposition.ts"), "utf8")).toMatch(/createRuntimeReviewDependencies\s*\(/);
     expect(readFileSync(join(process.cwd(), "src/runtime/reviewDependencies.ts"), "utf8")).toMatch(/createReviewTimeSimulationProducer/);
     expect(responseGuidanceSource).toMatch(/reviewState\.simulation/);
     expect(responseGuidanceSource).toMatch(/current_review_time_simulation_summary_projected_from_private_review_evidence/);

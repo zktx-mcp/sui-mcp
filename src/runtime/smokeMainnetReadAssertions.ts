@@ -12,7 +12,6 @@ export type ActivitySmokeRecord = {
   rowCount: number;
   emptyAccepted: boolean;
   transactionCount: number;
-  account: string;
   accountSource: "active_account_context" | "explicit_filter";
   relationship: "affected" | "sent";
   functionTargetPresent?: boolean | undefined;
@@ -42,7 +41,22 @@ export type ActivitySmokeRecord = {
 export function assertSmokeOkStatus(payload: Record<string, unknown>, toolName: string): void {
   const data = objectValue(payload.data);
   if (payload.ok !== true || data?.status !== "ok") {
-    throw new SmokeResponseShapeError(`Tool ${toolName} did not return ok status: ${JSON.stringify(payload)}`);
+    // The MCP text fallback carries the domain error in error.kind. Its details
+    // may include account, balance or transaction data.
+    const reason = safeCode(objectValue(payload.error)?.kind) ?? safeCode(data?.status);
+    throw new SmokeResponseShapeError(`Tool ${toolName} did not return ok status${reason ? ` (${reason})` : ""}`);
+  }
+}
+
+function safeCode(value: unknown): string | undefined {
+  return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : undefined;
+}
+
+// Compare full addresses before projecting activity into the report. Neither
+// the report nor a mismatch diagnostic should carry either address.
+function assertActivityAccount(value: unknown, expected: string, path: string): void {
+  if (requiredString(value, path) !== expected) {
+    throw new SmokeResponseShapeError(`${path} does not match the requested account`);
   }
 }
 
@@ -50,6 +64,7 @@ export function summarizeActivitySmokePayload(
   payload: Record<string, unknown>,
   toolName: string,
   options: {
+    expectedAccount: string;
     expectedAccountSource: "active_account_context" | "explicit_filter";
     expectedRelationship?: "affected" | "sent" | undefined;
     requireFunction?: boolean | undefined;
@@ -63,7 +78,8 @@ export function summarizeActivitySmokePayload(
   const persistence = requiredObject(data.persistence, `${toolName}.data.persistence`);
   const requestedAccount = requiredObject(data.requestedAccount, `${toolName}.data.requestedAccount`);
   const transactions = requiredArray(data.transactions, `${toolName}.data.transactions`);
-  const account = requiredString(data.account, `${toolName}.data.account`);
+  assertActivityAccount(data.account, options.expectedAccount, `${toolName}.data.account`);
+  assertActivityAccount(requestedAccount.account, options.expectedAccount, `${toolName}.data.requestedAccount.account`);
   const accountSource = requiredAccountSource(data.accountSource, `${toolName}.data.accountSource`);
   const relationship = requiredRelationship(data.relationship, `${toolName}.data.relationship`);
   const functionTarget = options.requireFunction
@@ -98,9 +114,10 @@ export function summarizeActivitySmokePayload(
   const accountFactSummary = summarizeRequestedAccountTransactionFacts(
     requestedAccountTransactionFacts,
     transactions.length,
-    toolName
+    toolName,
+    options.expectedAccount
   );
-  const compactSummary = summarizeCompactResponseSupport(transactions, toolName);
+  const compactSummary = summarizeCompactResponseSupport(transactions, toolName, options.expectedAccount);
   let analysisLimitationCount: number | undefined;
   let analysisCoinFlowCount: number | undefined;
 
@@ -145,7 +162,6 @@ export function summarizeActivitySmokePayload(
     rowCount: transactions.length,
     emptyAccepted: transactions.length === 0,
     transactionCount: transactions.length,
-    account,
     accountSource,
     relationship,
     ...(functionTarget === undefined ? {} : { functionTargetPresent: true }),
@@ -169,7 +185,8 @@ export function summarizeActivitySmokePayload(
 function summarizeRequestedAccountTransactionFacts(
   facts: unknown[],
   transactionCount: number,
-  toolName: string
+  toolName: string,
+  expectedAccount: string
 ): Pick<ActivitySmokeRecord, "requestedAccountTransactionFactCount" | "requestedAccountTransactionFactBalanceChangeRowCount"> {
   if (facts.length !== transactionCount) {
     throw new SmokeResponseShapeError(
@@ -179,11 +196,14 @@ function summarizeRequestedAccountTransactionFacts(
 
   let balanceChangeRows = 0;
   facts.forEach((factValue, factIndex) => {
-    const fact = requiredObject(factValue, `${toolName}.data.requestedAccountTransactionFacts[${factIndex}]`);
+    const path = `${toolName}.data.requestedAccountTransactionFacts[${factIndex}]`;
+    const fact = requiredObject(factValue, path);
+    assertActivityAccount(fact.requestedAccount, expectedAccount, `${path}.requestedAccount`);
     const requestedAccountEffect = requiredObject(
       fact.requestedAccountEffect,
-      `${toolName}.data.requestedAccountTransactionFacts[${factIndex}].requestedAccountEffect`
+      `${path}.requestedAccountEffect`
     );
+    assertActivityAccount(requestedAccountEffect.account, expectedAccount, `${path}.requestedAccountEffect.account`);
     const evidence = requiredAccountBalanceChangeEvidence(
       fact.accountBalanceChangeEvidence,
       `${toolName}.data.requestedAccountTransactionFacts[${factIndex}].accountBalanceChangeEvidence`
@@ -263,7 +283,8 @@ function summarizeRequestedAccountTransactionFacts(
 
 function summarizeCompactResponseSupport(
   transactions: unknown[],
-  toolName: string
+  toolName: string,
+  expectedAccount: string
 ): Pick<
   ActivitySmokeRecord,
   "fullDetailsReturned"
@@ -308,6 +329,8 @@ function summarizeCompactResponseSupport(
     }
     const requestedAccountEffect = objectValue(transaction.requestedAccountEffect);
     if (requestedAccountEffect !== undefined) {
+      assertActivityAccount(requestedAccountEffect.account, expectedAccount,
+        `${toolName}.data.transactions[${transactionIndex}].requestedAccountEffect.account`);
       requiredLiteral(
         requestedAccountEffect.scope,
         "requested_account",

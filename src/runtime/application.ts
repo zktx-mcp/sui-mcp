@@ -1,7 +1,6 @@
 import { DeepbookChartIndexer } from "../core/read/deepbookChartIndexer.js";
 import { withRpcDeadline } from "../core/suiEndpoint.js";
-import { verifyInstalledMinimum } from "../adapters/reviewAdapters.js";
-import { createRuntimeReviewDependencies } from "./reviewDependencies.js";
+import { createRuntimeReviewComposition } from "./reviewComposition.js";
 import { acquireDataDirectoryOwner } from "./shared/ownerLease.js";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -19,7 +18,6 @@ import { TransactionActivityService } from "../core/activity/transactionActivity
 import { createSuiReadService } from "../core/read/readService.js";
 import { verifySuiChainReceipt } from "../core/action/suiChainReceiptVerifier.js";
 import { readPublicChainReceipt } from "../core/action/suiChainReceiptReader.js";
-import { LocalSessionStore } from "../core/session/sessionStore.js";
 import { createMcpServer } from "../mcp/server.js";
 import { PRODUCT_DISPLAY_NAME, SERVER_NAME, SERVER_NETWORK, SERVER_VERSION } from "../mcp/serverInfo.js";
 import { createReviewRequestHandler } from "../review-server/server.js";
@@ -101,16 +99,6 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
         });
       }
     });
-    const transactionMaterialStore = store.createTransactionMaterialStore();
-    const sessions = new LocalSessionStore({ verifySwapMinimum: verifyInstalledMinimum,
-      activityStore: store,
-      transactionMaterialStore,
-      logger,
-      validateAdapterLifecycle: validateSupportedAdapterLifecycle,
-      sessions: store.createSessionRecordStore(),
-      artifacts: store.createPrivateReviewArtifactStore(),
-      ownerId
-    });
     marketSource = new ChainCandleSource(suiClient, config.graphqlUrl, config.grpcUrl);
     const readService = createSuiReadService({
       client: suiClient,
@@ -147,8 +135,8 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
         },
         input
       );
-    const reviewComputationDeps = createRuntimeReviewDependencies({ client: suiClient, chainIdentifier,
-      expectedChainIdentifier: config.expectedChainIdentifier, materialStore: transactionMaterialStore, readService });
+    const { sessions, computation: reviewComputationDeps } = createRuntimeReviewComposition({ store, logger, ownerId,
+      client: suiClient, chainIdentifier, expectedChainIdentifier: config.expectedChainIdentifier, readService });
     const httpHandler = createReviewRequestHandler({ logger });
     const cardRecords = store.createCardRecordStore();
     let metadata: { description: string; homepage: string } | undefined;

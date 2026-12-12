@@ -371,8 +371,19 @@ against the reviewed account and verified mainnet source. The same description
 must match the checks-enabled simulation and the material rechecked for admission.
 
 An empty gas payment array means address-balance gas; it is not missing gas
-evidence. It requires a mainnet-bound ValidDuring epoch window and address SUI
-covering both explicit SUI withdrawals and the gas budget. A gas reservation
+evidence. It requires a `ValidDuring` or `Validity` epoch window bound to mainnet. It also
+requires enough address SUI to cover both explicit SUI withdrawals and the gas budget.
+The [SDK build and funding checks](SDK_API.md#transaction-expiration) run in
+sequence. An empty, duplicate or out-of-order proposer list fails during the
+DeepBook build with `deepbook_transaction_material_build_failed`. For a built
+transaction, the `Validity` window, nonce and `allowedProposers` restriction
+stay unchanged in the bytes and private evidence. The funding check applies
+the restriction only at its own epoch. It rejects timestamp bounds, windows
+wider than two epochs, another chain or an uncovered observation epoch with
+a specific `transaction_funding_*` check. The node checks committee and gas-price
+limits during checks-enabled simulation.
+
+A gas reservation
 reference is an address-balance reservation, not a Coin<SUI> object. Its account,
 asset, chain, amount and epoch are verified; any real gas coins alongside it
 retain their ownership/type checks. Explicit address withdrawals and reservations
