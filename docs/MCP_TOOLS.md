@@ -1714,6 +1714,21 @@ gas or reservation-only funding. Absence of a gas object does not establish a
 balance shortfall. Source verification failure is distinct from confirmed
 insufficient balance. Use the review's checks and stored status for those facts.
 
+When a swap review is blocked, `session_get_review_status` exposes the reason
+in `reviewState.blockedReason` and the failed checks in `reviewState.checks`.
+The check ID identifies the step that reported the problem.
+
+| Failed check ID | Meaning |
+| --- | --- |
+| `deepbook_transaction_material_build_failed` | The adapter could not produce the transaction. Several causes share this ID, including a balance shortfall and an expiration restriction the SDK could not encode. The ID alone does not establish which one occurred. |
+| `transaction_funding_unsupported_expiration` | The funding check could not verify the built transaction's expiration or proposer restrictions. |
+| `transaction_funding_chain_mismatch` | The transaction's epoch window names a different chain from the verified mainnet endpoint. The review reports `network_mismatch`. |
+| `transaction_funding_expired` | The observed mainnet epoch falls outside the transaction or reservation limits. |
+
+Both an unsupported expiration and an out-of-range epoch can produce
+`object_resolution_failed`. These checks concern preparation. A chain outcome
+requires `executionResult` for the admitted attempt.
+
 Wallet balance responses retain total, coin-object and address-balance values.
 They remain balance snapshots, not payment or signing readiness. Receipt gas
 costs remain independently read chain facts; a reservation identifier is never

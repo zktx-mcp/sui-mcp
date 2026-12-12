@@ -533,6 +533,20 @@ address withdrawals, gas reservations, and their observed balance/epoch facts.
 They are deeply copied and revalidated before admission, and are excluded from
 public backup.
 
+For a `Validity` transaction, both private funding descriptions retain the
+epoch bounds, chain identifier, nonce and optional proposer list with its
+committee epoch. A `ValidDuring` record keeps its own format. The ownership
+evidence also records the epoch observed during preparation. See the
+[SDK expiration checks](SDK_API.md#transaction-expiration) for the supported
+forms and limits.
+
+The runtime and the optional account-bound review smoke each use one material
+store for computation and session verification within their own database.
+When a live, unadmitted review needs verification, the session store recomputes
+the transaction digest from the stored bytes and compares the decoded funding
+terms with the private evidence. Re-reading the review does not fetch a new
+epoch or extend the quote deadline.
+
 Owner recovery removes private material; a new review recomputes funding proof. Historical public reviews,
 admitted request facts, chain results and backup remain readable. Reading history
 does not re-query funding or confer new signing authority.

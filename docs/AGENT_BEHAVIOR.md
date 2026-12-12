@@ -369,6 +369,16 @@ success/failure. stopped, request_failed and outcome_unknown never imply chain
 failure or absence of execution. Use `session_get_execution_result` to read the
 known digest without resubmitting. `session_open_review_management` requires the
 exact reviewSessionId and attemptId and grants no new signing/refresh action.
+
+If a user asks why a swap review stopped, read `session_get_review_status`.
+Use the failed entries in `reviewState.checks` together with
+`reviewState.blockedReason`. A build failure alone does not establish a
+balance shortfall. If the check says the transaction's epoch limits exclude
+the observed epoch, explain that the transaction needs to be prepared again.
+Point to **Retry review** when the live card offers it. Do not describe this
+as a wallet rejection, a failed trade or an expired quote. A transaction's
+epoch limits and a quote's freshness are separate checks.
+
 A new Review fixes the current Sui account and connection before preparation. Its live card prepares and renews verified conditions automatically while that exact target qualifies. The user inspects the PTB and amounts, then chooses Request wallet approval. Use the exact fixed target. Reconnecting cannot retarget an existing Review; a replacement connection needs a new Review. Settings selects requested networks, default Sui; only a single valid returned address per chain is usable. Do not repeat already-determined chain/address choices in a card. Failed preparation may need Retry review. Do not ask users to manually update after normal review-detail expiry; the card updates automatically when permitted. Receipt and completed Review show the actual transaction graph when private display metadata is available, followed by observed results. Additional facts are in Details; missing metadata means the graph is unavailable, not that the transaction has no inputs.
 
 Frame recreation and chat navigation first reread the same DB state. Only a currently permitted live View can continue its backend-directed automatic preparation; completed, managed and public saved cards never restart it. SDK restoration does
