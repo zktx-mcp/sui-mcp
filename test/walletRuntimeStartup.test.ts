@@ -141,7 +141,8 @@ vi.mock("../src/runtime/shared/ownerLease.js", async (original) => {
 });
 // Replace only HTTP transport plumbing. The runtime factory, database, workflow,
 // tool registration and MCP protocol are real, under the runtime's data guard.
-vi.mock("../src/runtime/shared/mcpHttp.js", () => ({ createInternalMcpHandler: (factory: () => McpServer) => {
+// The runtime's per-message invocation scope is kept: each call runs in it.
+vi.mock("../src/runtime/shared/mcpHttp.js", () => ({ createInternalMcpHandler: (factory: () => McpServer, invocation: <T>(work: () => T) => T) => {
   let client: Client | undefined, server: McpServer | undefined;
   return {
     async handle(request: IncomingMessage, response: ServerResponse) {
@@ -151,7 +152,7 @@ vi.mock("../src/runtime/shared/mcpHttp.js", () => ({ createInternalMcpHandler: (
         const [a, b] = InMemoryTransport.createLinkedPair(); await server.connect(b); await client.connect(a);
       }
       const call = (request as unknown as { call: { name: string; arguments: Record<string, unknown> } }).call;
-      const result = await client.callTool(call);
+      const result = await invocation(() => client!.callTool(call));
       const structured = result.structuredContent;
       if (structured !== undefined && (structured === null || typeof structured !== "object" || Array.isArray(structured))) {
         throw new Error("Sui MCP startup results must have object structured content.");

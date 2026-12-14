@@ -420,8 +420,18 @@ export class SqliteLocalDataService implements LocalDataService {
   }
 
   // Preparation and final replacement use the same rule without starting wallet I/O.
+  // Deadlines are applied first, so an ended approval wait does not block.
   assertReplacementAllowed(now = this.now()): void {
-    if (hasUnsettledWalletWork(this.db, now)) throw new LocalDataError("input_invalid", "A wallet request is still unsettled.", { reason: "wallet_request_unsettled" });
+    this.options.advanceRequestDeadlines(now);
+    this.assertReplacementEligible(now);
+  }
+  // The same rule as a read: it changes nothing. Eligibility shown to a reader
+  // uses it after that reader has committed deadline transitions by itself, so
+  // the offered confirmation and the impact it shows come from one state.
+  assertReplacementEligible(now = this.now()): void {
+    if (hasUnsettledWalletWork(this.db, now) || this.options.hasUnsavedWalletOutcome()) {
+      throw new LocalDataError("input_invalid", "A wallet request is still unsettled.", { reason: "wallet_request_unsettled" });
+    }
   }
 
   async verifyImportEndpoints(envelope: LocalDataEnvelope): Promise<LocalDataEnvelope> {

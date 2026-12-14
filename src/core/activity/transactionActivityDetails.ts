@@ -127,6 +127,9 @@ export const externalActivityTransactionCompactFactsSchema = z.object({
   executionError: z.object({
     message: z.string(),
     abortCodeRaw: z.string().regex(/^\d+$/).optional(),
+    identifier: z.string().optional(),
+    instructionOffset: z.number().int().nonnegative().optional(),
+    sourceLineNumber: z.number().int().nonnegative().optional(),
     package: z.string().optional(),
     module: z.string().optional(),
     function: z.string().optional()
@@ -190,6 +193,46 @@ export function externalActivityTransactionDetailsReferenceOnlyAccount(
     && details.events.every((event) => event.sender === undefined || addressMatches(event.sender, account));
 }
 
+// `executionError.message` is the provider's unscreened text. Three forms are
+// kept apart:
+// - the stored record keeps the text as observed (a private source fact);
+// - every public read and summary carries this neutral product message in its
+//   place, with the structured fields beside it (abort code, package, module,
+//   function, location) unchanged;
+// - a backup, which is later restored and merged with live reads, carries an
+//   empty message: the text was withheld, so the field asserts nothing. An
+//   empty message never comes from a source (the GraphQL mapping omits
+//   `executionError` without text), it is never longer than the original, and
+//   a merge treats it as a missing observation rather than as conflicting text.
+// The message field stays because the existing shapes require it.
+export const PUBLIC_EXECUTION_ERROR_MESSAGE = "The source reported an execution error. Its text is not shown.";
+const WITHHELD_EXECUTION_ERROR_MESSAGE = "";
+
+export function publicActivityDetail(details: ExternalActivityTransactionDetail): ExternalActivityTransactionDetail {
+  if (details.executionError === undefined || details.executionError.message === PUBLIC_EXECUTION_ERROR_MESSAGE) return details;
+  return { ...details, executionError: { ...details.executionError, message: PUBLIC_EXECUTION_ERROR_MESSAGE } };
+}
+
+// The backup form of a stored detail: the provider text is withheld and every
+// structured fact is kept. A detail without provider text is returned as is.
+export function withheldSourceTextActivityDetail(details: ExternalActivityTransactionDetail): ExternalActivityTransactionDetail {
+  if (details.executionError === undefined || details.executionError.message === WITHHELD_EXECUTION_ERROR_MESSAGE) return details;
+  return { ...details, executionError: { ...details.executionError, message: WITHHELD_EXECUTION_ERROR_MESSAGE } };
+}
+
+// Merge input for one execution error: a withheld message is not an
+// observation of the text, so it neither conflicts with nor replaces text a
+// source returned. Every structured field is compared as observed.
+function combineExecutionErrors(left: NonNullable<ExternalActivityTransactionDetail["executionError"]>,
+  right: NonNullable<ExternalActivityTransactionDetail["executionError"]>): ExternalActivityTransactionDetail["executionError"] {
+  const withheld = (message: string) => message === WITHHELD_EXECUTION_ERROR_MESSAGE;
+  const { message: leftMessage, ...leftFacts } = left, { message: rightMessage, ...rightFacts } = right;
+  const facts = combineProperties<object>(leftFacts, rightFacts);
+  if (!facts) return undefined;
+  if (!withheld(leftMessage) && !withheld(rightMessage) && leftMessage !== rightMessage) return undefined;
+  return { ...facts, message: withheld(leftMessage) ? rightMessage : leftMessage } as ExternalActivityTransactionDetail["executionError"];
+}
+
 export function compactExternalActivityTransactionDetails(
   details: ExternalActivityTransactionDetail,
   status: "success" | "failure" | "unknown" = "unknown"
@@ -203,11 +246,16 @@ export function compactExternalActivityTransactionDetails(
     objectChangeCounts[change.changeKind] += 1;
   }
 
+  // Every structured fact the source observed is carried; the provider text is
+  // replaced by the public message, so it never separates otherwise equal facts.
   const executionError = details.executionError === undefined
     ? undefined
     : {
-        message: details.executionError.message,
+        message: PUBLIC_EXECUTION_ERROR_MESSAGE,
         ...(details.executionError.abortCodeRaw === undefined ? {} : { abortCodeRaw: details.executionError.abortCodeRaw }),
+        ...(details.executionError.identifier === undefined ? {} : { identifier: details.executionError.identifier }),
+        ...(details.executionError.instructionOffset === undefined ? {} : { instructionOffset: details.executionError.instructionOffset }),
+        ...(details.executionError.sourceLineNumber === undefined ? {} : { sourceLineNumber: details.executionError.sourceLineNumber }),
         ...(details.executionError.package === undefined ? {} : { package: details.executionError.package }),
         ...(details.executionError.module === undefined ? {} : { module: details.executionError.module }),
         ...(details.executionError.function === undefined ? {} : { function: details.executionError.function })
@@ -415,7 +463,8 @@ export function mergeActivityDetails(prior: ExternalActivityTransactionDetail, n
   }
   for (const field of ["gas", "executionError"] as const) {
     const left = prior[field], right = next[field];
-    const value = left && right ? combineProperties<object>(left, right) : left ?? right;
+    const value = left && right ? field === "executionError" ? combineExecutionErrors(prior.executionError!, next.executionError!)
+      : combineProperties<object>(left, right) : left ?? right;
     if (left && right && !value) conflicts.add(field);
     if (conflicts.has(field)) delete merged[field];
     else if (value) Object.assign(merged, { [field]: value });

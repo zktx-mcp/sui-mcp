@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { walletUnavailable, WalletUnavailableError, WalletUserRejectedError, type WalletAvailability, type WalletSession,
   type WalletUnavailableReason } from "../core/session/walletConnection.js";
-import { WalletRunInterruptedError, WalletReplacementFailedError, type WalletRuntime, type WalletRun, type WalletRuntimeEvent, type WalletSnapshot, type WalletSigningInput } from "../core/session/walletRuntime.js";
+import { WalletRunInterruptedError, WalletCommandNotSentError, WalletReplacementFailedError, WalletSignNotDispatchedError, type WalletRuntime, type WalletRun, type WalletRuntimeEvent, type WalletSnapshot, type WalletSigningInput } from "../core/session/walletRuntime.js";
 import { WALLET_CHAINS, comparableGrantScope, type WalletChainId } from "../core/session/chainAccounts.js";
 import { walletCommandSchema, walletEventSchema, type WalletCommand, type WalletEvent, type WalletInit } from "./walletSdkIpc.js";
 
@@ -43,7 +43,7 @@ export class WalletSdkProcess implements WalletRuntime {
   synchronize(): void {
     const run = this.run;
     if (!this.closed && !run.fenced && run.sdkReady && !run.initialized && run.snapshot) {
-      if (!this.emit({ type: "snapshot", runId: run.id, snapshot: run.snapshot, ready: true })) this.state = {
+      if (!this.emit({ type: "snapshot", runId: run.id, snapshot: run.snapshot, ready: true, replay: true })) this.state = {
         status: "initializing", walletRunId: run.id, stage: "state_sync", message: "Wallet service state could not be saved. Check status to try again."
       };
     }
@@ -137,6 +137,10 @@ export class WalletSdkProcess implements WalletRuntime {
       run.pending.delete(event.requestId);
       const error = event.code === "rejected" ? new WalletUserRejectedError() : new Error("The wallet operation could not be confirmed.");
       pending.reject(error); pending.rejectApproval?.(error); return;
+    }
+    if (event.type === "not_dispatched" && pending.type === "sign") {
+      // The child's own confirmation that it never called the wallet request.
+      run.pending.delete(event.requestId); pending.reject(new WalletSignNotDispatchedError(event.reason)); return;
     }
     if (event.type === "pairing" && pending.type === "connect" && !pending.paired) {
       pending.paired = true; pending.resolve(event); return;
@@ -246,7 +250,7 @@ export class WalletSdkProcess implements WalletRuntime {
       return new Promise<Reply>((resolve, reject) => {
         run.pending.set(requestId, { operationId, type: input.type, resolve, reject, ...approval });
         try { this.send(run, { ...input, packageVersion: SERVER_VERSION, runId: run.id, requestId, operationId }); }
-        catch (error) { run.pending.delete(requestId); reject(error); }
+        catch (error) { run.pending.delete(requestId); reject(input.type === "sign" ? new WalletCommandNotSentError(run.id) : error); }
       });
     };
     return { runId: run.id, assertCurrent,
@@ -272,6 +276,8 @@ export class WalletSdkProcess implements WalletRuntime {
         return current;
       },
       sign: async (input, operationId) => {
+        // A run that is no longer current is refused before any send.
+        try { assertCurrent(); } catch { throw new WalletCommandNotSentError(run.id); }
         const reply = await call({ ...input, type: "sign" }, operationId); assertCurrent();
         if (reply.type !== "signed") throw new Error("The wallet signature response is unavailable.");
         if (reply.chainId !== input.chainId || reply.lifecycleRevision !== input.lifecycleRevision || reply.grantRevision !== input.grantRevision) {
@@ -279,6 +285,15 @@ export class WalletSdkProcess implements WalletRuntime {
         }
         return { transactionBytes: reply.transactionBytes, signature: reply.signature, chainId: reply.chainId,
           lifecycleRevision: reply.lifecycleRevision, grantRevision: reply.grantRevision };
+      },
+      cancelSign: (operationId) => {
+        // Best effort and never a non-dispatch claim: the child decides at its
+        // dispatch point and the pending sign reply reports what happened.
+        const target = [...run.pending].find(([, pending]) => pending.type === "sign" && pending.operationId === operationId)?.[0];
+        if (target === undefined || run !== this.run || run.fenced || this.closed) return;
+        try { this.send(run, { type: "cancel_sign", targetRequestId: target, packageVersion: SERVER_VERSION, runId: run.id,
+          requestId: ++run.serial, operationId }); }
+        catch { /* A fenced run is stopped; its pending sign is settled by the exit. */ }
       }
     };
   }

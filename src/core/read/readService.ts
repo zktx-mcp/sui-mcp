@@ -171,7 +171,8 @@ export class SuiReadService {
             : { balanceManagers: factoryOptions.balanceManagers })
         }));
     this.prices = new DeepbookUsdcPriceService(options.deepbookCandleSource, () => this.#fetchedAt());
-    this.#accounts = new AccountInventoryReader(options.client, balance => this.#withUnit(balance), () => this.#fetchedAt());
+    this.#accounts = new AccountInventoryReader(options.client, balance => this.#withUnit(balance), () => this.#fetchedAt(),
+      coinType => this.resolveCoinUnit(coinType));
   }
 
   async summarizeWalletAssets(input: WalletBalanceInput): Promise<WalletBalanceSummary> {
@@ -508,7 +509,10 @@ export class SuiReadService {
       settlementAssetCoverage,
       ...(selectedTarget === undefined ? {} : { selectedTarget }),
       candidateConversions,
-      blockedReasons: scan.blockedReason === undefined ? [] : [scan.blockedReason],
+      // Every reason the balance scan observed (for example a stopped
+      // enumeration and a conflicting asset), not only the one that the
+      // aggregate's single reason field names.
+      blockedReasons: scan.blockedReasons,
       responseEvidence,
       responseSummary,
       requiredUserChoices,
@@ -1066,7 +1070,9 @@ export class SuiReadService {
         status: "mid_price_unavailable",
         poolKey: directPool.poolKey,
         direction: directPool.direction,
-        reason: error instanceof Error ? error.message : "DeepBook mid-price lookup failed."
+        // Only this product's own read errors carry public text; SDK, node and
+        // provider text from a thrown error is not a public value.
+        reason: error instanceof ReadServiceInputError ? error.message : "DeepBook mid-price lookup failed."
       };
     }
 
@@ -1164,7 +1170,8 @@ export class SuiReadService {
           sourceRawAmount: balance.currentRawAmount,
           sourceDisplayAmount: balance.currentDisplayAmount,
           status: "quote_unavailable",
-          reason: error instanceof Error ? error.message : "DeepBook quote failed for this candidate.",
+          // As for parity rows: product read errors only, never source text.
+          reason: error instanceof ReadServiceInputError ? error.message : "DeepBook quote failed for this candidate.",
           directPool
         });
       }

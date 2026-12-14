@@ -96,14 +96,7 @@ export type SuiActivityAnalysis = {
     netGasCostRaw: string;
     netGasCost: ExternalActivityGasCostFact;
   } | undefined;
-  failures: Array<{
-    message: string;
-    count: number;
-    abortCodeRaw?: string | undefined;
-    package?: string | undefined;
-    module?: string | undefined;
-    function?: string | undefined;
-  }>;
+  failures: Array<FailureKey & { count: number }>;
   limitations: SuiActivityAnalysisLimitation[];
 };
 
@@ -116,13 +109,9 @@ type CoinFlowAccumulator = {
   digests: Set<string>;
 };
 
-type FailureKey = {
-  message: string;
-  abortCodeRaw?: string | undefined;
-  package?: string | undefined;
-  module?: string | undefined;
-  function?: string | undefined;
-};
+// A failure group is the exact set of structured facts observed for it. A fact
+// the source did not return stays absent; it is never matched to a value.
+type FailureKey = NonNullable<ExternalActivityTransactionCompactFacts["executionError"]>;
 
 export function buildSuiActivityAnalysis(
   transactions: SuiActivityAnalysisTransaction[],
@@ -367,27 +356,32 @@ function compareFailureRows(
   a: { key: FailureKey; count: number },
   b: { key: FailureKey; count: number }
 ): number {
-  return b.count - a.count || compareAscii(failureSortKey(a.key), failureSortKey(b.key));
+  if (b.count !== a.count) return b.count - a.count;
+  for (const field of ["message", "abortCodeRaw", "package", "module", "function", "identifier"] as const) {
+    const order = compareAscii(a.key[field] ?? "", b.key[field] ?? "");
+    if (order !== 0) return order;
+  }
+  // An absent location sorts before every observed one.
+  for (const field of ["instructionOffset", "sourceLineNumber"] as const) {
+    const order = (a.key[field] ?? -1) - (b.key[field] ?? -1);
+    if (order !== 0) return order;
+  }
+  return 0;
 }
 
-function failureKey(error: NonNullable<ExternalActivityTransactionCompactFacts["executionError"]>): FailureKey {
+// Fields are written in one fixed order, so equal facts serialize to one group
+// key whatever order the source returned them in.
+function failureKey(error: FailureKey): FailureKey {
   return {
     message: error.message,
     ...(error.abortCodeRaw === undefined ? {} : { abortCodeRaw: error.abortCodeRaw }),
+    ...(error.identifier === undefined ? {} : { identifier: error.identifier }),
+    ...(error.instructionOffset === undefined ? {} : { instructionOffset: error.instructionOffset }),
+    ...(error.sourceLineNumber === undefined ? {} : { sourceLineNumber: error.sourceLineNumber }),
     ...(error.package === undefined ? {} : { package: error.package }),
     ...(error.module === undefined ? {} : { module: error.module }),
     ...(error.function === undefined ? {} : { function: error.function })
   };
-}
-
-function failureSortKey(key: FailureKey): string {
-  return [
-    key.message,
-    key.abortCodeRaw ?? "",
-    key.package ?? "",
-    key.module ?? "",
-    key.function ?? ""
-  ].join("\u0000");
 }
 
 function earlierIso(current: string | undefined, candidate: string | undefined): string | undefined {

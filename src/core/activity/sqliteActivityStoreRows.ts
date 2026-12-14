@@ -1,6 +1,6 @@
 import { windowCompletion } from "./transactionActivityScanPolicy.js";
 import { REVIEW_PREPARATION_STATUSES } from "../action/types.js";
-import { TRANSACTION_REQUEST_STATUSES, type TransactionRequest } from "../session/transactionRequest.js";
+import { requestProgress, TRANSACTION_REQUEST_STATUSES, type RequestWorkFacts, type TransactionRequest } from "../session/transactionRequest.js";
 import { actionPlanSchema } from "../action/schemas.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
 import type { ActionPlan, InternalSessionStatus, ReviewState } from "../action/types.js";
@@ -10,7 +10,8 @@ import {
   EXTERNAL_ACTIVITY_SCAN_MAX_LIMIT,
   REVIEW_ACTIVITY_LIST_DEFAULT_LIMIT,
   REVIEW_ACTIVITY_LIST_MAX_LIMIT,
-  REVIEW_ACTIVITY_LOW_SAMPLE_THRESHOLD
+  REVIEW_ACTIVITY_LOW_SAMPLE_THRESHOLD,
+  REVIEW_REQUEST_PROGRESS
 } from "./activityStore.js";
 import type {
   ExternalActivityRelationship,
@@ -22,6 +23,7 @@ import type {
   ReviewActivityDataScope,
   ReviewActivityListResult,
   ReviewActivityRow,
+  ReviewRequestProgress,
   ReviewFunnelSummary,
   ReviewFunnelSummaryResult
 } from "./activityStore.js";
@@ -261,7 +263,21 @@ export function reviewSessionWhere(
   };
 }
 
-export function reviewActivityRowFromStorage(row: ReviewActivityListRow, request?: TransactionRequest): ReviewActivityRow {
+// Recorded statuses that describe work which only a live request record of
+// this database can continue. Shared by list, detail and funnel reads.
+export const WAITING_REQUEST_STATUSES_SQL = "('awaiting_signature','submitting','awaiting_chain_result')";
+// Facts from the stored live record alone: they never prove a running lookup
+// or an owner still working on the attempt, only the stored deadlines.
+export function storedRequestWork(live: { observation_stopped: number; lookup_pending: number;
+  signature_deadline: string; lookup_deadline: string | null } | undefined): RequestWorkFacts {
+  return { live: live ? { observationStopped: live.observation_stopped === 1, lookupReserved: live.lookup_pending === 1,
+    signatureDeadline: live.signature_deadline, lookupDeadline: live.lookup_deadline } : undefined };
+}
+export function reviewRequestProgress(request: TransactionRequest | undefined, work: RequestWorkFacts, at: Date): ReviewRequestProgress | undefined {
+  return request ? requestProgress(request.requestStatus, work, at) : undefined;
+}
+
+export function reviewActivityRowFromStorage(row: ReviewActivityListRow, request?: TransactionRequest, progress?: ReviewRequestProgress): ReviewActivityRow {
   return {
     reviewSessionId: asString(row.review_session_id),
     planId: asString(row.plan_id),
@@ -273,6 +289,7 @@ export function reviewActivityRowFromStorage(row: ReviewActivityListRow, request
     createdAt: asString(row.created_at),
     updatedAt: asString(row.updated_at),
     ...(request ? { currentAttemptId: request.attemptId, requestStatus: request.requestStatus, reviewRevision: request.reviewRevision,
+      ...(progress ? { requestProgress: progress } : {}),
       transactionDigest: request.transactionDigest, ...(request.execution ? { executionStatus: request.execution.status } : {}) } : {}),
     snapshotCount: row.snapshot_count,
     transitionCount: row.transition_count
@@ -469,7 +486,8 @@ export function emptyExternalActivitySummaryStats(): {
 export function emptyReviewFunnelSummary(): ReviewFunnelSummary {
   return { total: 0, opened: 0, walletConnected: 0, stateComputed: 0,
     reviewStatusCounts: countMap(INTERNAL_SESSION_STATUSES, []),
-    requestStatusCounts: TRANSACTION_REQUEST_STATUSES.map((requestStatus) => ({ requestStatus, count: 0 })), executionStatusCounts: { success: 0, failure: 0 },
+    requestStatusCounts: TRANSACTION_REQUEST_STATUSES.map((requestStatus) => ({ requestStatus, count: 0 })),
+    waitingRequestProgress: countMap(REVIEW_REQUEST_PROGRESS, []), executionStatusCounts: { success: 0, failure: 0 },
     withoutRequest: 0, withoutExecutionResult: 0,
     everReachedReviewStateCounts: countMap(REVIEW_STATE_STATUSES, []), everAwaitedChainResult: 0,
     expiredWithoutExecutionResult: 0, avgCreatedToSignatureVerifiedSeconds: null, avgOpenedToSignatureVerifiedSeconds: null };

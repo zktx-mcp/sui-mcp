@@ -117,6 +117,72 @@ export async function withRpcDeadline<T>(ms: number, work: (signal: AbortSignal)
   }
 }
 
+// The pinned grpc-web transport maps HTTP 502 to UNKNOWN and wraps a body read
+// failure as INTERNAL, dropping the facts. This fetch records what the HTTP
+// layer actually observed, keyed by the call's abort signal, so a caller can
+// distinguish a confirmed transport failure from an unknown server error.
+// When a failed HTTP response also carries an explicit, valid non-OK
+// `grpc-status` header, the transport reports that status as the call's code
+// instead of deriving one from the HTTP status; `grpcStatus` records it so the
+// code's origin (the node's status or the transport's substitute) stays known.
+export type GrpcTransportFailure = { kind: "http_status"; status: number; grpcStatus?: number } | { kind: "body_receive_interrupted" } |
+  { kind: "request_failed" };
+// The numeric gRPC status codes other than OK (0) that the transport accepts.
+const MAX_GRPC_STATUS_CODE = 16;
+function explicitGrpcStatus(headers: Headers): number | undefined {
+  // Parsed as the pinned transport parses it (parseInt, base 10).
+  const value = headers.get("grpc-status");
+  if (value === null) return undefined;
+  const code = Number.parseInt(value, 10);
+  return Number.isInteger(code) && code >= 1 && code <= MAX_GRPC_STATUS_CODE ? code : undefined;
+}
+const grpcTransportFailures = new WeakMap<AbortSignal, GrpcTransportFailure>();
+export function observedGrpcTransportFailure(signal: AbortSignal): GrpcTransportFailure | undefined {
+  return grpcTransportFailures.get(signal);
+}
+export function transportObservingFetch(base?: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const signal = init?.signal ?? undefined;
+    // Resolve the global at call time so a replaced global fetch is honored.
+    let response: Response;
+    try {
+      response = await (base ?? globalThis.fetch)(input, init);
+    } catch (error) {
+      // The request itself failed before any response (connection, DNS or
+      // reset). A local abort or timeout is not a fact about the server.
+      if (signal && !signal.aborted) grpcTransportFailures.set(signal, { kind: "request_failed" });
+      throw error;
+    }
+    if (!signal) return response;
+    // The HTTP status is recorded as this call's fact; how it relates to any
+    // status the node also sent is decided by the classifier, not here.
+    if (!response.ok) {
+      const grpcStatus = explicitGrpcStatus(response.headers);
+      grpcTransportFailures.set(signal, { kind: "http_status", status: response.status, ...(grpcStatus === undefined ? {} : { grpcStatus }) });
+      return response;
+    }
+    if (!response.body) return response;
+    const reader = response.body.getReader();
+    // Read only when the transport reads. The transport ends a call on a
+    // failure status in the headers without reading the body, so a body it
+    // never read cannot become this call's interruption fact.
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) controller.close(); else controller.enqueue(value);
+        } catch (error) {
+          // A local abort or timeout is not a transport fact about the server.
+          if (!signal.aborted) grpcTransportFailures.set(signal, { kind: "body_receive_interrupted" });
+          controller.error(error);
+        }
+      },
+      cancel(reason) { return reader.cancel(reason); }
+    }, { highWaterMark: 0 });
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+  };
+}
+
 export function isEndpointAccessDenied(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const code = "code" in error ? error.code : "status" in error ? error.status : undefined;

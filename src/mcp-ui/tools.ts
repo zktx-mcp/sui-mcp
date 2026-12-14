@@ -3,6 +3,7 @@ import { workflowActionSchema } from "../core/session/workflowView.js";
 import { settingsActionSchema } from "../core/session/settingsOperation.js";
 import { MAX_JSON_BODY_BYTES, settingsJsonSize, settingsRawChunkBudget } from "../core/session/settingsFileProtocol.js";
 import { sessionDomainToolError } from "../mcp/toolErrors.js";
+import { safeErrorDiagnostic } from "../core/errorDiagnostic.js";
 import { accountInputSchema, receiptInputSchema, chartOpenInputSchema } from "../core/read/readCardInputs.js";
 import { readFile } from "node:fs/promises";
 import { ResourceTemplate, type McpServer } from "@modelcontextprotocol/server";
@@ -44,7 +45,7 @@ export function cardToolResult(response: CardResponse, savedLink = false, gatewa
   const snapshot = response.snapshot;
   const result = response.error
     ? errorToolResult({ kind: response.error.code === "wallet_unavailable" ? "wallet_unavailable" : "input_invalid", details: { code: response.error.code,
-        reason: response.error.message, snapshot } })
+        reason: response.error.message, snapshot, ...(response.error.retrySameReport ? { retrySameReport: true } : {}) } })
     : okToolResult(gateway ? { ...gateway, card: snapshot } : snapshot);
   if (savedLink) result.content.push({ type: "resource_link", name: `card_${response.snapshot.cardId}`,
     uri: `${CARD_RESOURCE_PREFIX}${response.snapshot.cardId}`, mimeType: "application/json", description: "Saved data for this exact card." });
@@ -85,7 +86,16 @@ export function registerCardTools(server: McpServer, deps: Pick<McpServerDeps, "
   server.registerResource("saved-card", new ResourceTemplate(`${CARD_RESOURCE_PREFIX}{cardId}`, { list: undefined }),
     { mimeType: "application/json", description: "Saved data for one card; no input permission." }, async (uri, variables) => {
       if (!deps.cards || typeof variables.cardId !== "string") throw new CardError("Saved card data is unavailable.");
-      return { contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(await deps.cards.store.readSaved(variables.cardId)) }] };
+      // A resource error's message becomes the JSON-RPC error text. Domain
+      // CardError messages are authored for the reader; any other exception
+      // keeps only its class and code in the log.
+      try {
+        return { contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(await deps.cards.store.readSaved(variables.cardId)) }] };
+      } catch (error) {
+        if (error instanceof CardError) throw error;
+        deps.logger.error("saved card read failed", safeErrorDiagnostic(error));
+        throw new CardError("Saved card data is unavailable.");
+      }
     });
   async function create(kind: "account" | "receipt" | "chart", input: Record<string, unknown>): Promise<CallToolResult> {
     if (!supportsCards(server)) return cardUnavailableResult();

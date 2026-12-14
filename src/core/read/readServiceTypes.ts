@@ -1391,6 +1391,9 @@ export type AccountInventorySummary = {
   observedBalanceTypes?: number;
   conflictingBalanceTypes?: number;
   balancesIncompleteReason?: IntentEvidenceBlockedReason | undefined;
+  // Every reason the balance scan observed, in observation order; present with
+  // balancesIncompleteReason. Not a priority order.
+  balancesIncompleteReasons?: IntentEvidenceBlockedReason[] | undefined;
   objectScanReason?: "source_unavailable" | "page_limit" | "cursor_did_not_advance";
   objectScanStatus?: "complete" | "partial" | "unavailable";
   displayObjectCount?: number; renderableDisplayCount?: number;

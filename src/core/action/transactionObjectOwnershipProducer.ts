@@ -17,6 +17,7 @@ import {
 import { parseSuiAddress } from "../suiAddress.js";
 import {
   LocalTransactionMaterialStoreError,
+  isStaleLocalTransactionMaterialError,
   verifyLocalTransactionMaterialArtifacts,
   type LocalTransactionMaterialDigestCommitment,
   type LocalTransactionMaterialHandle,
@@ -116,14 +117,14 @@ export function createTransactionObjectOwnershipProducer(
       materialHandle = verified.transactionMaterial;
       materialDigest = verified.transactionMaterialDigest;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "transaction material is unavailable";
       const check = failReviewCheck(
         "transaction_object_ownership_material_unavailable",
         "Object ownership material",
         "Object ownership evidence was not produced because the stored local transaction material was unavailable, stale, or not bound to its internal digest.",
         "adapter"
       );
-      if (message.includes("expired") || message.includes("unavailable")) {
+      // The material store's structured failure decides refresh versus block.
+      if (isStaleLocalTransactionMaterialError(error)) {
         return {
           status: "refresh_required",
           refreshReason: "quote_stale",

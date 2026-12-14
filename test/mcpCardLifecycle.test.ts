@@ -33,6 +33,8 @@ import { prepareChartRead, createDeepbookUsdcChartService } from "../src/core/re
 import { DEEPBOOK_CANDLE_CANONICAL_USDC_COIN_TYPE, DEEPBOOK_CANDLE_SOURCE_STATEMENT } from "../src/core/read/deepbookCandleSource.js";
 import { chartRenderer } from "../src/mcp-ui/view/chart.js";
 import { reviewRenderer } from "../src/mcp-ui/view/review.js";
+import { receiptObservationMessages, SIGNATURE_WAIT_MS, SIGN_DISPATCH_DECISION_GRACE_MS } from "../src/core/session/transactionRequest.js";
+import { settingsIdentity } from "../src/core/session/sqliteSettingsWorkflowStore.js";
 import { externalProposalSchema } from "../src/core/proposal/schemas.js";
 import { externalProposalToActionPlan } from "../src/core/proposal/externalProposalReview.js";
 import { computeReviewState } from "../src/core/review/reviewComputation.js";
@@ -994,6 +996,78 @@ it("shows only the recorded address-free connection result when the wallet is no
   } finally { f.close(); }
 });
 
+it("settles a joined result check whose outcome write is refused through the real management frame's status-only read, keeping each card's own result", async () => {
+  const f = await walletWorkflowFixture(), mcp = await savedWorkflowMcp(f);
+  const db = new Database(join(f.directory, "activity.sqlite"));
+  const saveFailed = "The observed result could not be saved. Check the same digest again.";
+  try {
+    const { connection } = await f.approve(), { card, session } = await f.prepare(connection.connectionId);
+    f.chainRead.mockRejectedValueOnce(Object.assign(new Error("denied"), { code: "PERMISSION_DENIED" }));
+    await f.act(card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: session.reviewRevision });
+    await vi.waitFor(() => expect(f.run(() => f.records.currentRequest(session.id)?.requestStatus)).toBe("outcome_unknown"));
+    const attemptId = f.run(() => f.records.currentRequest(session.id)!.attemptId);
+    await vi.waitFor(() => expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0));
+    const manage = async () => {
+      const creating = await mcp.create("review", { mode: "manage", reviewSessionId: session.id, attemptId });
+      return { creating, ref: cardReferenceSchema.parse(creating._meta?.[CARD_METADATA_KEY]) };
+    };
+    const first = await manage(), second = await manage();
+    const entered = deferred<void>(), release = deferred<void>(), reads = f.chainRead.mock.calls.length;
+    f.chainRead.mockImplementationOnce(async () => { entered.resolve(); await release.promise; throw Object.assign(new Error("PRIVATE-NODE-MISSING"), { code: "NOT_FOUND" }); });
+    // The user's own action in the real frame starts the one-time check.
+    let app = host(mcp.call);
+    startCard("review", reviewRenderer); app.ontoolresult!(first.creating);
+    const readButton = () => root.querySelectorAll("button").find((button) => button.dataset.cardAction === "read_result");
+    await vi.waitFor(() => expect(readButton()).toBeDefined());
+    readButton()!.click();
+    await entered.promise;
+    expect(app.callServerTool.mock.calls.filter(([request]) => request.name === CARD_TOOLS.act).map(([request]) => request.arguments.input)).toEqual([{ action: "read_result" }]);
+    // A second management card joins the same running check through the registered card action.
+    const secondRead = await f.run(() => f.cards.read(second.ref));
+    const joined = await mcp.call({ name: CARD_TOOLS.act, arguments: { ...second.ref, revision: secondRead.snapshot.revision, input: { action: "read_result" } } });
+    expect(joined.isError).not.toBe(true);
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 1);
+    db.exec("CREATE TRIGGER refuse_observation BEFORE UPDATE OF observation_json ON review_requests BEGIN SELECT RAISE(ABORT,'PRIVATE-OBSERVATION-WRITE'); END");
+    release.resolve();
+    await vi.waitFor(() => expect(f.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 1);
+    await app.onteardown!();
+    // Reopening the accepted card shows the unsaved outcome as local settlement with Check status, not chain work.
+    root = new Element("main"); app = host(mcp.call);
+    startCard("review", reviewRenderer); app.ontoolresult!(cardCreation(await f.run(() => f.cards.read(first.ref)), first.ref.permission));
+    await vi.waitFor(() => expect(root.textContent).toContain("The last result check ended. Saving its outcome here has not finished."));
+    expect(root.textContent).toContain(saveFailed); expect(root.textContent).not.toContain("PRIVATE-");
+    expect(root.textContent).not.toContain("Checking this transaction on Sui");
+    const view = reviewViewSchema.parse((await f.run(() => f.cards.read(first.ref))).snapshot.data);
+    expect(view).toMatchObject({ requestProgress: "settlement_pending", lookupIssue: saveFailed,
+      nextStep: { kind: "check_status", reason: "lookup_failure_unrecorded" } });
+    expect(view.allowedActions).not.toContain("read_result");
+    const checkStatus = () => root.querySelectorAll("button").find((button) => button.textContent === "Check status");
+    await vi.waitFor(() => expect(checkStatus()).toBeDefined());
+    // Writing works again: Check status sends only a status-only read, which saves the failure and closes both accepted cards.
+    db.exec("DROP TRIGGER refuse_observation");
+    const before = app.callServerTool.mock.calls.length;
+    checkStatus()!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain(saveFailed));
+    await vi.waitFor(() => expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0));
+    expect(app.callServerTool.mock.calls.slice(before).length).toBeGreaterThan(0);
+    expect(app.callServerTool.mock.calls.slice(before).every(([request]) => request.name === CARD_TOOLS.read && request.arguments.mode === "status_only")).toBe(true);
+    expect(f.run(() => f.records.request(attemptId))).toMatchObject({ requestStatus: "outcome_unknown", lookupFailure: { reason: "result_not_saved" } });
+    for (const ref of [first.ref, second.ref]) {
+      expect((await f.run(() => f.cards.read(ref))).snapshot).toMatchObject({ state: "closed", reason: "failed", data: { result: { message: saveFailed } } });
+    }
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 1);
+    await app.onteardown!();
+    // A later explicit retry is one new lookup; the accepted cards keep their own recorded result.
+    expect((await f.run(() => f.workflow.readReview(session.id, { kind: "explicit_result" })))?.request?.requestStatus).toBe("completed");
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 2);
+    for (const ref of [first.ref, second.ref]) {
+      expect((await f.run(() => f.cards.read(ref))).snapshot).toMatchObject({ state: "closed", reason: "failed", data: { result: { message: saveFailed } } });
+    }
+    expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce();
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_observation"); db.close(); await mcp.close(); f.close(); }
+});
+
 it("takes a single displayed wallet from preparation through actual SQLite admission without implicit actions", async () => {
   const f = await walletWorkflowFixture();
   try {
@@ -1026,6 +1100,86 @@ it("takes a single displayed wallet from preparation through actual SQLite admis
     expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce();
     expect(act).toHaveBeenLastCalledWith({ action: "request_signature", walletRunId: f.runtime.runId, connectionId: connection.connectionId, account: f.account, reviewRevision: 1 });
     rendered.dispose?.(); approve.click(); expect(act).toHaveBeenCalledTimes(2);
+  } finally { f.close(); }
+});
+
+it("shows an unsaved wallet decline in the real frame as local settlement with Check status, then saves it once through a status-only read", async () => {
+  const f = await walletWorkflowFixture(), mcp = await savedWorkflowMcp(f);
+  const db = new Database(join(f.directory, "activity.sqlite"));
+  try {
+    const { connection } = await f.approve(), { card, session } = await f.prepare(connection.connectionId);
+    const reply = deferred<{ transactionBytes: string; signature: string }>(); f.sign.mockImplementationOnce(() => reply.promise);
+    await f.act(card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: session.reviewRevision });
+    await vi.waitFor(() => expect(f.sign).toHaveBeenCalledOnce());
+    const actions = () => root.querySelectorAll("[data-card-action]").filter((item) => !item.hidden).map((item) => item.dataset.cardAction);
+    const checkStatus = () => root.querySelectorAll("button").find((button) => button.textContent === "Check status");
+    // Control: the open approval in the same real frame offers its stop and no status check.
+    let app = host(mcp.call);
+    startCard("review", reviewRenderer); app.ontoolresult!(cardCreation(await f.read(card), card.permission));
+    await vi.waitFor(() => expect(root.textContent).toContain("Waiting for approval in your wallet"));
+    expect(actions()).toContain("stop_waiting"); expect(checkStatus()).toBeUndefined();
+    await app.onteardown!();
+    db.exec("CREATE TRIGGER refuse_decline BEFORE UPDATE OF request_status ON review_requests WHEN NEW.request_status='request_failed' BEGIN SELECT RAISE(ABORT,'PRIVATE-DECLINE-WRITE'); END");
+    reply.reject(new WalletUserRejectedError());
+    await vi.waitFor(() => expect(f.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    root = new Element("main"); app = host(mcp.call);
+    startCard("review", reviewRenderer); app.ontoolresult!(cardCreation(await f.read(card), card.permission));
+    // Settlement is progress only: the card does not claim a wallet answer it cannot prove.
+    await vi.waitFor(() => expect(root.textContent).toContain("This approval request has ended here. Saving its outcome has not finished. A later approval will not be submitted. Nothing was submitted."));
+    expect(root.textContent).not.toContain("The wallet answered");
+    const unsaved = reviewViewSchema.parse((await f.read(card)).snapshot.data);
+    expect(unsaved).toMatchObject({ requestProgress: "settlement_pending", request: { requestStatus: "awaiting_signature" },
+      nextStep: { kind: "check_status", reason: "signature_outcome_unsaved" } });
+    expect(root.textContent).not.toContain("Waiting for approval in your wallet");
+    expect(root.textContent).not.toContain("Checking the wallet's reply");
+    expect(root.textContent).not.toContain("PRIVATE-DECLINE-WRITE");
+    expect(actions()).not.toContain("stop_waiting");
+    // While the write is still refused, Check status reads status only and changes nothing.
+    const reads = app.callServerTool.mock.calls.length;
+    await vi.waitFor(() => expect(checkStatus()).toBeDefined());
+    checkStatus()!.click();
+    await vi.waitFor(() => expect(app.callServerTool.mock.calls.length).toBeGreaterThan(reads));
+    expect(app.callServerTool.mock.calls.slice(reads).every(([request]) => request.name === CARD_TOOLS.read && request.arguments.mode === "status_only")).toBe(true);
+    expect(f.run(() => f.records.currentRequest(session.id)?.requestStatus)).toBe("awaiting_signature");
+    // Once writing works, the same status-only control saves the observed decline once.
+    db.exec("DROP TRIGGER refuse_decline");
+    await vi.waitFor(() => expect(checkStatus()).toBeDefined());
+    const before = app.callServerTool.mock.calls.length;
+    checkStatus()!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain("The wallet approval request was declined. Nothing was submitted."));
+    expect(app.callServerTool.mock.calls.slice(before).every(([request]) => request.name === CARD_TOOLS.read && request.arguments.mode === "status_only")).toBe(true);
+    expect(f.run(() => f.records.currentRequest(session.id))).toMatchObject({ requestStatus: "request_failed",
+      reason: "The wallet approval request was declined. Nothing was submitted." });
+    expect(root.textContent).not.toContain("Saving that answer here has not finished"); expect(checkStatus()).toBeUndefined();
+    expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).not.toHaveBeenCalled(); expect(f.chainRead).not.toHaveBeenCalled();
+    await app.onteardown!();
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_decline"); db.close(); await mcp.close(); f.close(); }
+});
+
+it("keeps the request's original cause beside a later saved observation on a closed management card", async () => {
+  const f = await walletWorkflowFixture();
+  const accessDenied = "The node denied access. Restore endpoint access, then check the same digest.";
+  try {
+    const { connection } = await f.approve(), { card, session } = await f.prepare(connection.connectionId);
+    f.chainRead.mockRejectedValueOnce(Object.assign(new Error("PRIVATE-NODE-DENIED"), { code: "PERMISSION_DENIED" }));
+    await f.act(card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: session.reviewRevision });
+    await vi.waitFor(() => expect(f.run(() => f.records.currentRequest(session.id)?.requestStatus)).toBe("outcome_unknown"));
+    const attemptId = f.run(() => f.records.currentRequest(session.id)!.attemptId);
+    await vi.waitFor(() => expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0));
+    // A later one-time check from a management card saves a different node observation.
+    f.chainRead.mockRejectedValueOnce(Object.assign(new Error("PRIVATE-NODE-MISSING"), { code: "NOT_FOUND" }));
+    const manage = await f.run(() => f.cards.create("review", { reviewSessionId: session.id, mode: "manage", attemptId }));
+    await f.act(manage, { action: "read_result" });
+    await vi.waitFor(async () => expect((await f.read(manage)).snapshot.state).toBe("closed"));
+    const closed = (await f.read(manage)).snapshot, saved = closedReviewCardSchema.parse(closed.data);
+    expect(saved.request).toMatchObject({ reason: accessDenied, lastObservation: { kind: "not_found" } });
+    const rendered = reviewRenderer.result(closed, undefined, undefined), text = rendered.node.textContent;
+    // The closed card shows the saved observation and, separately, the request's own cause.
+    expect(text).toContain(receiptObservationMessages.not_found);
+    expect(text).toContain(`Request reason${accessDenied}`);
+    expect(text).not.toMatch(/PRIVATE-/);
+    rendered.dispose?.();
+    expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce();
   } finally { f.close(); }
 });
 
@@ -1694,7 +1848,9 @@ it.each(["success", "calculation_failure", "read_failure", "delivery_failure"] a
         expect(request().textContent).toBe("Retry review");
         expect(visibleActions()).toHaveLength(1);
         expect(root.querySelectorAll("button").filter((item) => !item.hidden && item.textContent === "Request wallet approval")).toHaveLength(0);
-        expect(feedback().textContent).toContain("Fixture quote source unavailable");
+        // The exception's own text is not shown; the product description is.
+        expect(feedback().textContent).toContain("The DeepBook quote source did not return a usable quote.");
+        expect(root.textContent).not.toContain("Fixture quote source unavailable");
         expect(root.querySelector(".card-progress-hint")?.hidden).toBe(true);
         expect(root.querySelector(".ui-ptb-graph")).toBe(graph);
         expect(root.querySelector(".review-material-status")!.textContent).toBe("Previous estimates · not current");
@@ -2116,6 +2272,14 @@ it.each(["blocked", "refresh_required"] as const)("preserves a late %s computati
     const before = f.run(() => f.sessions.readReviewSession(created.session.id))!;
     expect(before.preparationId).toBeUndefined(); expect(before.status).toBe(failure);
     expect(before.reviewState).toMatchObject(failure === "blocked" ? { blockedReason: "object_resolution_failed" } : { refreshReason: "simulation_transient_failure" });
+    if (failure === "refresh_required") {
+      // The stored check and the card name only the code the simulation call
+      // ended with; no connection failure or timeout is claimed.
+      const reason = "Sui simulation did not return a result. The call ended with the code UNAVAILABLE. This may clear on a later attempt.";
+      expect(before.reviewState?.checks).toContainEqual(expect.objectContaining({ id: "review_time_simulation_transient_failure", status: "fail", message: reason }));
+      await vi.waitFor(() => expect(root.textContent).toContain(reason));
+      expect(root.textContent).not.toMatch(/connection failed|timed out|Fixture endpoint unavailable/);
+    }
     expect(before.reviewState?.humanReadableReview).toBeDefined();
     expect(before.reviewState?.adapterLifecycle?.completedStages).toEqual(expect.arrayContaining(["transaction_material_build_or_verify", "digest_commitment", "object_ownership", "human_readable_review"]));
     const artifacts = f.run(() => f.activity.createPrivateReviewArtifactStore().get(created.session.id))!;
@@ -2725,6 +2889,53 @@ it("keeps the current expiry locked after its wake-up joins an older read", asyn
 });
 
 const recoveryButton = (label:string) => root.querySelectorAll("button").find((b)=>b.textContent===label);
+
+it("renders and commits only this card's wait for its accepted check when automatic checks were stopped from another card", async () => {
+  const f = await walletWorkflowFixture(), receipt = deferred<Awaited<ReturnType<typeof f.chainRead>>>();
+  try {
+    const { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+    const submission = deferred<object>(); f.submit.mockImplementationOnce(() => submission.promise);
+    await f.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(f.submit).toHaveBeenCalledOnce());
+    const attemptId = f.run(() => f.records.currentRequest(ready.session.id)!.attemptId);
+    const manage = () => f.run(() => f.cards.create("review", { mode: "manage", reviewSessionId: ready.session.id, attemptId }));
+    const lookupCard = await manage(), readReceipt = f.chainRead.getMockImplementation()!;
+    f.chainRead.mockImplementationOnce(() => receipt.promise);
+    submission.resolve({});
+    // The explicit check is accepted and held; then another card stops automatic checks.
+    expect((await f.act(lookupCard, { action: "read_result" })).error).toBeUndefined();
+    await vi.waitFor(() => expect(f.chainRead).toHaveBeenCalled());
+    expect((await f.act(await manage(), { action: "stop_waiting" })).error).toBeUndefined();
+    const card = await f.read(lookupCard);
+    expect(card.snapshot.data).toMatchObject({ stopEffect: "card_wait" });
+    const app = host(async ({ name, arguments: args }) => cardToolResult(await f.run(() => name === CARD_TOOLS.read
+      ? f.cards.read(cardReadReferenceSchema.parse(args)) : f.cards.act(args as Parameters<typeof f.cards.act>[0]))));
+    startCard("review", reviewRenderer);
+    app.ontoolresult!({ ...cardToolResult(card), _meta: { [CARD_METADATA_KEY]: { cardId: card.snapshot.cardId, permission: card.permission } } });
+    // The control and its note name exactly the offered effect, not a stop of result checks.
+    await vi.waitFor(() => expect(recoveryButton("Stop waiting on this card")?.disabled).toBe(false));
+    expect(recoveryButton("Stop checking result")).toBeUndefined();
+    expect(root.textContent).toContain("Automatic result checks are already stopped. This only ends this card's wait; a check already sent may still record its result. It does not cancel the transaction.");
+    const before = f.run(() => ({ request: f.records.request(attemptId), authority: f.records.authority(attemptId) }));
+    recoveryButton("Stop waiting on this card")!.click();
+    await vi.waitFor(() => expect(root.textContent).toContain("This card stopped waiting for its transaction check."));
+    const stops = app.callServerTool.mock.calls.filter(([call]) => call.name === CARD_TOOLS.act);
+    expect(stops.map(([call]) => call.arguments.input)).toEqual([{ action: "stop_waiting" }]);
+    // The committed change is this card's own closure with that effect; the request, its stopped
+    // observation and the issued check are unchanged.
+    const closed = await f.read(lookupCard);
+    expect(closed.snapshot).toMatchObject({ state: "closed", reason: "cancelled" });
+    expect(closedReviewCardSchema.parse(closed.snapshot.data).stopEffect).toBe("card_wait");
+    expect(f.run(() => ({ request: f.records.request(attemptId), authority: f.records.authority(attemptId) }))).toEqual(before);
+    expect(recoveryButton("Stop waiting on this card")).toBeUndefined();
+    // The accepted check still settles into the request history; the closed card keeps its result.
+    receipt.resolve(await readReceipt());
+    await vi.waitFor(() => expect(f.run(() => f.records.request(attemptId)?.requestStatus)).toBe("completed"));
+    expect((await f.read(lookupCard)).snapshot).toMatchObject({ state: "closed", reason: "cancelled", data: { stopEffect: "card_wait" } });
+    expect(f.submit).toHaveBeenCalledOnce();
+    await app.onteardown!();
+  } finally { f.close(); }
+});
 it.each(["transaction", "connection", "card_expiry"] as const)("preserves terminal facts after a failed stop of %s",async(kind)=>{
  const visibility=new EventTarget();document.addEventListener=visibility.addEventListener.bind(visibility);document.removeEventListener=visibility.removeEventListener.bind(visibility);Object.defineProperty(document,'visibilityState',{value:'visible',writable:true});
  const f=await walletWorkflowFixture();let failRead=false;const signature=deferred<{transactionBytes:string;signature:string}>();
@@ -2973,6 +3184,58 @@ it.each([false, true])("keeps a later confirmation separate from an equal-revisi
   } finally { f.close(); }
 });
 
+
+// The wallet answered a running Connect, but storage refused its topic write, so the parent holds the
+// answer. Storage returns right before the user presses the rendered Stop connecting control. The stop and
+// its response remove nothing; the next normal read of that same card (its exact recovery) sends the one
+// removal its recorded answer owes, and nothing repeats it. Registered get/wait consumers of the same
+// operation are covered in transactionRequestDelivery.
+it("sends no removal from the rendered Stop connecting response after storage returned for a held answer", async () => {
+  const f = await walletWorkflowFixture(), mcp = await savedWorkflowMcp(f), db = new Database(join(f.directory, "activity.sqlite"));
+  try {
+    let card = await f.createConnection(); await f.act(card, { action: "connect" });
+    await vi.waitFor(() => expect(f.connect).toHaveBeenCalledOnce()); card = await f.read(card);
+    const operationId = connectViewSchema.parse(card.snapshot.data).operation!.operationId, topic = "rendered-stop-topic";
+    const removals = () => vi.mocked(f.transport.disconnect).mock.calls.filter(([removed]) => removed === topic).length;
+    let removalsAtStopResponse: number | undefined;
+    const app = host(async (request) => {
+      const response = await mcp.call(request);
+      if (request.name === CARD_TOOLS.act) removalsAtStopResponse = removals();
+      return response;
+    });
+    startCard("connect", connectRenderer);
+    app.ontoolresult!({ ...cardToolResult(card), _meta: { [CARD_METADATA_KEY]: { cardId: card.snapshot.cardId, permission: card.permission } } });
+    await vi.waitFor(() => expect(recoveryButton("Stop connecting")?.disabled).toBe(false));
+    db.exec("CREATE TRIGGER refuse_topic BEFORE UPDATE OF topic ON live_wallet_connections WHEN NEW.topic IS NOT NULL BEGIN SELECT RAISE(ABORT,'synthetic topic write failure'); END");
+    f.approval.resolve({ topic, grants: suiGrants([f.account]), expiresAt: new Date(f.now().getTime() + 1_800_000).toISOString(), walletName: "Fixture Wallet" });
+    await vi.waitFor(() => expect(f.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    expect(f.run(() => f.workflow.hasUnrecordedConnectionResponse())).toBe(true);
+    // Storage returns; no read runs before the press.
+    db.exec("DROP TRIGGER refuse_topic");
+    const reads = app.callServerTool.mock.calls.length;
+    expect(recoveryButton("Stop connecting")?.disabled).toBe(false); recoveryButton("Stop connecting")!.click();
+    await vi.waitFor(() => expect(removalsAtStopResponse).toBeDefined());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.callServerTool.mock.calls.slice(reads).map(([call]) => call.name)).toEqual([CARD_TOOLS.act]);
+    expect(removalsAtStopResponse).toBe(0); expect(removals()).toBe(0);
+    expect(f.run(() => f.cardRecords.get(card.snapshot.cardId)?.state)).toMatchObject({ state: "closed", reason: "cancelled" });
+    expect(f.run(() => f.records.operation(operationId))).toMatchObject({ status: "stopped", endReason: "user_stopped", settlementPending: true });
+    // The ended card offers no further stop; the rendered card issues nothing more by itself.
+    expect(recoveryButton("Stop connecting")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(card.snapshot.pollAfterMs * 3);
+    expect(app.callServerTool.mock.calls.slice(reads).filter(([call]) => call.name === CARD_TOOLS.act)).toHaveLength(1);
+    expect(removals()).toBe(0);
+    // The allowed exact recovery: a normal read of this same Connect card continues its operation once.
+    await mcp.call({ name: CARD_TOOLS.read, arguments: { cardId: card.snapshot.cardId, permission: card.permission } });
+    await vi.waitFor(() => expect(f.run(() => f.records.operation(operationId))).toMatchObject({ settlementPending: false }));
+    expect(removals()).toBe(1);
+    await mcp.call({ name: CARD_TOOLS.read, arguments: { cardId: card.snapshot.cardId, permission: card.permission } });
+    expect(removals()).toBe(1);
+    expect(f.run(() => f.cardRecords.get(card.snapshot.cardId)?.state)).toMatchObject({ state: "closed", reason: "cancelled" });
+    expect(f.sign).not.toHaveBeenCalled(); expect(f.submit).not.toHaveBeenCalled();
+    await app.onteardown!();
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_topic"); db.close(); await mcp.close(); f.close(); }
+});
 
 it("closes an undelivered Disconnect when its exact target is confirmed absent without claiming its effect succeeded", async () => {
   const f = await walletWorkflowFixture();
@@ -3416,8 +3679,12 @@ it("does not offer QR repainting when a public saved view has no private QR mate
     await vi.waitFor(() => expect(f.connect).toHaveBeenCalledOnce());
     const app = host(mcp.call); app.readServerResource.mockImplementation(mcp.readResource);
     startCard("connect", connectRenderer); app.ontoolresult!(cardToolResult(await f.read(card)));
-    await vi.waitFor(() => expect(root.textContent).toContain("The QR code is unavailable in this view."));
+    // No card authority: the note names the missing permission, not a pending or failed QR, and no business button exists.
+    await vi.waitFor(() => expect(root.textContent).toContain("The QR code is shown only on the card that started this connection."));
+    expect(root.textContent).not.toContain("Preparing the QR code");
+    expect(root.querySelectorAll("[data-card-action]")).toHaveLength(0);
     recoveryButton("Check status")!.click(); await vi.waitFor(() => expect(app.readServerResource).toHaveBeenCalledTimes(2));
+    expect(root.querySelectorAll("[data-card-action]")).toHaveLength(0);
     expect(root.textContent).not.toContain("try displaying it again"); expect(root.textContent).not.toContain("Switch to another chat");
     expect(root.querySelectorAll("canvas").filter((item) => !item.hidden)).toHaveLength(0); expect(QRCode.toCanvas).not.toHaveBeenCalled();
     expect(app.callServerTool).not.toHaveBeenCalled(); expect(f.connect).toHaveBeenCalledOnce();
@@ -3483,11 +3750,14 @@ it("displays a QR only when bound private material actually arrives", async () =
     const withoutQr = { snapshot: pending.snapshot };
     const app = host(async (request) => provide ? mcp.call(request) : cardToolResult(withoutQr));
     startCard("connect", connectRenderer); app.ontoolresult!(cardCreation(withoutQr, card.permission));
-    await vi.waitFor(() => expect(root.textContent).toContain("The QR code is unavailable in this view."));
+    // The bound card has authority but no QR yet: preparing, not a permission gap or a drawing failure.
+    await vi.waitFor(() => expect(root.textContent).toContain("Preparing the QR code…"));
+    expect(root.textContent).not.toContain("shown only on the card that started");
+    expect(root.textContent).not.toContain("The QR code could not be displayed.");
     expect(QRCode.toCanvas).not.toHaveBeenCalled();
     provide = true; show("hidden"); show("visible");
     await vi.waitFor(() => expect(QRCode.toCanvas).toHaveBeenCalledOnce());
-    expect(root.querySelectorAll("p").some((item) => !item.hidden && item.textContent.includes("The QR code is unavailable in this view."))).toBe(false);
+    expect(root.querySelectorAll("p").some((item) => !item.hidden && item.textContent.includes("Preparing the QR code"))).toBe(false);
     expect(f.connect).toHaveBeenCalledOnce(); expect(f.sign).not.toHaveBeenCalled(); expect(f.submit).not.toHaveBeenCalled();
     await app.onteardown!();
   } finally { await mcp.close(); f.close(); }
@@ -4094,6 +4364,10 @@ it("shows actual receiving and check-request progress in the uploading frame wit
   const control = (name: string) => root.querySelectorAll("button").find((node) => node.getAttribute("aria-label") === name || node.textContent === name);
   const chunkEntered = deferred<void>(), chunkRelease = deferred<void>(), checkEntered = deferred<void>(), checkRelease = deferred<void>();
   const retryEntered = deferred<void>(), retryRelease = deferred<void>();
+  // Host calls still running in the server. A released check finishes inside
+  // its own call, so assertions and cleanup wait for those calls themselves.
+  const inFlight = new Set<Promise<CallToolResult>>();
+  const serverCallsSettled = () => Promise.allSettled([...inFlight]);
   let confirmedBytes = 0, operationId = "";
   const physical = f.files.readUpload.bind(f.files);
   vi.spyOn(f.files, "readUpload").mockImplementationOnce(async (...args) => { checkEntered.resolve(); await checkRelease.promise; return physical(...args); });
@@ -4103,12 +4377,16 @@ it("shows actual receiving and check-request progress in the uploading frame wit
     for (let index = 1; index <= 700; index++) await w.run(() => w.activity.upsertAccount(`0x${BigInt(index).toString(16).padStart(64, "0")}`, "review_record", w.now()));
     const raw = Buffer.from(JSON.stringify(await w.run(() => f.localData.exportLocalData())));
     expect(raw.length).toBeGreaterThan(65536);
-    const app = host(async (request) => {
-      const input = request.arguments.input as { action?: string; offset?: number; chunkBase64?: string } | undefined;
-      if (input?.action === "settings_upload_chunk" && input.offset! > 0 && confirmedBytes === 0) {
-        confirmedBytes = input.offset!; chunkEntered.resolve(); await chunkRelease.promise;
-      }
-      return mcp.call(request);
+    const app = host((request) => {
+      const work = (async () => {
+        const input = request.arguments.input as { action?: string; offset?: number; chunkBase64?: string } | undefined;
+        if (input?.action === "settings_upload_chunk" && input.offset! > 0 && confirmedBytes === 0) {
+          confirmedBytes = input.offset!; chunkEntered.resolve(); await chunkRelease.promise;
+        }
+        return mcp.call(request);
+      })();
+      inFlight.add(work); void work.then(() => inFlight.delete(work), () => inFlight.delete(work));
+      return work;
     });
     const created = await mcp.create("settings", {}), snapshot = (created.structuredContent as { data: CardSnapshot }).data;
     operationId = (snapshot.data as SettingsView).operationId;
@@ -4128,7 +4406,8 @@ it("shows actual receiving and check-request progress in the uploading frame wit
     const checksBefore = app.callServerTool.mock.calls.filter(([call]) => call.name === CARD_TOOLS.read).length;
     await vi.advanceTimersByTimeAsync(0);
     expect(app.callServerTool.mock.calls.filter(([call]) => call.name === CARD_TOOLS.read)).toHaveLength(checksBefore);
-    checkRelease.resolve(); await vi.waitFor(() => expect(control("Restore local records")?.disabled).toBe(false));
+    checkRelease.resolve(); await serverCallsSettled();
+    await vi.waitFor(() => expect(control("Restore local records")?.disabled).toBe(false));
     expect(root.textContent).toContain("including records with unconfirmed transaction results");
     expect(control("Preview replacement")).toBeUndefined();
     control("Back to Restore")!.click(); await vi.waitFor(() => expect(control("Check backup again")?.disabled).toBe(false));
@@ -4136,10 +4415,15 @@ it("shows actual receiving and check-request progress in the uploading frame wit
     vi.spyOn(f.files, "readUpload").mockImplementationOnce(async (...args) => { retryEntered.resolve(); await retryRelease.promise; return physical(...args); });
     control("Check backup again")!.click(); await retryEntered.promise;
     expect(root.textContent).toContain("Checking backup…"); expect(root.textContent).not.toContain("Cannot restore");
-    retryRelease.resolve(); await vi.waitFor(() => expect(control("Restore local records")?.disabled).toBe(false));
+    retryRelease.resolve(); await serverCallsSettled();
+    await vi.waitFor(() => expect(control("Restore local records")?.disabled).toBe(false));
     expect(w.run(() => f.records.get(operationId)?.fileId)).toBe(fileId);
     expect(w.sign).not.toHaveBeenCalled(); expect(w.submit).not.toHaveBeenCalled(); await app.onteardown!();
-  } finally { chunkRelease.resolve(); checkRelease.resolve(); retryRelease.resolve(); await mcp.close(); await f.close(); }
+  } finally {
+    chunkRelease.resolve(); checkRelease.resolve(); retryRelease.resolve();
+    // Released work ends before its fixture closes, even after a failed assertion.
+    await serverCallsSettled(); await mcp.close(); await f.close();
+  }
 });
 
 it.each([
@@ -4369,6 +4653,165 @@ it("shows independently admitted stopped and waiting request records with distin
     expect(w.submit).not.toHaveBeenCalled();
     await app?.onteardown?.(); await mcp.close(); await f.close();
   }
+});
+
+it("counts, fingerprints and admits a restart from the approvals it can still revoke, also when a decline's write is refused", async () => {
+  const f = await settingsWorkflowFixture(), w = f.wallet, db = new Database(join(w.directory, "activity.sqlite"));
+  const declined = "The wallet approval request was declined. Nothing was submitted.";
+  const facts = (card: { snapshot: Parameters<typeof settingsRenderer.controls>[0] }) => {
+    const rendered = settingsRenderer.controls(card.snapshot, vi.fn(), undefined, undefined, undefined), node = rendered.node as unknown as Element;
+    const values = { stop: factValues(node, "Wallet approval requests to stop"), other: factValues(node, "Other transaction requests") };
+    rendered.dispose?.(); return values;
+  };
+  try {
+    const { connection } = await w.approve(), ready = await w.prepare(connection.connectionId), runId = w.runtime.runId;
+    const reply = deferred<{ transactionBytes: string; signature: string }>(); w.sign.mockImplementationOnce(() => reply.promise);
+    expect((await w.act(ready.card, { action: "request_signature", account: w.account, connectionId: connection.connectionId,
+      reviewRevision: ready.session.reviewRevision })).error).toBeUndefined();
+    await vi.waitFor(() => expect(w.sign).toHaveBeenCalledOnce());
+    const attemptId = w.run(() => w.records.currentRequest(ready.session.id)!.attemptId);
+    // Control: the open approval is the one request this restart would stop.
+    const stale = await f.prepare({ kind: "restart_wallet_service" });
+    expect(facts(stale)).toEqual({ stop: ["1"], other: ["0"] });
+    w.advance(1_000); const declinedAt = w.now().toISOString();
+    db.exec("CREATE TRIGGER refuse_decline BEFORE UPDATE OF request_status ON review_requests WHEN NEW.request_status='request_failed' BEGIN SELECT RAISE(ABORT,'PRIVATE-DECLINE-WRITE'); END");
+    reply.reject(new WalletUserRejectedError());
+    await vi.waitFor(() => expect(w.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    // The decline did not change the stored request revision, but it changed what the restart can revoke:
+    // the earlier confirmation is refused at final admission and the service keeps running.
+    expect(w.run(() => w.records.request(attemptId))).toMatchObject({ requestStatus: "awaiting_signature", revision: 0 });
+    expect((await f.confirm(stale)).error?.code).toBe("card_conflict");
+    expect(w.runtime.runId).toBe(runId);
+    const fresh = await f.prepare({ kind: "restart_wallet_service" });
+    expect(facts(fresh)).toEqual({ stop: ["0"], other: ["1"] });
+    // The restart is admitted while the decline is still refused: it only revokes, keeping the decline as the cause.
+    expect((await f.confirm(fresh)).error).toBeUndefined();
+    await vi.waitFor(async () => expect(((await f.read(fresh)).snapshot.data as SettingsView).result?.outcome).toBe("completed"));
+    expect(w.run(() => w.records.request(attemptId)?.requestStatus)).toBe("awaiting_signature");
+    expect(w.run(() => w.records.authority(attemptId))).toMatchObject({ can_submit: 0 });
+    // Writing works again: one status read saves the decline at the time it occurred, not the restart.
+    db.exec("DROP TRIGGER refuse_decline");
+    expect((await w.run(() => w.workflow.readReview(ready.session.id, { kind: "status" })))?.request).toMatchObject({ requestStatus: "request_failed", reason: declined, updatedAt: declinedAt });
+    expect(w.sign).toHaveBeenCalledOnce(); expect(w.submit).not.toHaveBeenCalled(); expect(w.chainRead).not.toHaveBeenCalled();
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_decline"); db.close(); await f.close(); }
+});
+
+it("renders an outdated restart check as an earlier check with a working Check again, never as a current confirmation", async () => {
+  const f = await settingsWorkflowFixture(), w = f.wallet;
+  const render = (card: { snapshot: Parameters<typeof settingsRenderer.controls>[0] }) => {
+    const act = vi.fn(), rendered = settingsRenderer.controls(card.snapshot, act, undefined, undefined, undefined), node = rendered.node as unknown as Element;
+    const buttons = node.querySelectorAll("button");
+    return { act, node, rendered, confirm: buttons.find((item) => item.dataset.cardAction === "settings_confirm"),
+      check: buttons.find((item) => item.textContent === "Check again"), stop: factValues(node, "Wallet approval requests to stop") };
+  };
+  try {
+    const { connection } = await w.approve(), ready = await w.prepare(connection.connectionId), runId = w.runtime.runId;
+    const reply = deferred<{ transactionBytes: string; signature: string }>(); w.sign.mockImplementationOnce(() => reply.promise);
+    expect((await w.act(ready.card, { action: "request_signature", account: w.account, connectionId: connection.connectionId,
+      reviewRevision: ready.session.reviewRevision })).error).toBeUndefined();
+    await vi.waitFor(() => expect(w.sign).toHaveBeenCalledOnce());
+    const prepared = await f.prepare({ kind: "restart_wallet_service" });
+    const current = render(prepared);
+    expect(current.stop).toEqual(["1"]); expect(current.confirm).toBeDefined(); expect(current.check).toBeUndefined();
+    expect(current.node.textContent).not.toContain("no longer current"); current.rendered.dispose?.();
+    // The signing deadline passes inside the dispatch-decision grace: nothing is written yet, but the
+    // approval this restart could stop has ended, so the prepared impact is out of date.
+    w.advance(SIGNATURE_WAIT_MS + Math.floor(SIGN_DISPATCH_DECISION_GRACE_MS / 2));
+    const stale = { ...await f.read(prepared), permission: prepared.permission };
+    expect(stale.snapshot.data).toMatchObject({ phase: "prepared", preparationCheck: { status: "outdated" } });
+    const outdated = render(stale);
+    // The earlier count is shown only as an earlier check; no confirmation is rendered.
+    expect(outdated.confirm).toBeUndefined();
+    expect(outdated.node.textContent).toContain("Earlier check (no longer current)");
+    expect(outdated.node.textContent).toContain("are no longer current. Check again to see the current details before confirming.");
+    expect(outdated.check?.disabled).not.toBe(true);
+    outdated.check!.click();
+    expect(outdated.act).toHaveBeenCalledExactlyOnceWith({ action: "settings_prepare", operationId: (stale.snapshot.data as SettingsView).operationId });
+    outdated.rendered.dispose?.();
+    // The rendered action, sent as is, prepares from the current facts; the service kept running.
+    const rechecked = { ...await f.act(stale, outdated.act.mock.calls[0]![0] as Record<string, unknown>), permission: prepared.permission };
+    expect(rechecked.error).toBeUndefined();
+    expect(rechecked.snapshot.data).toMatchObject({ phase: "prepared", preparationCheck: { status: "current" } });
+    const fresh = render(rechecked);
+    expect(fresh.stop).toEqual(["0"]); expect(fresh.confirm).toBeDefined(); expect(fresh.check).toBeUndefined();
+    expect(fresh.node.textContent).not.toContain("no longer current"); fresh.rendered.dispose?.();
+    expect(w.runtime.runId).toBe(runId);
+    reply.reject(new WalletUserRejectedError());
+    await vi.waitFor(() => expect(w.run(() => w.records.currentRequest(ready.session.id)?.requestStatus)).toBe("request_failed"));
+    expect(w.sign).toHaveBeenCalledOnce(); expect(w.submit).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+// `deadline`: the open approval's signing deadline is reached right after the first restart-impact sample
+// of the preparation (each sample then moves the controlled clock by 1 ms). The recorded impact and the
+// fingerprint still come from that one sample; `unchanged` is the control without a moving clock.
+it.each(["unchanged", "deadline"] as const)("records a restart preparation's shown impact and fingerprint from one sample (%s)", async (clock) => {
+  const f = await settingsWorkflowFixture(), w = f.wallet, db = new Database(join(w.directory, "activity.sqlite"));
+  try {
+    const { connection } = await w.approve(), ready = await w.prepare(connection.connectionId), runId = w.runtime.runId;
+    const reply = deferred<{ transactionBytes: string; signature: string }>(); w.sign.mockImplementationOnce(() => reply.promise);
+    expect((await w.act(ready.card, { action: "request_signature", account: w.account, connectionId: connection.connectionId,
+      reviewRevision: ready.session.reviewRevision })).error).toBeUndefined();
+    await vi.waitFor(() => expect(w.sign).toHaveBeenCalledOnce());
+    const attemptId = w.run(() => w.records.currentRequest(ready.session.id)!.attemptId);
+    const sample = w.records.recoveryImpact.bind(w.records), samples = vi.spyOn(w.records, "recoveryImpact");
+    if (clock === "deadline") {
+      const deadline = Date.parse(String(w.run(() => w.records.authority(attemptId))!.signature_deadline));
+      w.advance(deadline - w.now().getTime() - 1);
+      samples.mockImplementation((run) => { const impact = sample(run); w.advance(1); return impact; });
+    }
+    const prepared = await f.prepare({ kind: "restart_wallet_service" }), operationId = (prepared.snapshot.data as SettingsView).operationId;
+    const row = db.prepare("SELECT draft_json,data_epoch,preparation_json,fingerprint FROM settings_operations WHERE operation_id=?").get(operationId) as
+      { draft_json: string; data_epoch: number; preparation_json: string; fingerprint: string };
+    const preparation = JSON.parse(row.preparation_json) as { walletRunId: string; impact: { requests: { attempt_id: string; approval_revocable: boolean }[] } };
+    expect(preparation.walletRunId).toBe(runId);
+    expect(preparation.impact.requests).toEqual([expect.objectContaining({ attempt_id: attemptId, approval_revocable: true })]);
+    expect(row.fingerprint).toBe(settingsIdentity({ draft: JSON.parse(row.draft_json), epoch: row.data_epoch, runId, impact: preparation.impact, activeId: null, activePhase: null }));
+    // The deadline passing after the preparation is still found by the next check.
+    expect(prepared.snapshot.data).toMatchObject({ phase: "prepared", preparationCheck: { status: clock === "deadline" ? "outdated" : "current" } });
+    samples.mockRestore();
+    reply.reject(new WalletUserRejectedError());
+    await vi.waitFor(() => expect(w.run(() => w.records.currentRequest(ready.session.id)?.requestStatus)).toBe("request_failed"));
+    expect(w.sign).toHaveBeenCalledOnce(); expect(w.submit).not.toHaveBeenCalled();
+  } finally { db.close(); await f.close(); }
+});
+
+it("shows no approval count for a restart preparation recorded before revocability, and refuses to confirm it", async () => {
+  const f = await settingsWorkflowFixture(), w = f.wallet, db = new Database(join(w.directory, "activity.sqlite"));
+  try {
+    const { connection } = await w.approve(), ready = await w.prepare(connection.connectionId), runId = w.runtime.runId;
+    const reply = deferred<{ transactionBytes: string; signature: string }>(); w.sign.mockImplementationOnce(() => reply.promise);
+    expect((await w.act(ready.card, { action: "request_signature", account: w.account, connectionId: connection.connectionId,
+      reviewRevision: ready.session.reviewRevision })).error).toBeUndefined();
+    await vi.waitFor(() => expect(w.sign).toHaveBeenCalledOnce());
+    const prepared = await f.prepare({ kind: "restart_wallet_service" }), operationId = (prepared.snapshot.data as SettingsView).operationId;
+    // Rewrite the stored preparation exactly as an earlier version recorded it: no approval_revocable,
+    // and the fingerprint that version computed from that impact.
+    const row = db.prepare("SELECT draft_json,data_epoch,preparation_json FROM settings_operations WHERE operation_id=?").get(operationId) as
+      { draft_json: string; data_epoch: number; preparation_json: string };
+    const preparation = JSON.parse(row.preparation_json) as { impact: { requests: Record<string, unknown>[] } };
+    for (const request of preparation.impact.requests) delete request.approval_revocable;
+    const legacyFingerprint = settingsIdentity({ draft: JSON.parse(row.draft_json), epoch: row.data_epoch, runId, impact: preparation.impact, activeId: null, activePhase: null });
+    db.prepare("UPDATE settings_operations SET preparation_json=?,fingerprint=? WHERE operation_id=?").run(JSON.stringify(preparation), legacyFingerprint, operationId);
+    db.prepare("UPDATE live_read_cards SET revision=revision+1 WHERE id=?").run(prepared.snapshot.cardId);
+    // The legacy preparation stays readable, but a waiting status alone is not shown as an approval to stop.
+    const legacy = await f.read(prepared);
+    const rendered = settingsRenderer.controls(legacy.snapshot, vi.fn(), undefined, undefined, undefined), node = rendered.node as unknown as Element;
+    expect(factValues(node, "Wallet approval requests to stop")).toEqual([]); expect(factValues(node, "Other transaction requests")).toEqual([]);
+    expect(factValues(node, "Transaction requests")).toEqual(["1"]);
+    expect(rendered.node.textContent).toContain("Check the restart again to see which wallet approvals it would stop.");
+    rendered.dispose?.();
+    // Its intent is stale against the current decision: confirmation is refused and the service keeps running.
+    expect((await f.confirm(legacy)).error?.code).toBe("card_conflict");
+    expect(w.runtime.runId).toBe(runId);
+    expect(w.run(() => w.records.authority(w.run(() => w.records.currentRequest(ready.session.id)!.attemptId)))).toMatchObject({ can_submit: 1 });
+    // Control: a fresh preparation shows the current decision.
+    const rendered2 = settingsRenderer.controls((await f.prepare({ kind: "restart_wallet_service" })).snapshot, vi.fn(), undefined, undefined, undefined);
+    expect(factValues(rendered2.node as unknown as Element, "Wallet approval requests to stop")).toEqual(["1"]); rendered2.dispose?.();
+    reply.reject(new WalletUserRejectedError());
+    await vi.waitFor(() => expect(w.run(() => w.records.currentRequest(ready.session.id)?.requestStatus)).toBe("request_failed"));
+    expect(w.submit).not.toHaveBeenCalled();
+  } finally { db.close(); await f.close(); }
 });
 
 it("shows the actual unconfirmed disconnection in restart confirmation while its original transport is pending", async () => {
@@ -4623,8 +5066,16 @@ it.each(["unadvertised", "acknowledged", "not_completed", "unconfirmed", "change
         expect(f.wallet.run(() => f.records.file(fileId)?.sha256)).toBe(expectedHash); return;
       }
       if (verificationFailure) {
-        await vi.waitFor(() => expect(root.textContent).toContain("Nothing was sent to the app for download."));
+        // Stable product facts, not transient progress text: the stored report
+        // says the file check, not the final status check, stopped delivery.
+        await vi.waitFor(() => expect(f.wallet.run(() => (f.records.get(operationId)?.preparation?.download as { attempts: Record<string, unknown>[] }).attempts[0]))
+          .toMatchObject({ hostReport: "not_sent", notSentReason: "backup_unverified" }));
+        await vi.waitFor(() => expect(root.textContent).toContain("Backup not sent"));
         expect(app.downloadFile).not.toHaveBeenCalled();
+        expect(app.callServerTool.mock.calls.filter(([call]) => (call.arguments.input as { action?: string })?.action === "settings_report_download")
+          .map(([call]) => call.arguments.input)).toEqual([expect.objectContaining({ status: "not_sent", notSentReason: "backup_unverified" })]);
+        expect(f.wallet.run(() => f.records.get(operationId)?.preparation?.download)).not.toHaveProperty("localSave");
+        expect(f.wallet.run(() => f.records.file(fileId)?.sha256)).toBe(expectedHash);
       } else {
         await vi.waitFor(() => expect(app.downloadFile).toHaveBeenCalledOnce());
         await vi.waitFor(() => expect(root.textContent).toContain(mode === "not_completed" ? "Download not completed" : mode === "unconfirmed" ? "Download unconfirmed" : "Download requested"));
@@ -5328,11 +5779,18 @@ it.each([
       const reports = app.callServerTool.mock.calls.filter(([call]) => (call.arguments.input as { action?: string })?.action === "settings_report_download");
       expect(reports).toHaveLength(1); expect(reports[0]![0].arguments.input).toMatchObject({ status: "unsupported", failure: { method: "ui/download-file", code: -32601 } });
     } else {
-      const message = mode === "file_method_error" ? "Nothing was sent to the app for download" : mode === "not_completed" ? "Download not completed"
+      const message = mode === "file_method_error" ? "Backup not sent" : mode === "not_completed" ? "Download not completed"
         : mode === "extra_response_field" ? "Download requested" : "Download unconfirmed";
       await vi.waitFor(() => expect(root.textContent).toContain(message));
       expect(publication).not.toHaveBeenCalled(); expect(f.wallet.run(() => f.records.get(id)?.preparation?.download)).not.toHaveProperty("localSave");
-      if (mode === "file_method_error") expect(app.downloadFile).not.toHaveBeenCalled();
+      if (mode === "file_method_error") {
+        // A -32601 from a different method is a failed file read, never Host
+        // non-support: nothing is sent and no local copy is offered or saved.
+        expect(app.downloadFile).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(f.wallet.run(() => (f.records.get(id)?.preparation?.download as { attempts: Record<string, unknown>[] }).attempts[0]))
+          .toMatchObject({ hostReport: "not_sent", notSentReason: "backup_unverified" }));
+        expect(root.textContent).not.toContain("Save a local copy");
+      }
     }
     expect(f.wallet.sign).not.toHaveBeenCalled(); expect(f.wallet.submit).not.toHaveBeenCalled();
   } finally { await app.onteardown?.(); await mcp.close(); await f.close(); }

@@ -229,6 +229,8 @@ export class TransactionActivityError extends Error {
   }
 }
 
+// `details` may hold provider text or values for internal classification (for
+// example `message`). Only `publicSourceErrorDetails` crosses into responses.
 export class TransactionActivitySourceError extends Error {
   constructor(
     readonly reason: "provider_error" | "cursor_invalid",
@@ -237,4 +239,22 @@ export class TransactionActivitySourceError extends Error {
   ) {
     super(message);
   }
+}
+
+// Product-authored failure codes a source may attach as `details.reason`.
+export const TRANSACTION_ACTIVITY_SOURCE_FAILURE_REASONS = [
+  "function_filter_rejected_by_graphql_validation"
+] as const;
+const SOURCE_FIELD_PATTERN = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/;
+// Allowed codes only: the source reason, a listed failure code, the original
+// source reason, and a product-named field. Provider messages and returned
+// values are never copied, whatever their key.
+export function publicSourceErrorDetails(error: TransactionActivitySourceError): Record<string, string> {
+  const detailReason = error.details.reason, providerReason = error.details.providerReason, field = error.details.field;
+  const listed = (TRANSACTION_ACTIVITY_SOURCE_FAILURE_REASONS as readonly unknown[]).includes(detailReason);
+  return {
+    reason: listed ? detailReason as string : error.reason,
+    ...(listed && (providerReason === "provider_error" || providerReason === "cursor_invalid") ? { providerReason } : {}),
+    ...(typeof field === "string" && SOURCE_FIELD_PATTERN.test(field) ? { field } : {})
+  };
 }

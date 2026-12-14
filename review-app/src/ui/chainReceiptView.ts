@@ -8,7 +8,12 @@ import { t } from "../i18n/i18n.js";
 export function chainReceiptDetails(receipt: PublicChainReceipt): HTMLElement {
   const node = section();
   node.append(row("Transaction hash", mono(receipt.txDigest)), row(t.common.retrievedAt, timeValue(receipt.fetchedAt)));
-  if (!receipt.effectsStatus.success && receipt.effectsStatus.errorMessage) node.append(row("Failure details", receipt.effectsStatus.errorMessage));
+  // Public results carry the structured failure facts, shown as received; the
+  // SDK free text is omitted before it reaches this view.
+  if (!receipt.effectsStatus.success) {
+    if (receipt.effectsStatus.errorKind !== undefined) node.append(row("Failure kind", mono(receipt.effectsStatus.errorKind)));
+    if (receipt.effectsStatus.failedCommand !== undefined) node.append(row("Failed command index", String(receipt.effectsStatus.failedCommand)));
+  }
   node.append(element("h3", "ui-section-title", "Network fee breakdown"));
   node.append(element("p", "ui-note", t.receipt.netFeeExplanation));
   if (receipt.gas) for (const item of gasRows(receipt.gas)) node.append(item);

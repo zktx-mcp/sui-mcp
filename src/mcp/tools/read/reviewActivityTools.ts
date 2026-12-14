@@ -7,6 +7,7 @@ import {
   reviewStateOutputSchema
 } from "../../../core/action/schemas.js";
 import {
+  REVIEW_REQUEST_PROGRESS,
   REVIEW_ACTIVITY_LIST_DEFAULT_LIMIT,
   REVIEW_ACTIVITY_LIST_MAX_LIMIT,
   REVIEW_ACTIVITY_LOW_SAMPLE_THRESHOLD
@@ -43,6 +44,14 @@ const reviewActivityCommonOutput = {
   })
 };
 
+// The live workflow owner supplies current lookup facts and the one server
+// time of this read. Without it only the stored live record is used: a held
+// reservation is not reported as running and current work is not confirmed.
+function requestWorkReader(deps: McpServerDeps) {
+  const workflow = deps.workflow;
+  return workflow ? { requestWork: (attemptId: string) => workflow.requestWork(attemptId), evaluatedAt: workflow.requestWorkTime() } : {};
+}
+
 const reviewActivityRowSchema = z.object({
   reviewSessionId: z.string(),
   planId: z.string(),
@@ -52,6 +61,7 @@ const reviewActivityRowSchema = z.object({
   reviewStatus: internalSessionStatusSchema,
   currentAttemptId: z.string().optional(),
   requestStatus: transactionRequestStatusSchema.optional(),
+  requestProgress: z.enum(REVIEW_REQUEST_PROGRESS).optional(),
   reviewRevision: z.number().int().nonnegative().optional(),
   account: z.string(),
   createdAt: fetchedAtSchema,
@@ -88,7 +98,8 @@ export function registerReviewActivityListTool(server: McpServer, deps: McpServe
           from,
           to,
           reviewStatus, requestStatus, executionStatus,
-          limit: limit ?? REVIEW_ACTIVITY_LIST_DEFAULT_LIMIT
+          limit: limit ?? REVIEW_ACTIVITY_LIST_DEFAULT_LIMIT,
+          ...requestWorkReader(deps)
         });
         return okToolResult({
           ...result,
@@ -117,6 +128,9 @@ export function registerReviewActivitySummaryTools(server: McpServer, deps: McpS
           stateComputed: z.number().int().nonnegative(),
           reviewStatusCounts: z.record(internalSessionStatusSchema, z.number().int().nonnegative()),
           requestStatusCounts: z.array(z.object({ requestStatus: z.enum(TRANSACTION_REQUEST_STATUSES), count: z.number().int().nonnegative() }).strict()),
+          waitingRequestProgress: z.object({ in_progress: z.number().int().nonnegative(), observation_stopped: z.number().int().nonnegative(),
+            settlement_pending: z.number().int().nonnegative(), deadline_elapsed: z.number().int().nonnegative(),
+            work_unconfirmed: z.number().int().nonnegative(), not_resumable: z.number().int().nonnegative() }).strict(),
           executionStatusCounts: z.object({ success: z.number().int().nonnegative(), failure: z.number().int().nonnegative() }),
           withoutRequest: z.number().int().nonnegative(),
           withoutExecutionResult: z.number().int().nonnegative(),
@@ -135,7 +149,7 @@ export function registerReviewActivitySummaryTools(server: McpServer, deps: McpS
     },
     async ({ account, from, to }) => {
       try {
-        const result = await deps.activityStore.summarizeReviewFunnel({ account, from, to });
+        const result = await deps.activityStore.summarizeReviewFunnel({ account, from, to, ...requestWorkReader(deps) });
         return okToolResult({
           ...result,
           userAnswerUse: reviewFunnelUserAnswerUse()
@@ -161,6 +175,7 @@ export function registerReviewActivitySummaryTools(server: McpServer, deps: McpS
           executionStatus: true,
           transactionDigest: true,
           requestStatus: true,
+          requestProgress: true,
           reviewRevision: true,
           snapshotCount: true,
           transitionCount: true
@@ -196,6 +211,7 @@ export function registerReviewActivitySummaryTools(server: McpServer, deps: McpS
           })
         ),
         request: transactionRequestSchema.optional(),
+        requestProgress: z.enum(REVIEW_REQUEST_PROGRESS).optional(),
         requestCount: z.number().int().nonnegative(),
         requests: z.array(transactionRequestSchema)
       }),
@@ -203,11 +219,11 @@ export function registerReviewActivitySummaryTools(server: McpServer, deps: McpS
     },
     async ({ reviewSessionId, account }) => {
       try {
-        const result = await deps.activityStore.getReviewSessionDetail({ reviewSessionId, account });
+        const { liveReviewForAccount, ...result } = await deps.activityStore.getReviewSessionDetail({ reviewSessionId, account, ...requestWorkReader(deps) });
         return okToolResult({
           ...result,
-          userAnswerUse: reviewSessionDetailUserAnswerUse({ hasCurrentRequest: !!result.request, hasCurrentExecution: !!result.request?.execution,
-            hasHistoricalExecution: result.requests.some((request) => !!request.execution) })
+          userAnswerUse: reviewSessionDetailUserAnswerUse({ hasCurrentRequest: !!result.request, hasRequestProgress: !!result.requestProgress, hasCurrentExecution: !!result.request?.execution,
+            hasHistoricalExecution: result.requests.some((request) => !!request.execution), liveReviewForAccount })
         });
       } catch (error) {
         return activityStoreReadError(error, deps);

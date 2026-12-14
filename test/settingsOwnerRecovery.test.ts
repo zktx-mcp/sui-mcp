@@ -214,6 +214,59 @@ it.each(["source_identity_before", "link_before", "link_after", "saved_before", 
     await second.kill();
   }, 25000);
 
+// A new owner reads a saved backup written in the current format, in the
+// earlier format whose location is only on the closed card of the same save,
+// and in the earlier format without any recorded location. The original card
+// keeps its stored content; a new status card reads the same location or the
+// limited past result; nothing is created, published or reopened for input.
+it.each(["current", "legacy_card", "legacy_missing"] as const)("lets a new owner read a %s saved backup record without publishing or restoring input", async (variant) => {
+  const dir = await directory(), first = await actor(dir);
+  first.send({ command: "prepare", draft: { kind: "download_backup" } }); const created = await first.next("prepared");
+  const id = view(created).operationId, reference = { cardId: created.card.snapshot.cardId, permission: created.card.permission };
+  first.send({ command: "confirm" }); await first.next("admitted"); first.send({ command: "unsupported" }); await first.next("reported");
+  let saved: Event;
+  do { first.send({ command: "read", reference }); saved = await first.next("read"); }
+  while (saved.card.snapshot.state !== "closed" || view(saved).download?.localSave?.status !== "saved");
+  const location = view(saved).backupLocation!;
+  expect(location).toEqual({ directory: join(dir, "backups"), filename: `${id}.json` });
+  await first.kill();
+  const db = new Database(join(dir, "activity.sqlite"));
+  let savedAt: string;
+  try {
+    const row = db.prepare("SELECT preparation_json FROM settings_operations WHERE operation_id=?").get(id) as { preparation_json: string };
+    const preparation = JSON.parse(row.preparation_json);
+    savedAt = preparation.download.localSave.savedAt;
+    if (variant !== "current") {
+      delete preparation.download.localSave.location;
+      db.prepare("UPDATE settings_operations SET preparation_json=? WHERE operation_id=?").run(JSON.stringify(preparation), id);
+    }
+  } finally { db.close(); }
+  // The closed card row stays immutable. A card that recorded no location is
+  // supplied at the new owner's Settings card read.
+  const second = await actor(dir, variant === "legacy_missing" ? "legacy_card_location_missing" : "none");
+  second.send({ command: "read", reference }); const originalRead = await second.next("read");
+  second.send({ command: "status", reference }); const status = await second.next("read");
+  const current = view(status);
+  expect(status.card.snapshot.state).toBe("closed"); expect(current.allowedActions).toEqual([]); expect(current.observe).toBe(false);
+  if (variant === "legacy_missing") {
+    expect(current.result).toMatchObject({ outcome: "completed", completionScope: "backup_delivery",
+      message: "A local save was recorded. Its location could not be verified.",
+      details: { backupLocationStatus: "unverified", backupLocationReason: "legacy_location_missing", backupSavedAt: savedAt! } });
+    for (const absent of ["backupLocation", "download", "file"]) expect(current).not.toHaveProperty(absent);
+    // The original closed card keeps exactly what it stored.
+    expect(originalRead.card.snapshot).toEqual(saved.card.snapshot);
+  } else {
+    expect(current.backupLocation).toEqual(location);
+    expect(current.download).toMatchObject({ endReason: "stored_locally", localSave: { status: "saved", savedAt: savedAt! }, allowedFileActions: [] });
+    expect(view(originalRead).backupLocation).toEqual(location);
+  }
+  expect(originalRead.card.snapshot.state).toBe("closed");
+  expect(status.creations).toBe(0); expect(status.publications).toBe(0);
+  expect(status.control).toMatchObject({ active_operation_id: null });
+  expect(await readFile(join(location.directory, location.filename))).toBeDefined();
+  await second.kill();
+}, 25000);
+
 it.each(["different_inode", "missing_source", "changed_bytes"])("refuses to adopt an interrupted publication with %s evidence", async (change) => {
   const dir = await directory(), first = await actor(dir, "link_after");
   first.send({ command: "prepare", draft: { kind: "download_backup" } }); const created = await first.next("prepared"), id = view(created).operationId;

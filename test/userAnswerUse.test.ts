@@ -580,7 +580,7 @@ describe("userAnswerUse field references", () => {
         userAnswerUse: executionResultUserAnswerUse(),
         sourceShape: {
           walletAvailability: { status: "available" }, progress: { status: "idle" },
-          reviewSessionId: "review_1",
+          reviewSessionId: "review_1", reviewKind: "action_review",
           status: "blocked",
           statusCategory: "user_action_required",
           lastActivityAt: "2026-05-11T00:00:00.000Z",
@@ -598,7 +598,7 @@ describe("userAnswerUse field references", () => {
         sourceShape: {
           walletAvailability: { status: "available" }, progress: { status: "idle" },
           waitOutcome: "status_reached",
-          reviewSessionId: "review_1",
+          reviewSessionId: "review_1", reviewKind: "action_review",
           status: "ready_for_wallet_review",
           statusCategory: "final",
           lastActivityAt: "2026-05-11T00:00:00.000Z",
@@ -616,10 +616,26 @@ describe("userAnswerUse field references", () => {
         userAnswerUse: reviewStatusUserAnswerUse(false),
         sourceShape: {
           walletAvailability: { status: "available" }, progress: { status: "idle" },
-          reviewSessionId: "review_1",
+          reviewSessionId: "review_1", reviewKind: "proposal_review",
           status: "proposed",
           pollingStatus: "pending",
           statusCategory: "non_terminal",
+          lastActivityAt: "2026-05-11T00:00:00.000Z"
+        }
+      },
+      {
+        // The request fields the response carries, and requestProgress only with a request.
+        name: "review status with an admitted request and unsaved local settlement",
+        userAnswerUse: reviewStatusUserAnswerUse(false, false, false, false, false, true, false, true, true),
+        sourceShape: {
+          walletAvailability: { status: "available" }, progress: { status: "idle" },
+          reviewSessionId: "review_1", reviewKind: "action_review",
+          status: "ready_for_wallet_review",
+          pollingStatus: "awaiting_signature",
+          statusCategory: "final",
+          lookupIssue: "The observed result could not be saved. Check the same digest again.",
+          attemptId: "attempt_1", requestStatus: "awaiting_signature", requestProgress: "settlement_pending",
+          request: { requestStatus: "awaiting_signature", reason: "x", lastObservation: { kind: "not_found" }, lookupFailure: { reason: "result_not_saved" } },
           lastActivityAt: "2026-05-11T00:00:00.000Z"
         }
       },
@@ -628,7 +644,7 @@ describe("userAnswerUse field references", () => {
         userAnswerUse: reviewStatusUserAnswerUse(true, true),
         sourceShape: {
           walletAvailability: { status: "available" }, progress: { status: "idle" },
-          reviewSessionId: "review_1",
+          reviewSessionId: "review_1", reviewKind: "action_review",
           status: "ready_for_wallet_review",
           pollingStatus: "awaiting_signature",
           statusCategory: "non_terminal",
@@ -650,7 +666,10 @@ describe("userAnswerUse field references", () => {
         name: "review activity list",
         userAnswerUse: reviewActivityListUserAnswerUse(),
         sourceShape: {
-          activities: [{ reviewSessionId: "review_1", reviewStatus: "ready_for_wallet_review", updatedAt: "2026-05-11T00:00:00.000Z" }],
+          // A row with a current request carries its recorded status and, while
+          // it waits or settles, its progress.
+          activities: [{ reviewSessionId: "review_1", account: "0x1", reviewStatus: "ready_for_wallet_review", updatedAt: "2026-05-11T00:00:00.000Z",
+            requestStatus: "awaiting_chain_result", requestProgress: "observation_stopped" }],
           dataScope: {},
           accountSource: "active_account_context",
           lowSampleWarning: false,
@@ -688,6 +707,15 @@ describe("userAnswerUse field references", () => {
         }
       },
       {
+        name: "review session detail with a waiting request",
+        userAnswerUse: reviewSessionDetailUserAnswerUse({ hasCurrentRequest: true, hasRequestProgress: true, hasCurrentExecution: false, hasHistoricalExecution: false }),
+        sourceShape: {
+          session: { reviewSessionId: "review_1" }, planJson: {}, intentJson: {}, stateSnapshots: [], transitions: [],
+          request: { requestStatus: "awaiting_chain_result" }, requestProgress: "observation_stopped", requestCount: 1, requests: [{}],
+          dataScope: {}, accountSource: "active_account_context", lowSampleWarning: false, lowSampleThreshold: 5, truncated: false
+        }
+      },
+      {
         name: "inspect Sui transaction",
         userAnswerUse: inspectSuiTransactionUserAnswerUse({
           hasSender: true,
@@ -722,7 +750,7 @@ describe("userAnswerUse field references", () => {
             detailAvailability: "all",
             allReturnedTransactionsHaveDetails: true
           },
-          transactions: [{ transactionContext: {}, detailLookup: { digest: "digest" } }],
+          transactions: [{ transactionContext: {}, detailLookup: { digest: "digest", account: "0x1" } }],
           analysis: {},
           fetchedAt: "2026-05-11T00:00:00.000Z",
           source: {},

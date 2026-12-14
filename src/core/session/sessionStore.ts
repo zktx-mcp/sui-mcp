@@ -1,4 +1,5 @@
 import { simulationWithinSwapLimits } from "../action/swapSimulationLimits.js";
+import { safeErrorDiagnostic } from "../errorDiagnostic.js";
 import { canTransitionReview, reviewStatusAfterBinding } from "./reviewTransitions.js";
 import type { FirstReviewCard } from "../activity/activityStore.js";
 import { ZodError } from "zod";
@@ -110,7 +111,7 @@ export type CreatedReviewSession = {
 };
 
 export interface SessionStore {
-  createReviewSession(plans: ActionPlan[], now?: Date, withCard?: (id: string) => FirstReviewCard): Promise<CreatedReviewSession>;
+  createReviewSession(plans: ActionPlan[], now?: Date, withCard?: (id: string) => FirstReviewCard, boundAccount?: string): Promise<CreatedReviewSession>;
   getReviewSession(id: string, clock?: () => Date): Promise<ReviewSession | undefined>;
   inspectReview(id: string, now?: Date): Promise<ReviewEvaluationCandidate | undefined>;
   recordEvaluationEvents(events: EventLogRecord[]): void;
@@ -191,9 +192,17 @@ export class LocalSessionStore implements SessionStore {
     this.validateAdapterLifecycle = options.validateAdapterLifecycle;
   }
 
-  async createReviewSession(plans: ActionPlan[], now = new Date(), withCard?: (id: string) => FirstReviewCard): Promise<CreatedReviewSession> {
+  // boundAccount is a fixed target account the caller already confirmed and
+  // re-checks with the first card in the same transaction. It is recorded as
+  // the wallet binding at creation; it grants no preparation or signing.
+  async createReviewSession(plans: ActionPlan[], now = new Date(), withCard?: (id: string) => FirstReviewCard,
+    boundAccount?: string): Promise<CreatedReviewSession> {
     if (plans.length !== 1) {
       throw new SessionStoreError("input_invalid", "Exactly one action plan is required per review session");
+    }
+    const account = boundAccount === undefined ? undefined : parseSuiAddress(boundAccount);
+    if (boundAccount !== undefined && (!account || !withCard)) {
+      throw new SessionStoreError("input_invalid", "A fixed review account must be a confirmed Sui address.");
     }
 
     const { base, token } = createLocalSessionBase(now, this.ttlMs);
@@ -201,7 +210,8 @@ export class LocalSessionStore implements SessionStore {
       ...base,
       ownerId: this.ownerId,
       reviewRevision: 0,
-      status: "proposed",
+      status: account ? reviewStatusAfterBinding("proposed")! : "proposed",
+      ...(account ? { account } : {}),
       plans
     };
 
@@ -209,7 +219,8 @@ export class LocalSessionStore implements SessionStore {
       reviewSessionId: session.id,
       plan: plans[0]!,
       currentStatus: session.status,
-      createdAt: session.createdAt
+      createdAt: session.createdAt,
+      ...(account ? { boundAccount: account } : {})
     };
     if (withCard && (!this.canUseActivityStoreLiveSessionMutations() || !this.activityStore.recordReviewSessionWithLiveSession)) {
       throw new SessionStoreError("invalid_session_transition", "The shared SQLite review and card store is required.");
@@ -518,10 +529,7 @@ export class LocalSessionStore implements SessionStore {
       await this.eventLog.append(record);
     } catch (error) {
       // Event logs are optional audit/debug sinks. SQLite and in-memory session state remain authoritative.
-      this.logger.error("event log append failed", {
-        eventType: record.type,
-        error: error instanceof Error ? error.message : String(error)
-      });
+      this.logger.error("event log append failed", { eventType: record.type, ...safeErrorDiagnostic(error) });
     }
   }
 
@@ -529,10 +537,7 @@ export class LocalSessionStore implements SessionStore {
     try {
       this.transactionMaterialStore?.deleteReviewSessionTransactionMaterials(reviewSessionId);
     } catch (error) {
-      this.logger.error("transaction material cleanup failed", {
-        reviewSessionId,
-        error: error instanceof Error ? error.message : String(error)
-      });
+      this.logger.error("transaction material cleanup failed", { reviewSessionId, ...safeErrorDiagnostic(error) });
     }
     this.privateReviewArtifacts.delete(reviewSessionId);
   }
@@ -701,10 +706,7 @@ export class LocalSessionStore implements SessionStore {
     try {
       return await this.parseReviewSessionPrivateArtifacts(reviewSessionId, state, privateArtifacts, now);
     } catch (error) {
-      this.logger.error("private review artifact rejected", {
-        reviewSessionId,
-        error: error instanceof Error ? error.message : String(error)
-      });
+      this.logger.error("private review artifact rejected", { reviewSessionId, ...safeErrorDiagnostic(error) });
       throw new SessionStoreError(
         "session_mismatch",
         `Review private artifacts do not match the stored review state: ${reviewSessionId}`

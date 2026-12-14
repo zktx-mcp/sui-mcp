@@ -12,7 +12,10 @@ export type UnitUnavailableReason =
   | "metadata_not_found"
   | "metadata_lookup_failed"
   | "coin_type_unresolved"
-  | "no_verified_decimals";
+  | "no_verified_decimals"
+  // Only on the Account card, where a balance row stays when its display
+  // metadata cache fails. Wallet unit reads still fail with this error kind.
+  | "metadata_cache_unavailable";
 
 export type AvailableCoinUnit = {
   status: "available";

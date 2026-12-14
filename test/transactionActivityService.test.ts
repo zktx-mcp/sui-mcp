@@ -1001,6 +1001,8 @@ describe("TransactionActivityService", () => {
     expect(repeated.continuationCursor).not.toBe(first.continuationCursor);
     expect(first.windowComplete).toBe(false);
     expect((await service.scanSuiAccountActivity({ ...filter, cursor: first.continuationCursor! })).windowComplete).toBe(true);
+    // scan_1 is the earlier page of the completed flow; scan_2 is an independent incomplete query.
+    expect((await store.getExternalActivityCoverage({ account: walletAccount, from, to })).coverageEvidence.incompleteScanIds).toEqual(["scan_2"]);
     // All 100 visible slots must belong to later scans, leaving the completion proof off-screen.
     const visibleScans = 100;
     for (let i = 0; i < visibleScans; i++) await store.recordExternalActivityScan({ ...filter, kind: "account_scan", relationship: "sent",
@@ -1008,7 +1010,8 @@ describe("TransactionActivityService", () => {
       fetchedAt: "2026-05-12T00:00:00.000Z", endpointHost: "graphql.mainnet.sui.io", transactions: [] });
     const result = await store.getExternalActivityCoverage({ account: walletAccount, from, to });
     expect(result).toMatchObject({ coverageStatus: "complete", scanCount: 3 + visibleScans, scansTruncated: true, returnedScanCount: visibleScans,
-      coverageEvidence: { completeAffectedAccountScanIds: ["scan_3"] } });
+      coverageEvidence: { completeAffectedAccountScanIds: ["scan_3"], incompleteScanIds: [] } });
+    expect(result.limitations).toContain("scan_window_incomplete");
     expect(result.scans.every(scan => scan.relationship === "sent")).toBe(true);
   });
 

@@ -1,8 +1,9 @@
 import { WALLET_CHAINS, WALLET_CHAIN_LABELS, walletChainsSchema, type WalletChainId } from "../../core/session/chainAccounts.js";
-import { settingsViewSchema, SETTINGS_IMPORT_MAX_SIZE, type SettingsDraft } from "../../core/session/settingsOperation.js";
+import { settingsViewSchema, SETTINGS_IMPORT_MAX_SIZE, unverifiedSaveLocationDetailsSchema, type SettingsDraft } from "../../core/session/settingsOperation.js";
 import type { CardSnapshot } from "../contracts.js";
 import { section, accordion, element, row, mono, button, buttonRow, endRow, field, input, timeValue, type ButtonVariant } from "../../../review-app/src/ui/ui.js";
-import { uploadSettingsFile, downloadSettingsFile, type SettingsDownloadStatus, type SettingsUploadProgress } from "./settingsFiles.js";
+import { uploadSettingsFile, downloadSettingsFile, type SettingsDownloadStatus, type SettingsUploadProgress,
+  type SettingsDownloadStop, type SettingsNotSentReason } from "./settingsFiles.js";
 import type { CardRenderer, CardViewContext, CardDisplayRecovery, SettingsViewTransport } from "./lifecycle.js";
 import { CONNECTION_RECONCILIATION_MESSAGE, walletRecoveryImpactSchema, type WalletConnection, type WalletRecoveryImpact } from "../../core/session/walletConnection.js";
 
@@ -54,10 +55,18 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
   let fileNotice: { cardId: string; operationId: string; revision: number; draft: string; fileId: string | undefined; message: string } | undefined;
   let fileWork = false, downloadStatus: SettingsDownloadStatus | undefined;
   let commandProgress = context?.settingsCommandProgress;
-  let downloadJob: { attemptId: string; phase: "admitting" | "waiting" | "sending" } | undefined;
+  // `hidden` records that this frame was seen hidden at any point of the job
+  // before its Host request. It is never cleared for the same attempt, so a
+  // return before the next check does not make the attempt sendable again.
+  let downloadJob: { attemptId: string; phase: "admitting" | "waiting" | "sending"; hidden: boolean } | undefined;
   let pendingReport: { operationId: string; fileId: string; attemptId: string; status: "acknowledged" | "not_completed" | "unconfirmed" | "unsupported" | "not_sent";
-    failure?: { method: "ui/download-file"; code: -32601 } } | undefined;
+    failure?: { method: "ui/download-file"; code: -32601 }; notSentReason?: SettingsNotSentReason } | undefined;
   let reportRecovery: CardDisplayRecovery | undefined;
+  // A not-sent result from a hidden frame. It is recorded only after this
+  // frame is visible again and the same attempt is still eligible.
+  let hiddenNotSent: { cardId: string; operationId: string; fileId: string; attemptId: string; reason: SettingsNotSentReason } | undefined;
+  let hiddenRecovery: CardDisplayRecovery | undefined, hiddenCheck = false;
+  let downloadStopped: SettingsDownloadStop | undefined;
   let displayedDepth: number | undefined;
   let uploadJob: { startingRevision: number; progress: SettingsUploadProgress | undefined } | undefined;
   const node = element("div", "settings-card");
@@ -98,36 +107,116 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
   }
   async function reportDownload(): Promise<void> {
     if (!transport || !pendingReport || disposed) return;
-    const report = pendingReport; reportRecovery = undefined;
+    const report = pendingReport, cardId = currentSnapshot.cardId; reportRecovery = undefined;
     transport.setFileTransferActive(true);
     try {
       await transport.act({ action: "settings_report_download", ...report }, true);
+      // Only the server's acceptance of this exact report settles it.
       if (pendingReport === report) pendingReport = undefined;
-    } catch {
-      if (!disposed && pendingReport === report) reportRecovery = {
-        message: "The download response could not be recorded. Check status to record the same response without downloading again.",
-        retry: () => { if (pendingReport === report) void reportDownload(); }
-      };
+    } catch (error) {
+      const delivery = error && typeof error === "object" && "delivery" in error ? error.delivery : "unknown";
+      const retrySame = !!error && typeof error === "object" && "retrySameReport" in error && error.retrySameReport === true;
+      if (!disposed && pendingReport === report) {
+        // A refused report is not retried; the recorded delivery state is shown.
+        // A refusal for a briefly held shared slot recorded nothing, so the
+        // same report stays pending and is sent again only from Check status.
+        if (delivery === "rejected" && !retrySame) { pendingReport = undefined; reportRecovery = undefined; }
+        else reportRecovery = {
+          message: retrySame
+            ? "Another Settings change or file transfer was in progress, so this download response was not recorded yet. Check status to record the same response without downloading again."
+            : "The download response could not be recorded. Check status to record the same response without downloading again.",
+          // Check status reads the card before this runs. Resending needs the
+          // same eligibility as a new report in that read: this card, operation,
+          // file and attempt are still current and still accept a report. A
+          // replaced, ended or already recorded attempt drops the report unsent;
+          // the server's recorded state is what the card shows.
+          retry: () => {
+            if (pendingReport !== report) return;
+            if (reportEligible({ cardId, operationId: report.operationId, fileId: report.fileId, attemptId: report.attemptId })) { void reportDownload(); return; }
+            pendingReport = undefined; reportRecovery = undefined;
+            if (!disposed) { render(); changed?.(); }
+          }
+        };
+      }
     }
     finally { if (!disposed) { transport.setFileTransferActive(!!downloadJob); render(); changed?.(); } }
   }
+  // The frame-side facts for one job. A stop is never a reason to send.
+  function downloadStop(job: NonNullable<typeof downloadJob>, file: { operationId: string; fileId: string }): SettingsDownloadStop | undefined {
+    if (disposed) return "disposed";
+    const delivery = state.download;
+    if (downloadJob !== job || state.operationId !== file.operationId || !delivery || delivery.currentAttemptId !== job.attemptId) return "replaced";
+    if (delivery.endReason === "cancelled") return "cancelled";
+    if (delivery.endReason === "expired") return "expired";
+    if (state.file?.fileId !== file.fileId || delivery.endReason === "source_unavailable" || delivery.endReason === "data_replaced") return "source_lost";
+    if (delivery.endReason || delivery.localSave || delivery.hostReport || delivery.availability !== "available") return "ended";
+    return undefined;
+  }
+  // Same operation, file, card and attempt, and the server still accepts a
+  // report for it. This check records a report only; it never dispatches.
+  function reportEligible(target: { cardId: string; operationId: string; fileId: string; attemptId: string }, view = state): boolean {
+    const delivery = view.download;
+    return !disposed && currentSnapshot.cardId === target.cardId && view.operationId === target.operationId && view.file?.fileId === target.fileId &&
+      !!delivery && delivery.currentAttemptId === target.attemptId && delivery.availability === "available" && !delivery.endReason &&
+      !delivery.localSave && !delivery.hostReport && delivery.allowedFileActions.includes("settings_report_download");
+  }
+  async function recordHiddenNotSent(): Promise<void> {
+    const target = hiddenNotSent;
+    if (!target || !transport || disposed || hiddenCheck || document.visibilityState === "hidden") return;
+    hiddenCheck = true; hiddenRecovery = undefined;
+    try {
+      const current = settingsViewSchema.parse((await transport.readCurrent()).data);
+      if (disposed || hiddenNotSent !== target) return;
+      hiddenNotSent = undefined;
+      if (!reportEligible(target, current)) return;
+      pendingReport = { operationId: target.operationId, fileId: target.fileId, attemptId: target.attemptId, status: "not_sent", notSentReason: target.reason };
+      await reportDownload();
+    } catch {
+      if (!disposed && hiddenNotSent === target) hiddenRecovery = {
+        message: "This backup was not sent. Its status could not be checked yet. Check status to record that result without downloading.",
+        retry: () => { if (hiddenNotSent === target) void recordHiddenNotSent(); }
+      };
+    } finally { hiddenCheck = false; if (!disposed) { render(); changed?.(); } }
+  }
+  const onVisibility = () => {
+    // A hide seen before the Host request stops that attempt; returning only
+    // lets the frame verify and report it.
+    if (document.visibilityState === "hidden") { if (downloadJob) downloadJob.hidden = true; return; }
+    void recordHiddenNotSent();
+  };
+  document.addEventListener?.("visibilitychange", onVisibility);
   function maybeDeliverDownload(): void {
     const job = downloadJob;
     if (!transport || disposed || !job || job.phase !== "waiting" || state.download?.availability !== "available" || state.download.localSave ||
         state.download.currentAttemptId !== job.attemptId || !state.file) return;
-    job.phase = "sending";
-    const file = { operationId: state.operationId, ...state.file, attemptId: job.attemptId };
+    job.phase = "sending"; downloadStopped = undefined;
+    const file = { operationId: state.operationId, ...state.file, attemptId: job.attemptId }, cardId = currentSnapshot.cardId;
     void downloadSettingsFile(file, transport, (status) => {
       if (downloadJob !== job || disposed) return;
       downloadStatus = status; render(); changed?.();
-    }, () => !disposed && downloadJob === job && document.visibilityState !== "hidden" &&
-      state.download?.currentAttemptId === job.attemptId && state.download.availability === "available").then(async (status) => {
-      if (!disposed && status && ["acknowledged", "not_completed", "unconfirmed", "unsupported", "backup_unverified"].includes(status)) {
-        pendingReport = { operationId: file.operationId, fileId: file.fileId, attemptId: file.attemptId,
-          status: status === "backup_unverified" ? "not_sent" : status as "acknowledged" | "not_completed" | "unconfirmed" | "unsupported",
-          ...(status === "unsupported" ? { failure: { method: "ui/download-file" as const, code: -32601 as const } } : {}) };
+    }, { stop: () => downloadStop(job, file), visible: () => {
+      if (document.visibilityState === "hidden") job.hidden = true;
+      return !job.hidden;
+    } }).then(async (outcome) => {
+      if (disposed) return;
+      if (outcome.kind === "stopped") { downloadStopped = outcome.reason; return; }
+      const target = { cardId, operationId: file.operationId, fileId: file.fileId, attemptId: file.attemptId };
+      if (outcome.kind === "not_sent") {
+        // Hidden: wait for the frame to return, then verify and report only.
+        if (outcome.hidden || document.visibilityState === "hidden") {
+          hiddenNotSent = { ...target, reason: outcome.reason };
+          if (document.visibilityState !== "hidden") await recordHiddenNotSent();
+          return;
+        }
+        if (!reportEligible(target)) { downloadStopped = downloadStop(job, file) ?? "ended"; return; }
+        // Both stops happen before the Host request; the reason says which check stopped it.
+        pendingReport = { operationId: file.operationId, fileId: file.fileId, attemptId: file.attemptId, status: "not_sent", notSentReason: outcome.reason };
         await reportDownload();
+        return;
       }
+      pendingReport = { operationId: file.operationId, fileId: file.fileId, attemptId: file.attemptId, status: outcome.report,
+        ...(outcome.report === "unsupported" ? { failure: { method: "ui/download-file" as const, code: -32601 as const } } : {}) };
+      await reportDownload();
     }).finally(() => {
       if (downloadJob === job) { downloadJob = undefined; fileWork = false; }
       if (!disposed) { transport?.setFileTransferActive(!!downloadJob); render(); changed?.(); }
@@ -135,12 +224,13 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
   }
   function beginDownload(retry: boolean): void {
     if (!transport || !act || disposed || downloadJob || fileWork) return;
-    const attemptId = crypto.randomUUID(), job = { attemptId, phase: "admitting" as "admitting" | "waiting" | "sending" };
+    const attemptId = crypto.randomUUID(), job = { attemptId, phase: "admitting" as "admitting" | "waiting" | "sending", hidden: false };
     const input = retry && state.file && state.download
       ? { action: "settings_retry_download", operationId: state.operationId, fileId: state.file.fileId,
         previousAttemptId: state.download.currentAttemptId, attemptId }
       : { action: "settings_download_backup", operationId: state.operationId, attemptId };
     downloadJob = job; fileWork = true; downloadStatus = undefined; pendingReport = undefined; reportRecovery = undefined;
+    hiddenNotSent = undefined; hiddenRecovery = undefined; downloadStopped = undefined;
     render(); changed?.();
     if (retry) transport.setFileTransferActive(true);
     void transport.act(input, retry).then(() => {
@@ -157,31 +247,41 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
     if (blocked) control.dataset.settingsLocalBlocked = "true";
     control.disabled = blocked; return control;
   }
+  function possibleCopyWarning(delivery: typeof state.download): string {
+    return act && delivery?.allowedFileActions.includes("settings_retry_download") ? " Retrying may save another copy if the app already handled it." : "";
+  }
   function renderDownload(content: HTMLElement): void {
     const delivery = state.download;
     const file = state.draft?.kind === "download_backup" ? state.file : undefined;
     if (!renderLocalSave(content)) {
     const title = delivery?.endReason === "acknowledged" ? "Download requested" : delivery?.endReason === "cancelled" ? "Download cancelled"
       : delivery?.endReason ? "Download ended" : downloadJob ? delivery?.availability === "available" ? "Downloading backup…" : "Preparing backup…"
-      : delivery?.hostReport === "not_completed" ? "Download not completed" : delivery?.hostReport === "unconfirmed" ? "Download unconfirmed" : "Backup ready";
+      : delivery?.hostReport === "not_sent" ? "Backup not sent" : delivery?.hostReport === "not_completed" ? "Download not completed" : delivery?.hostReport === "unconfirmed" ? "Download unconfirmed" : "Backup ready";
     content.append(element("h2", undefined, title));
     if (delivery?.endReason === "acknowledged") content.append(element("p", "ui-note", "The app accepted the download request. This does not confirm that the file was saved or where it was saved."));
     else if (delivery?.endReason === "cancelled") content.append(element("p", "ui-note", "No further download will be sent from this request. This does not close a save dialog or delete a file already saved by the app."));
     else if (delivery?.endReason) content.append(element("p", "ui-note", delivery.endReason === "expired"
       ? "The time to download this backup has ended. Open a new Settings card to download the current records."
       : "This backup can no longer be downloaded. Open a new Settings card to try again."));
-    else if (delivery?.hostReport === "not_completed") content.append(element("p", "ui-note", "The app did not complete the download request. It did not report whether it was cancelled, refused or failed."));
+    // A Host that did not complete, did not confirm or never reported the
+    // request may still have saved a copy, so every such retry carries the
+    // same duplicate warning.
+    else if (delivery?.hostReport === "not_completed") content.append(element("p", "ui-note", "The app did not complete the download request. It did not report whether it was cancelled, refused or failed." + possibleCopyWarning(delivery)));
     else if (delivery?.hostReport === "unconfirmed" || delivery?.previousUnconfirmed ||
-        !downloadJob && !pendingReport && delivery?.availability === "available" && !delivery.hostReport && downloadStatus !== "backup_unverified") {
-      content.append(element("p", "ui-note", "The previous download could not be confirmed." +
-        (act && delivery?.allowedFileActions.includes("settings_retry_download") ? " Retrying may save another copy if the app already handled it." : "")));
+        !downloadJob && !pendingReport && !hiddenNotSent && delivery?.availability === "available" && !delivery.hostReport && downloadStatus !== "backup_unverified") {
+      content.append(element("p", "ui-note", "The previous download could not be confirmed." + possibleCopyWarning(delivery)));
+    }
+    if (!delivery?.endReason && (downloadStatus === "not_sent" || delivery?.hostReport === "not_sent" && downloadStatus !== "backup_unverified")) {
+      content.append(element("p", "ui-note", "Nothing was sent to the app for this attempt. Ask in chat for a new delivery card to retry this backup."));
     }
     if (downloadStatus === "backup_unverified") content.append(element("p", "ui-note", "The backup could not be read or checked. Nothing was sent to the app for download."));
+    if (hiddenNotSent) content.append(element("p", "ui-note", "This card was hidden before the backup was sent, so nothing was sent to the app. That result is recorded after a status check; the backup is not downloaded automatically."));
+    else if (downloadStopped === "replaced" && !delivery?.endReason) content.append(element("p", "ui-note", "A different download attempt is now current. Nothing more is sent from the earlier attempt."));
     if (file?.sealed) {
       content.append(row("Suggested file name", file.displayName), row("File size", `${file.totalSize.toLocaleString("en-US")} bytes`));
       if (file.totalSize > SETTINGS_IMPORT_MAX_SIZE) content.append(element("p", "ui-note", "This backup exceeds the 16 MiB restore limit."));
     }
-    if (act && transport && !downloadJob && !pendingReport && delivery?.allowedFileActions.includes("settings_retry_download")) {
+    if (act && transport && !downloadJob && !pendingReport && !hiddenNotSent && delivery?.allowedFileActions.includes("settings_retry_download")) {
       content.append(downloadControl("Retry download", "settings_retry_download", () => beginDownload(true)));
     }
     }
@@ -276,6 +376,17 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
     const inputValues = preserveInputs ? [...node.querySelectorAll<HTMLInputElement>("input")]
       .filter((item) => item.type !== "file").map((item) => item.value) : undefined;
     const content = section();
+    const limitedSave = unverifiedSaveLocationDetailsSchema.safeParse(state.result?.details);
+    if (currentSnapshot.state === "closed" && limitedSave.success && state.result) {
+      // A recorded past save whose location could not be verified: only that
+      // save and the reason. No folder, file name, suggested name or retry.
+      content.append(element("h2", undefined, "Backup saved"), element("p", "ui-note", state.result.message),
+        row("Saved at", timeValue(limitedSave.data.backupSavedAt)),
+        row("Location", limitedSave.data.backupLocationReason === "legacy_location_missing"
+          ? "Not recorded with this save" : "The recorded location does not match this save"),
+        row("Status checked at", timeValue(state.result.recordedAt)));
+      node.replaceChildren(content); return;
+    }
     if (currentSnapshot.state === "closed") {
       const downloadTitle = state.download?.localSave?.status === "saved" ? "Backup saved" : state.download?.hostReport === "acknowledged" ? "Download requested"
         : state.download?.hostReport === "not_completed" ? "Download not completed" : state.download?.hostReport === "unconfirmed" ? "Download unconfirmed"
@@ -369,6 +480,13 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
       if (state.phase === "starting") content.append(element("p", "ui-note", "If the service is not responding, you can request another restart in a new Settings card under Troubleshooting. This card keeps the result of the current restart."));
     } else if (step === "confirmation" && state.draft) {
       content.append(element("h2", undefined, titles[state.draft.kind]));
+      // The server's decision for this preparation. Counts and impact from a
+      // check whose facts have changed are shown only as that earlier check.
+      const check = state.preparationCheck;
+      if (check?.status === "outdated") {
+        const notice = element("p", "ui-error", "The details below were checked earlier and are no longer current. Check again to see the current details before confirming.");
+        notice.setAttribute("role", "alert"); content.append(element("h3", undefined, "Earlier check (no longer current)"), notice);
+      }
       if (readyRestore && state.file) content.append(row("Backup file", state.file.displayName));
       if (state.draft.kind === "set_endpoint" || state.draft.kind === "restore_endpoint") {
         const target = object(state.preparation?.endpoint);
@@ -427,12 +545,27 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
           for (const binding of connection.chainResults.filter((result) => result.status === "bound")) content.append(row(`${WALLET_CHAIN_LABELS[binding.chainId]} address`, mono(binding.address)));
           if (connection.disconnectPending) content.append(element("p", "ui-note", "This wallet's disconnection has not been confirmed."));
         }
-        const waiting = recorded.requests.filter((request) => request.request_status === "awaiting_signature").length;
-        content.append(row("Wallet approval requests to stop", String(waiting)), row("Other transaction requests", String(recorded.requests.length - waiting)));
+        // The server's revocable-approval decision. A preparation stored before
+        // that decision was recorded does not show it: a waiting status alone
+        // is no evidence of an approval this restart could still stop. Such a
+        // preparation cannot be confirmed either; its fingerprint is stale.
+        if (recorded.requests.every((request) => request.approval_revocable !== undefined)) {
+          const waiting = recorded.requests.filter((request) => request.approval_revocable).length;
+          content.append(row("Wallet approval requests to stop", String(waiting)), row("Other transaction requests", String(recorded.requests.length - waiting)));
+        } else {
+          content.append(row("Transaction requests", String(recorded.requests.length)),
+            element("p", "ui-note", "This check was prepared by an earlier version. Check the restart again to see which wallet approvals it would stop."));
+        }
       }
       if (act && state.allowedActions.includes("settings_confirm")) content.append(operationActions(action(finalLabels[state.draft.kind], { action: "settings_confirm", operationId: state.operationId, preparationId: state.preparationId },
         ["reset_local_data", "import_local_data"].includes(state.draft.kind) ? "danger" : "primary")));
-      else if (act) content.append(element("p", "ui-note", "This change cannot be confirmed right now."));
+      else if (act) {
+        content.append(element("p", "ui-note", check?.status === "blocked" ? `This change cannot be confirmed right now. ${check.message}` : "This change cannot be confirmed right now."));
+        // A real path forward: a new check from the current facts, when offered.
+        if (state.allowedActions.includes("settings_prepare")) {
+          content.append(operationActions(action("Check again", { action: "settings_prepare", operationId: state.operationId }, "primary")));
+        }
+      }
     } else if (operation) {
       let primary: HTMLElement | undefined;
       content.append(element("h2", undefined, operationLabels[operation.kind]));
@@ -599,12 +732,16 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
   return { node, update(next: CardSnapshot, nextContext: CardViewContext) {
     const data = settingsViewSchema.parse(next.data);
     if (data.operationId !== state.operationId) return false;
-    if (pendingReport && data.file?.fileId === pendingReport.fileId && data.download?.currentAttemptId === pendingReport.attemptId &&
-        data.download.hostReport === pendingReport.status) {
+    // A recorded status string is not proof that this exact report, with its
+    // reason, was accepted. Only the report's own reply settles it; a retry of
+    // the same report gets the server's reason-sensitive answer.
+    if (pendingReport && (data.file?.fileId !== pendingReport.fileId || data.download?.currentAttemptId !== pendingReport.attemptId ||
+        data.download.endReason)) {
       pendingReport = undefined; reportRecovery = undefined;
     }
-    if (pendingReport && (!data.download?.allowedFileActions.includes("settings_report_download") || data.file?.fileId !== pendingReport.fileId)) {
-      pendingReport = undefined; reportRecovery = undefined;
+    if (hiddenNotSent && (data.file?.fileId !== hiddenNotSent.fileId || data.download?.currentAttemptId !== hiddenNotSent.attemptId ||
+        data.download.endReason)) {
+      hiddenNotSent = undefined; hiddenRecovery = undefined;
     }
     // A stored input/progress revision also distinguishes an explicit same-kind
     // reselection before a file ID exists. Unchanged fact reads keep the error.
@@ -623,8 +760,11 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
     commandProgress = nextContext.settingsCommandProgress;
     render(sameSnapshot); maybeDeliverDownload(); return true;
   }, displayRecovery() {
-    return pendingReport ? reportRecovery : undefined;
-  }, dispose() { disposed = true; uploadJob = undefined; fileNotice = undefined; downloadJob = undefined; pendingReport = undefined; } };
+    return pendingReport ? reportRecovery : hiddenNotSent ? hiddenRecovery : undefined;
+  }, dispose() {
+    disposed = true; uploadJob = undefined; fileNotice = undefined; downloadJob = undefined; pendingReport = undefined;
+    hiddenNotSent = undefined; hiddenRecovery = undefined; document.removeEventListener?.("visibilitychange", onVisibility);
+  } };
 }
 export const settingsRenderer = { title: "Settings", controls: (snapshot, act, _display, _wallet, context) => view(snapshot, act, context),
   result: (snapshot, _display, act, _wallet, context) => view(snapshot, act, context)

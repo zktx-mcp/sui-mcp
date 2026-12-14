@@ -1,9 +1,8 @@
-import type { ReviewSession } from "../action/types.js";
-import type { z } from "zod";
-import type { reviewStateOutputSchema } from "../action/schemas.js";
+import type { ReviewSession, ReviewState } from "../action/types.js";
 import type { CardRecord, ReceiptDisplay } from "./cardSession.js";
 import { CONNECTION_RECONCILIATION_MESSAGE, walletConnectionEligibility, usableWalletConnection, connectionHasSuiSigningScope, projectWalletConnection, type WalletAvailability, type ConnectionView, type AssetReadAccount, type WalletConnectionPresence } from "./walletConnection.js";
-import { isInitialChainObservation, type TransactionRequest } from "./transactionRequest.js";
+import { isInitialChainObservation, userStopEffect, SIGN_DISPATCH_DECISION_GRACE_MS, type RequestWorkFacts, type TransactionRequest, type TransactionRequestStatus,
+  type UserStopEffect } from "./transactionRequest.js";
 import type { RequestAuthority } from "./sqliteWalletWorkflowStore.js";
 import type { ReviewEvaluationCandidate } from "./reviewValidity.js";
 import type { EventLogRecord } from "../eventlog/sink.js";
@@ -15,8 +14,128 @@ import { parseSuiAddress } from "../suiAddress.js";
 export const workflowActions = ["connect", "disconnect", "stop_connection", "prepare_review",
   "request_signature", "cancel", "stop_waiting", "read_result"] as const;
 export type WorkflowAction = (typeof workflowActions)[number];
+
+// A management card can wait for its one accepted lookup while automatic
+// observation of the same attempt stays stopped for everyone else.
+export function cardObservationStopped(record: CardRecord, stopped: boolean): boolean {
+  return stopped && !(record.scope === "review_manage" && record.acceptedInput?.action === "read_result" &&
+    record.state.reason !== "cancelled");
+}
+// Current work facts for one attempt, from its live record and the owner's
+// in-process lookup. Every reader of progress uses this one projection.
+export function attemptWorkFacts(authority: Pick<RequestAuthority, "owner_id" | "observation_stopped" | "lookup_pending" | "signature_deadline" | "lookup_deadline"> | undefined,
+  ownerId: string, work: LookupWork | undefined): RequestWorkFacts {
+  const owned = authority?.owner_id === ownerId;
+  const lookup = owned && authority?.lookup_pending === 1 && work?.running
+    ? work.explicit ? "explicit" as const : "automatic" as const : undefined;
+  return { live: authority ? { observationStopped: authority.observation_stopped === 1, lookupReserved: authority.lookup_pending === 1, owned,
+      signatureDeadline: authority.signature_deadline, lookupDeadline: authority.lookup_deadline } : undefined,
+    ...(lookup ? { lookup } : {}), ...(owned && !work?.running && work?.repair ? { lookupFinished: true } : {}),
+    ...(owned && work?.approvalEnd ? { signatureOutcomeUnsaved: true } : {}) };
+}
+// The one effect a stop selected on one card commits. `approval_wait` revokes
+// the approval; `result_observation` stops automatic result checks of the
+// attempt for every card; `card_wait` ends only this management card's wait for
+// its accepted one-time lookup while automatic checks are already stopped. It
+// cancels no issued lookup or transaction: that lookup may still settle, and
+// its result stays in the request history.
+export const CARD_STOP_EFFECTS = ["approval_wait", "result_observation", "card_wait"] as const;
+export type CardStopEffect = (typeof CARD_STOP_EFFECTS)[number];
+// The effects a card's business input can select for its bound attempt. A
+// selection stays valid while these effects stay the same; publication asks
+// only cards whose effects changed to select again.
+export type CardSelectionEffects = { stop?: CardStopEffect | undefined; lookup: boolean };
+export function cardSelectionEffects(record: CardRecord, status: TransactionRequestStatus, observationStopped: boolean): CardSelectionEffects {
+  const effect: UserStopEffect | undefined = userStopEffect(status);
+  const stop: CardStopEffect | undefined = effect === "approval_wait" ? effect
+    : effect !== "result_observation" ? undefined
+    : !observationStopped ? effect
+    : !cardObservationStopped(record, observationStopped) ? "card_wait" : undefined;
+  return { stop, lookup: record.scope === "review_manage" && (isInitialChainObservation(status) || status === "outcome_unknown") };
+}
 export const workflowNextSteps = ["none", "wait", "check_status", "open_settings", "request_disconnect", "request_review"] as const;
+export const SIGNING_SCOPE_MISSING_MESSAGE = "This wallet connection can read the fixed address but did not approve transaction signing (the sui_signTransaction method with account and network change events). Ask in chat for a Disconnect card, connect again approving signing, then ask for a new transaction review.";
 export type WorkflowNextStep = { kind: (typeof workflowNextSteps)[number]; message?: string; reason?: string };
+
+// The first cause that ended an approval here while its status write is not
+// saved: a signing outcome this owner observed (`outcome`), or a mandatory
+// system revocation such as a service loss, connection change or disconnect
+// (`revocation`). Both close the approval; only a revocation also cancels a
+// sign command still with the SDK child.
+export type ApprovalEndCause = "outcome" | "revocation";
+// In-process facts about one attempt's result lookup, kept by the workflow
+// owner. They describe local housekeeping only and grant no authority.
+export type LookupWork = {
+  running: boolean;
+  // The running lookup was requested for the digest rather than for automatic
+  // observation. Its result is used even after automatic checks stopped.
+  explicit?: boolean | undefined;
+  // A finished lookup whose failure record or reservation release is not saved.
+  repair?: { failureUnrecorded: boolean; message?: string | undefined } | undefined;
+  // The approval ended here by this unsaved first cause.
+  approvalEnd?: ApprovalEndCause | undefined;
+};
+// The one decision whether an admitted approval can still be revoked: still
+// awaiting approval, holding signing permission, before its signing deadline
+// (the dispatch-decision grace after it extends nothing), and with no terminal
+// outcome or mandatory revocation that this owner holds unsaved. A user stop,
+// its card eligibility, Disconnect and restart impact and their final
+// admission all use it, so a stop is never admitted for an approval that has
+// already ended even when the stored revision has not changed yet.
+export function approvalRevocable(row: { request_status: string; can_submit: number; signature_deadline: string }, at: number,
+  owner: Pick<LookupWork, "approvalEnd"> | undefined): boolean {
+  return row.request_status === "awaiting_signature" && row.can_submit === 1 && Date.parse(row.signature_deadline) > at &&
+    !owner?.approvalEnd;
+}
+// One typed settlement decision for an attempt's lookup reservation. Callers
+// branch on `kind`; messages are display text only and are never parsed.
+export type LookupSettlement =
+  | { kind: "running" }
+  | { kind: "failure_record_outstanding"; message: string }
+  | { kind: "release_outstanding"; message: string }
+  | { kind: "settled" }
+  | { kind: "unproven_reservation"; message: string };
+export const LOOKUP_SETTLEMENT_REASONS = {
+  failure_record_outstanding: "lookup_failure_unrecorded",
+  release_outstanding: "lookup_release_pending",
+  unproven_reservation: "lookup_unconfirmed"
+} as const;
+export type LookupSettlementReason = (typeof LOOKUP_SETTLEMENT_REASONS)[keyof typeof LOOKUP_SETTLEMENT_REASONS];
+export const LOOKUP_SETTLEMENT_NEXT_STEP_MESSAGES: Record<LookupSettlementReason, string> = {
+  lookup_failure_unrecorded: "The previous check ended, but its failure has not been saved yet. Check status to save it. No lookup, signature or submission is sent by that check.",
+  lookup_release_pending: "The previous check finished. Its saved observation is shown. Check status to finish saving that check before requesting another lookup.",
+  lookup_unconfirmed: "A previous check of this transaction has not been confirmed as finished, so no new lookup is started. Check status again later."
+};
+// A reservation is never cleared on a guess. Without proof that this owner
+// finished the lookup, a held reservation stays unproven until recovery.
+export function lookupSettlement(authority: Pick<RequestAuthority, "owner_id" | "lookup_pending"> | undefined, ownerId: string,
+  work: LookupWork | undefined): LookupSettlement {
+  if (!authority || authority.lookup_pending !== 1) return { kind: "settled" };
+  if (work?.running && authority.owner_id === ownerId) return { kind: "running" };
+  if (work?.repair) {
+    // The message is the saved lookup error or the existing release notice.
+    return work.repair.failureUnrecorded
+      ? { kind: "failure_record_outstanding", message: work.repair.message ?? "The saved request could not be checked. Check the same digest again." }
+      : { kind: "release_outstanding", message: work.repair.message ?? "The previous check finished. Its saved observation is shown. Check status before requesting another lookup." };
+  }
+  return { kind: "unproven_reservation", message: LOOKUP_SETTLEMENT_NEXT_STEP_MESSAGES.lookup_unconfirmed };
+}
+// The wallet's terminal answer (for example a decline) was observed by this
+// owner but its status write is not saved. Its one remedy is the same status
+// check: it saves the observed answer and sends nothing to the wallet or chain.
+export const SIGNATURE_OUTCOME_UNSAVED_REASON = "signature_outcome_unsaved";
+const SIGNATURE_OUTCOME_UNSAVED_STEP: WorkflowNextStep = { kind: "check_status", reason: SIGNATURE_OUTCOME_UNSAVED_REASON,
+  // The outcome may be a wallet answer, a request that was never sent or one
+  // whose answer was not confirmed; this step states none of them.
+  message: "This approval request has ended here, but saving its outcome has not finished. Check status to save it. No signature or submission is sent by that check." };
+// Every `check_status` reason whose remedy is a status-only read that saves a
+// local record for the attempt (`requestProgress: "settlement_pending"`).
+export const LOCAL_SETTLEMENT_REASONS: readonly string[] = [...Object.values(LOOKUP_SETTLEMENT_REASONS), SIGNATURE_OUTCOME_UNSAVED_REASON];
+export function lookupSettlementNextStep(settlement: LookupSettlement): WorkflowNextStep | undefined {
+  if (settlement.kind === "running" || settlement.kind === "settled") return undefined;
+  const reason = LOOKUP_SETTLEMENT_REASONS[settlement.kind];
+  return { kind: "check_status", reason, message: LOOKUP_SETTLEMENT_NEXT_STEP_MESSAGES[reason] };
+}
 function walletServiceNextStep(status: WalletAvailability["status"]): WorkflowNextStep | undefined {
   if (status === "available") return undefined;
   return { kind: status === "unavailable" ? "open_settings" : "wait", reason: "wallet_unavailable",
@@ -83,19 +202,26 @@ export type WorkflowEligibilityFacts = ConnectionFacts & {
   session?: ReviewSession | undefined; request?: TransactionRequest | undefined;
   authority?: RequestAuthority | undefined; busyForAccount: boolean;
   operation?: WalletConnectionOperation | undefined;
+  // Without these facts a held reservation is treated as unproven.
+  lookupWork?: LookupWork | undefined;
+  // The running owner received the wallet's reply for the bound attempt. Lost on restart.
+  walletReplyReceived?: boolean | undefined;
 };
 export type WorkflowFacts = WorkflowEligibilityFacts & {
   walletAvailability: WalletAvailability;
   walletObservation?: WalletObservation | undefined;
   hasReviewInput: boolean;
-  boundReview?: z.infer<typeof reviewStateOutputSchema> | undefined;
+  lookupIssue?: string | undefined;
+  boundReview?: ReviewState | undefined;
   receipt?: unknown; receiptDisplay?: ReceiptDisplay | undefined;
 };
 export type EvaluatedWorkflowState = WorkflowFacts & {
   allowedActions: WorkflowAction[]; actionRemainingMs: number; inputRemainingMs: number;
+  // The effect the offered `stop_waiting` commits, present only when it is offered.
+  stopEffect?: CardStopEffect | undefined;
   usableConnectionId?: string | undefined; assetReadAccount?: AssetReadAccount | undefined;
   canDisconnect: boolean; connectionReconciliationRequired?: true | undefined;
-  nextStep: WorkflowNextStep;
+  nextStep: WorkflowNextStep; lookupSettlement: LookupSettlement;
   nextStateReadAfterMs?: number | undefined; events: EventLogRecord[];
   preparationIssue?: string | undefined;
   reviewTarget?: { connectionId: string; account: string } | undefined;
@@ -104,8 +230,10 @@ export type WorkflowEvaluationInput = {
   expectedCard?: CardRecord | undefined; walletAvailability: WalletAvailability;
   walletObservation?: WalletObservation | undefined;
   uiObservation?: boolean | undefined;
+  // Read inside the same DB decision for the attempt the evaluation binds.
+  lookupWork?: ((attemptId: string) => LookupWork) | undefined;
 } & ({ purpose: "current_wallet" } | { purpose: "review"; reviewSessionId: string;
-  readTarget: ReviewReadTarget; candidate: ReviewEvaluationCandidate });
+  fixedAttemptId?: string | undefined; readTarget: ReviewReadTarget; candidate: ReviewEvaluationCandidate });
 // Bound before asynchronous inspection and checked again in the DB transaction.
 // A live input needs current wallet eligibility even when an older attempt exists.
 export type ReviewReadTarget = {
@@ -124,6 +252,18 @@ export function workflowConnectionEligibility(facts: ConnectionFacts & {
     pendingOperation: facts.pendingOperation,
     canDisconnect: available && selection.manageable,
     connectionReconciliationRequired: available && dependent ? selection.connectionReconciliationRequired : undefined };
+}
+
+// Whether `busyForAccount` is consumed for these facts: a review without an
+// admitted request (its next step and account-pending projection), or an
+// open review card whose input is unconsumed (preparation and signature
+// eligibility, even beside an older request). Other reads, such as a stop or
+// result read of an admitted attempt, do not depend on other requests for the
+// account, so the guard is not computed for them.
+export function accountBusyConsumed(facts: Pick<WorkflowEligibilityFacts, "record" | "session" | "request">): boolean {
+  const { record, session, request } = facts;
+  return !!session && !session.plans[0]?.reviewModel &&
+    (!request || record?.scope === "review" && record.state.state === "ready" && record.acceptedInput === undefined);
 }
 
 // Shared domain eligibility. The DB supplies current facts at its decision
@@ -169,11 +309,29 @@ export function workflowEligibility(facts: WorkflowEligibilityFacts) {
           (!request || request.reviewRevision !== session.reviewRevision)) allowedActions.push("request_signature");
     }
   }
-  if (record && record.state.state !== "closed" && session && remaining > 0 && request && request.reviewSessionId === session.id &&
-      authority?.owner_id === facts.ownerId &&
-      (record.operationId === request.attemptId || record.scope === "review_manage" && record.state.input.attemptId === request.attemptId)) {
-    if (request.requestStatus === "awaiting_signature" || !authority.observation_stopped && isInitialChainObservation(request.requestStatus)) allowedActions.push("stop_waiting");
-    if (record.scope === "review_manage" && record.state.state === "ready" && record.acceptedInput === undefined && (isInitialChainObservation(request.requestStatus) || request.requestStatus === "outcome_unknown")) allowedActions.push("read_result");
+  const settlement = lookupSettlement(authority, facts.ownerId, facts.lookupWork);
+  // An open card bound to this attempt. A running card with consumed input
+  // still needs its status check after its own input period has ended.
+  const bound = record && record.state.state !== "closed" && session && request && request.reviewSessionId === session.id &&
+    authority && authority.owner_id === facts.ownerId &&
+    (record.operationId === request.attemptId || record.scope === "review_manage" && record.state.input.attemptId === request.attemptId)
+    ? { card: record, admitted: request, held: authority } : undefined;
+  let stopEffect: CardStopEffect | undefined;
+  if (bound && remaining > 0) {
+    const { card, admitted, held } = bound;
+    const effects = cardSelectionEffects(card, admitted.requestStatus, held.observation_stopped === 1);
+    // An approval stop is offered only while the approval can still be revoked:
+    // an observed terminal answer whose record is unsaved, a reached signing
+    // deadline (also during the dispatch-decision grace) or a mandatory
+    // revocation already ended the wait, so there is nothing left to stop.
+    if (effects.stop && (effects.stop !== "approval_wait" ||
+        approvalRevocable({ request_status: admitted.requestStatus, can_submit: held.can_submit, signature_deadline: held.signature_deadline }, at, facts.lookupWork))) {
+      allowedActions.push("stop_waiting"); stopEffect = effects.stop;
+    }
+    // A new lookup is offered only when the previous one is settled; joining
+    // a running lookup is the same read, not a second one.
+    if (effects.lookup && card.state.state === "ready" && card.acceptedInput === undefined &&
+        (settlement.kind === "settled" || settlement.kind === "running")) allowedActions.push("read_result");
   }
   const expiry = session && inputAvailable && record?.scope === "review" && !session.preparationId &&
     session.status === "ready_for_wallet_review" && (!request || request.reviewRevision !== session.reviewRevision)
@@ -182,7 +340,13 @@ export function workflowEligibility(facts: WorkflowEligibilityFacts) {
   const connectionDeadlines = inputAvailable && facts.walletDependent !== false && facts.connection?.status === "connected" &&
     (["connect", "disconnect"].includes(record?.scope ?? "") || facts.connection.connectionId === reviewTarget?.connectionId)
     ? [Date.parse(facts.connection.expiresAt) - at].filter((delay) => delay > 0) : [];
-  const readDelays = [reviewRead, ...connectionDeadlines].filter((delay): delay is number => delay !== undefined && delay > 0);
+  // After the signing deadline the request no longer waits (`deadline_elapsed`),
+  // but its stored outcome may wait up to the dispatch-decision grace for the
+  // wallet service's reply. An open bound card reads once when that ends; this
+  // read extends no approval, submission or observation.
+  const graceEnd = bound?.admitted.requestStatus === "awaiting_signature" && Date.parse(bound.held.signature_deadline) <= at
+    ? Date.parse(bound.held.signature_deadline) + SIGN_DISPATCH_DECISION_GRACE_MS - at : undefined;
+  const readDelays = [reviewRead, graceEnd, ...connectionDeadlines].filter((delay): delay is number => delay !== undefined && delay > 0);
   const nextRead = readDelays.length ? Math.min(...readDelays) : undefined;
   if (session) {
     nextStep = { kind: "none" };
@@ -196,9 +360,23 @@ export function workflowEligibility(facts: WorkflowEligibilityFacts) {
       else if (!reviewConnection && connectionEligibility.canDisconnect && facts.connection?.connectionId === targetId) nextStep = { kind: "request_disconnect", message: "The original wallet connection is unavailable. Ask in chat for a Disconnect card, then start a new review after reconnecting." };
       else if (!reviewConnection) nextStep = { kind: "check_status", message: "This review keeps its original account and connection. Ask in chat to check that wallet connection's status before continuing." };
       else if (facts.busyForAccount) nextStep = { kind: "wait", message: "A previous transaction request for this Sui account is still pending. Wait for it to finish, then check this review's status." };
+      // Reading the address and signing are separate grants. A connection that
+      // can read the fixed address but lacks the signing method or the account
+      // and network change events can still prepare a review, never request a
+      // signature; only a new connection approving signing changes that.
+      else if (!connectionHasSuiSigningScope(reviewConnection, targetAccount!)) nextStep = connectionEligibility.canDisconnect
+        ? { kind: "request_disconnect", reason: "signing_scope_missing", message: SIGNING_SCOPE_MISSING_MESSAGE }
+        : { kind: "check_status", reason: "signing_scope_missing", message: SIGNING_SCOPE_MISSING_MESSAGE };
     }
+    // An unsettled lookup, or an observed wallet answer whose write is unsaved,
+    // has one remedy on any open card for its attempt: a status check that may
+    // settle local records but starts no new lookup, signature or submission.
+    const settlementStep = !bound || bound.admitted.execution ? undefined
+      : bound.admitted.requestStatus === "awaiting_signature" && facts.lookupWork?.approvalEnd ? SIGNATURE_OUTCOME_UNSAVED_STEP
+      : lookupSettlementNextStep(settlement);
+    if (settlementStep) nextStep = settlementStep;
   }
-  return { allowedActions, preparationIssue, nextStep, ...connectionEligibility, reviewTarget,
+  return { allowedActions, ...(stopEffect ? { stopEffect } : {}), preparationIssue, nextStep, lookupSettlement: settlement, ...connectionEligibility, reviewTarget,
     canDisconnect: connectionEligibility.canDisconnect && disconnectTargetMatches,
     ...(session ? { usableConnectionId: reviewConnection?.connectionId } : {}),
     actionRemainingMs: remaining, inputRemainingMs: inputAvailable ? remaining : 0,

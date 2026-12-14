@@ -209,6 +209,10 @@ type EndpointImportValidator = (url: string) => Promise<void> | void;
 export type SqliteLocalDataServiceOptions = {
   onDataReplaced?: (() => void) | undefined;
   advanceRequestDeadlines: (now: Date) => void;
+  // The wallet owner's observed signing outcomes not saved yet. They are
+  // unfinished local records that data replacement must not delete. Required:
+  // a composition without a wallet owner states that it has none.
+  hasUnsavedWalletOutcome: () => boolean;
   now?: (() => Date) | undefined;
   suiGrpcUrl: string;
   suiGraphqlUrl: string;

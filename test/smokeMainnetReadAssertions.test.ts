@@ -417,7 +417,8 @@ function requestedAccountFactForFixture(transaction: unknown): Record<string, un
     },
     detailLookup: {
       tool: "read_inspect_sui_transaction",
-      digest
+      digest,
+      account
     }
   };
 }

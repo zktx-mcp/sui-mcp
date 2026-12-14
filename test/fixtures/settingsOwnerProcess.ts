@@ -84,14 +84,15 @@ const sessions = new LocalSessionStore({ verifySwapMinimum: verifyInstalledMinim
   validateAdapterLifecycle: validateSupportedAdapterLifecycle });
 const wallet = new WalletWorkflow({ records: walletRecords, sessions, ownerId, runtime,
   computation: { adapters: {}, validateAdapterLifecycle: validateSupportedAdapterLifecycle },
-  assertCurrent: access.assertCurrent, bindExternalEvent: (work) => access.bind(work), verifyReceipt: unexpected,
-  submitTransaction: unexpected, verifyNetwork: async () => {}, logger });
+  assertCurrent: access.assertCurrent, bindExternalEvent: (work) => access.bind(work), invocationMarks: () => access.invocationMarks(), verifyReceipt: unexpected,
+  submitTransaction: unexpected, logger });
 const records = activity.createSettingsWorkflowStore(ownerId), files = new SettingsFileStore(directory);
 const local = new RuntimeLocalSettingsService({ preferencesRepository: preferences, env: {}, verifyGrpcEndpoint: async () => {
   if (fault === "verify_before") await hold(fault);
 }, verifyGraphqlEndpoint: async () => {} });
 const localData = activity.createLocalDataService({ suiGrpcUrl: DEFAULT_SUI_GRPC_URL, suiGraphqlUrl: DEFAULT_SUI_GRAPHQL_URL,
   advanceRequestDeadlines: (now) => walletRecords.advanceRequestDeadlines(now),
+  hasUnsavedWalletOutcome: () => walletRecords.hasUnsavedSignatureOutcome() || wallet.hasHeldConnectionWork(),
   verifySuiGrpcUrl: async () => { if (fault === "verify_before") await hold(fault); }, verifySuiGraphqlUrl: async () => {},
   onDataReplaced: () => { access.dataReplaced(); wallet.dataReplaced(); settings.dataReplaced(); } });
 const settings = new SettingsWorkflow({ records, files, activity, preferences, localData, wallet,
@@ -105,6 +106,19 @@ if (fault === "source_identity_before") {
   files.publishDownload = async (...args) => {
     await hold("source_identity_before");
     return publish(...args);
+  };
+}
+// An earlier-format closed delivery card that recorded no location. Closed
+// rows are immutable in SQLite, so the earlier content is supplied only where
+// the Settings store interprets that card; the stored row is unchanged.
+if (fault === "legacy_card_location_missing") {
+  const read = records.cards.get.bind(records.cards);
+  records.cards.get = (id) => {
+    const card = read(id), data = card?.state.data as { backupLocation?: unknown; download?: { localSave?: unknown } } | undefined;
+    if (card?.state.state !== "closed" || !data?.backupLocation) return card;
+    const { backupLocation: _location, ...rest } = data;
+    const { localSave: _save, ...download } = data.download ?? {};
+    return { ...card, state: { ...card.state, data: { ...rest, ...(data.download ? { download } : {}) } } };
   };
 }
 if (fault === "saved_before") {

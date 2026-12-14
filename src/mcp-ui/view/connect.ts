@@ -26,16 +26,18 @@ function active(snapshot: CardSnapshot, act?: (input: Record<string, unknown>) =
   wallet?: CardWalletDisplay, context?: CardViewContext) {
   const data = snapshot.kind === "disconnect" ? disconnectViewSchema.parse(snapshot.data) : connectViewSchema.parse(snapshot.data), node = section();
   const operationId = String(snapshot.input.operationId);
-  const action = (label: string, input: Record<string, unknown>, danger = false) => {
-    const control = button(label, () => { if (!disposed && act) act(input); }, danger ? "danger" : "primary");
-    control.dataset.cardAction = String(input.action); control.disabled = !act; return control;
+  // A view without card authority (public reopen) gets no business buttons at all.
+  const action = (label: string, input: Record<string, unknown>, danger = false): HTMLElement[] => {
+    if (!act) return [];
+    const control = button(label, () => { if (!disposed) act(input); }, danger ? "danger" : "primary");
+    control.dataset.cardAction = String(input.action); return [control];
   };
   let disposed = false, mounted = false, drawing = false, failure: CardDisplayRecovery | undefined;
   const canvas = element("canvas", "workflow-qr"); canvas.hidden = true;
   canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", "Wallet connection QR code");
   const hint = element("p", "ui-note", "Scan to connect your wallet."); hint.hidden = true;
   const draw = () => {
-    if (!mounted || disposed || drawing || !wallet) return;
+    if (!mounted || disposed || drawing || !wallet || !act) return;
     drawing = true; failure = undefined;
     void QRCode.toCanvas(canvas, wallet.pairingUri).then(() => {
       drawing = false; if (disposed) { canvas.width = 0; canvas.height = 0; return; } canvas.hidden = false; hint.hidden = false; context?.onDisplayChange?.();
@@ -52,7 +54,7 @@ function active(snapshot: CardSnapshot, act?: (input: Record<string, unknown>) =
         for (const network of target.chainResults) if (network.status === "bound") node.append(row(WALLET_CHAIN_LABELS[network.chainId], monoShort(network.address)));
         node.append(row("Wallet approval requests to stop", String(target.disconnectImpact.requestCount)),
           element("p", "ui-note", "This removes this connection from use on every listed network. Saved records remain. Submitted transactions cannot be cancelled."),
-          action("Confirm disconnect", { action: "disconnect", operationId, connectionId: target.connectionId,
+          ...action("Confirm disconnect", { action: "disconnect", operationId, connectionId: target.connectionId,
             impactId: target.disconnectImpact.impactId, walletRunId: data.walletAvailability.walletRunId }, true));
       }
     }
@@ -62,13 +64,16 @@ function active(snapshot: CardSnapshot, act?: (input: Record<string, unknown>) =
     node.append(row("Requested networks", data.requestedChains.map((id) => WALLET_CHAIN_LABELS[id]).join(", ")));
     if (data.operation?.status === "running") {
       node.append(element("p", "ui-note", "Waiting for approval in your wallet."));
-      if (wallet) node.append(hint, canvas);
-      else node.append(element("p", "ui-note", "The QR code is unavailable in this view. Check this request's status."));
-    } else if (data.allowedActions.includes("connect") && !data.automaticAction) node.append(action("Connect wallet", {
+      // Three different facts: no QR permission in this view, QR not yet received, or a drawing failure (displayRecovery).
+      if (wallet && act) node.append(hint, canvas);
+      else node.append(element("p", "ui-note", !act
+        ? "The QR code is shown only on the card that started this connection."
+        : "Preparing the QR code… If it does not appear, check this request's status."));
+    } else if (data.allowedActions.includes("connect") && !data.automaticAction) node.append(...action("Connect wallet", {
       action: "connect", operationId, chains: data.requestedChains, walletRunId: data.walletAvailability.walletRunId }));
-    if (data.allowedActions.includes("stop_connection")) node.append(action("Stop connecting", { action: "stop_connection", operationId }));
+    if (data.allowedActions.includes("stop_connection")) node.append(...action("Stop connecting", { action: "stop_connection", operationId }));
   }
-  if (data.allowedActions.includes("cancel")) node.append(action("Cancel", { action: "cancel" }, true));
+  if (data.allowedActions.includes("cancel")) node.append(...action("Cancel", { action: "cancel" }, true));
   const details = accordion("Details"); details.body.append(row("Request ID", snapshot.cardId)); node.append(details.details);
   if (data.nextStep.message) node.append(element("p", "ui-note", data.nextStep.message));
   const presentation = (value: CardSnapshot) => {

@@ -5,12 +5,13 @@ import { isDeepStrictEqual } from "node:util";
 import { extractRequestedIntent } from "./sqliteActivityStoreRows.js";
 import { walletChainSchema, walletChainsSchema, normalizeChainAddress, SUI_MAINNET_WALLET_CHAIN } from "../session/chainAccounts.js";
 import { LOCAL_SETTING_KEYS } from "../preferences/preferencesStore.js";
-import { receiptObservationSchema, canTransitionRequest, transactionRequestStatusSchema, transactionRequestSchema, type TransactionRequestStatus } from "../session/transactionRequest.js";
+import { storedObservationParts, storedObservationSchema, canTransitionRequest, transactionRequestStatusSchema, transactionRequestSchema, type TransactionRequestStatus } from "../session/transactionRequest.js";
 import { REVIEW_TRANSITION_EVENTS } from "./sqliteActivityStoreRows.js";
 import { z, type ZodType } from "zod";
 import type { AdapterLifecycleValidator } from "../action/adapterLifecycleValidation.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
-import { parseLifecycleValidatedReviewState } from "../action/reviewStateValidation.js";
+import { parseLifecycleValidatedReviewState, publicReviewState } from "../action/reviewStateValidation.js";
+import { withPublicEffectsStatus } from "../action/suiChainReceiptMapping.js";
 import { actionPlanSchema, transactionExecutionSummarySchema, internalSessionStatusSchema } from "../action/schemas.js";
 import type { InternalSessionStatus, ReviewState } from "../action/types.js";
 import { canTransitionReview, interruptedReviewStatus, reviewStatusAfterBinding } from "../session/reviewTransitions.js";
@@ -19,7 +20,9 @@ import {
   EXTERNAL_ACTIVITY_TRANSACTION_DETAIL_JSON_MAX_BYTES,
   externalActivityTransactionDetailJsonByteLength,
   externalActivityTransactionDetailSchema,
-  externalActivityTransactionDetailsReferenceOnlyAccount
+  externalActivityTransactionDetailsReferenceOnlyAccount,
+  withheldSourceTextActivityDetail,
+  type ExternalActivityTransactionDetail
 } from "./transactionActivityDetails.js";
 import {
   LOCAL_DATA_EXPORT_FORMAT,
@@ -253,17 +256,25 @@ export function projectLocalDataExport(input: LocalDataEnvelope, validateAdapter
     validateJsonColumn(row.plan_json, "plan_json", actionPlanSchema);
     if (row.intent_json !== null) validateJsonColumn(row.intent_json, "intent_json");
   }
-  for (const row of data.reviewStateSnapshots) validateReviewStateJsonColumn(row.state_json, "state_json", validateAdapterLifecycle);
+  // A backup is an export path: already-stored evidence leaves in the same
+  // public form that the read paths return. The stored rows are not changed.
+  // Snapshots and admitted requests use one projection, so a request still
+  // equals its approved snapshot on restore.
+  for (const row of data.reviewStateSnapshots) {
+    row.state_json = publicReviewStateJson(row.state_json,
+      validateReviewStateJsonColumn(row.state_json, "state_json", validateAdapterLifecycle));
+  }
   for (const row of data.reviewRequests) {
-    validateReviewStateJsonColumn(row.review_state_json, "review_state_json", validateAdapterLifecycle);
-    if (row.observation_json !== null) validateJsonColumn(row.observation_json, "observation_json", receiptObservationSchema);
+    row.review_state_json = publicReviewStateJson(row.review_state_json,
+      validateReviewStateJsonColumn(row.review_state_json, "review_state_json", validateAdapterLifecycle));
+    if (row.observation_json !== null) validateJsonColumn(row.observation_json, "observation_json", storedObservationSchema);
   }
   for (const row of data.reviewExecutions) {
     const execution = validateJsonColumn(row.result_json, "result_json", transactionExecutionSummarySchema);
-    // Older writers sampled the wall clock twice. Export the time of the committed transition.
-    if (execution.recordedAt !== row.recorded_at) {
-      row.result_json = JSON.stringify({ ...execution, recordedAt: row.recorded_at });
-    }
+    // Older writers sampled the wall clock twice. Export the time of the
+    // committed transition, without the SDK free-text failure message.
+    const exported = withPublicEffectsStatus({ ...execution, recordedAt: row.recorded_at });
+    if (!isDeepStrictEqual(exported, execution)) row.result_json = JSON.stringify(exported);
   }
   for (const row of data.externalActivityScans) {
     if (row.continuity_json !== null) {
@@ -272,7 +283,10 @@ export function projectLocalDataExport(input: LocalDataEnvelope, validateAdapter
     }
   }
   const accounts = new Map(data.accounts.map(row => [row.id, row.address]));
-  for (const row of data.externalActivityTransactions) validateAccountDetail(row, accounts);
+  for (const row of data.externalActivityTransactions) {
+    validateAccountDetail(row, accounts);
+    row.detail_json = publicActivityDetailJson(row.detail_json);
+  }
   validateSettings(data);
   return envelope;
 }
@@ -361,7 +375,9 @@ function validatePayloadSemantics(
     const result = resultsById.get(row.attempt_id);
     const parsed = transactionRequestSchema.safeParse({ attemptId: row.attempt_id, reviewSessionId: row.review_session_id,
       planId: row.plan_id, reviewRevision: row.review_revision, account, transactionDigest: row.transaction_digest,
-      ...(row.observation_json === null ? {} : { lastObservation: validateJsonColumn(row.observation_json, "observation_json", receiptObservationSchema) }),
+      ...(row.observation_json === null ? {} : ((parts) => ({ ...(parts.observation ? { lastObservation: parts.observation } : {}),
+        ...(parts.lookupFailure ? { lookupFailure: parts.lookupFailure } : {}) }))(
+        storedObservationParts(validateJsonColumn(row.observation_json, "observation_json", storedObservationSchema)))),
       requestStatus: row.request_status, revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at,
       ...(row.reason === null ? {} : { reason: row.reason }), ...(row.signature_verified_at === null ? {} : { signatureVerifiedAt: row.signature_verified_at }),
       ...(row.submission_admitted_at === null ? {} : { submissionAdmittedAt: row.submission_admitted_at }), ...(result ? { execution: result } : {}) });
@@ -599,6 +615,25 @@ function validateAccountDetail(row: ExternalActivityTransactionExportRow, accoun
     }
 }
 
+// Export only: a stored activity detail leaves without the provider's
+// execution error text. A backup is restored and later merged with live reads,
+// so it carries the withheld form, not the public read wording: restored text
+// must never become a second, conflicting observation of the source. The
+// withheld form is never longer than the stored one, so a record accepted at
+// the size limit stays exportable. The stored row and import validation are
+// unchanged. Bytes are kept when nothing changes.
+function publicActivityDetailJson(value: string | null): string | null {
+  if (value === null) return value;
+  const stored = JSON.parse(value) as ExternalActivityTransactionDetail;
+  const projected = withheldSourceTextActivityDetail(stored);
+  if (projected === stored) return value;
+  const json = JSON.stringify(projected);
+  if (externalActivityTransactionDetailJsonByteLength(json) > EXTERNAL_ACTIVITY_TRANSACTION_DETAIL_JSON_MAX_BYTES) {
+    throw invalidBackup("external_activity_detail_too_large", { maxBytes: EXTERNAL_ACTIVITY_TRANSACTION_DETAIL_JSON_MAX_BYTES });
+  }
+  return json;
+}
+
 function validateSettings(data: LocalDataPayload) {
   const localSettingKeys = new Set(data.localSettings.map((row) => row.key));
   if (!localSettingKeys.has("suiGrpcUrl")) {
@@ -703,6 +738,13 @@ function validateScanLinks(data: LocalDataPayload): void {
     }
     if (!discovered.has(tx.first_scan_id + ":" + tx.digest) || !discovered.has(tx.last_scan_id + ":" + tx.digest)) throw invalidBackup("missing_activity_observation");
   }
+}
+
+// The column keeps its original bytes unless the validated state has a public
+// form that differs; then the exported column holds that public form.
+function publicReviewStateJson(value: string, validated: ReviewState): string {
+  const projected = publicReviewState(validated);
+  return projected === validated ? value : JSON.stringify(projected);
 }
 
 function validateReviewStateJsonColumn(

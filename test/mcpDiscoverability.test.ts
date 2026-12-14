@@ -36,12 +36,17 @@ import {
 } from "../src/core/read/deepbookSourceOwners.js";
 import { DEEPBOOK_SCALAR_UNIT_SOURCE } from "../src/core/read/coinMetadata.js";
 import { TransactionActivityService, type SuiTransactionActivitySource } from "../src/core/activity/transactionActivityService.js";
+import { PUBLIC_EXECUTION_ERROR_MESSAGE } from "../src/core/activity/transactionActivityDetails.js";
 import { PreferencesStoreError, type LocalSettingsService } from "../src/core/preferences/preferencesStore.js";
 import { SuiEndpointError } from "../src/core/suiEndpoint.js";
 import { InMemorySessionStore } from "../src/core/session/sessionStore.js";
 import { MCP_RESOURCES } from "../src/mcp/resources.js";
-import { createMcpServer, type McpServerDeps } from "../src/mcp/server.js";
-import { settingsWorkflowFixture } from "./fixtures/settingsWorkflow.js";
+import { createMcpServer, TOOL_HANDLER_FAILURE_MESSAGE, type McpServerDeps } from "../src/mcp/server.js";
+import { okToolResult } from "../src/mcp/result.js";
+import { confirmSettingsRecords, settingsWorkflowFixture } from "./fixtures/settingsWorkflow.js";
+import type { SettingsView } from "../src/core/session/settingsOperation.js";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { CARD_METADATA_KEY, CARD_RESOURCE_URIS, CARD_TOOLS, cardSnapshotSchema } from "../src/mcp-ui/contracts.js";
 import {
   toolAvailability,
@@ -143,6 +148,8 @@ async function connectTestClient(
     sessionTtlMs?: number;
     sessions?: McpServerDeps["sessions"];
     cards?: McpServerDeps["cards"];
+    // Scan ids must not repeat ids already present in a restored store.
+    scanIdPrefix?: string;
   } = {}
 ) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -168,7 +175,7 @@ async function connectTestClient(
       activityStore,
       source: options.transactionActivitySource ?? createTestTransactionActivitySource(),
       now: () => new Date("2026-05-11T00:00:00.000Z"),
-      scanId: () => `scan_test_${++scanCounter}`
+      scanId: () => `${options.scanIdPrefix ?? "scan_test"}_${++scanCounter}`
     })
   });
   const client = new Client({ name: "test-client", version: "0.0.0" }, { capabilities: { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } });
@@ -1955,7 +1962,7 @@ describe("MCP discoverability", () => {
             answerFields: expect.arrayContaining(["activities[].reviewStatus"]),
             followUp: {
               tool: TOOL_NAMES.readGetReviewSessionDetail,
-              inputFields: ["activities[].reviewSessionId"],
+              inputFields: ["activities[].reviewSessionId", "activities[].account"],
               answerFields: ["session", "planJson", "intentJson", "stateSnapshots", "transitions", "requests"]
             }
           },
@@ -2183,7 +2190,7 @@ describe("MCP discoverability", () => {
             answerFields: expect.arrayContaining(["requestedAccountTransactionFacts"]),
             followUp: {
               tool: TOOL_NAMES.readInspectSuiTransaction,
-              inputFields: ["transactions[].detailLookup.digest"],
+              inputFields: ["transactions[].detailLookup.digest", "transactions[].detailLookup.account"],
               answerFields: ["transaction"]
             }
           },
@@ -2264,7 +2271,8 @@ describe("MCP discoverability", () => {
               }),
               detailLookup: {
                 tool: TOOL_NAMES.readInspectSuiTransaction,
-                digest: "5".repeat(44)
+                digest: "5".repeat(44),
+                account: walletAccount
               }
             }
           ],
@@ -2388,7 +2396,8 @@ describe("MCP discoverability", () => {
               }),
               detailLookup: {
                 tool: TOOL_NAMES.readInspectSuiTransaction,
-                digest: "5".repeat(44)
+                digest: "5".repeat(44),
+                account: walletAccount
               }
             })
           ],
@@ -2454,7 +2463,8 @@ describe("MCP discoverability", () => {
               }),
               detailLookup: {
                 tool: TOOL_NAMES.readInspectSuiTransaction,
-                digest: "5".repeat(44)
+                digest: "5".repeat(44),
+                account: walletAccount
               }
             })
           ],
@@ -2601,7 +2611,8 @@ describe("MCP discoverability", () => {
               digest: "5".repeat(44),
               detailLookup: {
                 tool: TOOL_NAMES.readInspectSuiTransaction,
-                digest: "5".repeat(44)
+                digest: "5".repeat(44),
+                account: walletAccount
               }
             })
           ],
@@ -2678,7 +2689,8 @@ describe("MCP discoverability", () => {
               }),
               detailLookup: {
                 tool: TOOL_NAMES.readInspectSuiTransaction,
-                digest: "5".repeat(44)
+                digest: "5".repeat(44),
+                account: walletAccount
               }
             })
           ])
@@ -2906,6 +2918,24 @@ describe("MCP discoverability", () => {
     }
   });
 
+  it("carries a stored scan's unconfirmed-relation exclusions to the timeline's coverage and limitations", async () => {
+    const { client, server, activityStore } = await connectTestClient();
+    try {
+      await seedCurrentReadAccount(activityStore, walletAccount, new Date("2026-06-26T19:40:00.000Z"));
+      await activityStore.recordExternalActivityScan({ scanId: "excluded_scan", kind: "account_scan", account: walletAccount, relationship: "affected",
+        fromTimestamp: "2026-06-26T19:40:00.000Z", toTimestamp: "2026-06-26T20:10:00.000Z", limit: 100, endpointHost: "graphql.mainnet.sui.io",
+        chainIdentifier: "mainnet-chain", fetchedAt: "2026-06-26T20:10:01.000Z", hasMore: false, windowComplete: null,
+        unconfirmedRelationCount: 2, transactions: [] });
+      const timeline = await client.callTool({ name: TOOL_NAMES.readGetAccountAssetTimeline,
+        arguments: { account: walletAccount, start: "2026-06-26T19:40:00.000Z", end: "2026-06-26T20:10:00.000Z" } });
+      expect(textPayload(timeline)).toMatchObject({ ok: true, data: {
+        coverage: { scanCount: 1, limitations: expect.arrayContaining(["unconfirmed_relation_rows_not_stored"]) },
+        limitations: expect.arrayContaining(["unconfirmed_relation_rows_not_stored"]) } });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("does not list stored transaction details as an all-row answer field for mixed stored rows", async () => {
     const mixedDetailsSource: SuiTransactionActivitySource = {
       ...createTestTransactionActivitySource(),
@@ -2979,6 +3009,237 @@ describe("MCP discoverability", () => {
       );
       expect(summary.data.transactions.some((transaction) => "details" in transaction)).toBe(true);
       expect(summary.data.transactions.some((transaction) => !("details" in transaction))).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps provider execution error text out of live, stored and summary activity results", async () => {
+    const marker = "PROVIDER-PRIVATE-MARKER", digest = "6".repeat(44);
+    const executionError = { message: `MoveAbort ${marker} at /var/node/private`, abortCodeRaw: "7", package: "0x2", module: "pool", function: "swap" };
+    const row = { digest, sender: walletAccount, checkpoint: "126", timestamp: "2026-05-10T00:03:00.000Z", status: "failure" as const,
+      details: { ...transactionDetails, executionError } };
+    const source: SuiTransactionActivitySource = {
+      ...createTestTransactionActivitySource(),
+      async getTransaction() { return row; },
+      async scanAccount() { return { transactions: [row], hasMore: false }; }
+    };
+    const { client, server, activityStore } = await connectTestClient({ transactionActivitySource: source });
+    try {
+      await seedCurrentReadAccount(activityStore, walletAccount, new Date("2026-05-11T00:00:00.000Z"));
+      const neutral = { message: PUBLIC_EXECUTION_ERROR_MESSAGE, abortCodeRaw: "7", package: "0x2", module: "pool", function: "swap" };
+      const inspected = textPayload(await client.callTool({ name: TOOL_NAMES.readInspectSuiTransaction, arguments: { digest } })) as {
+        data: { transaction: { details: { executionError: unknown }; compact: { executionError: unknown } } } };
+      expect(inspected.data.transaction.details.executionError).toEqual(neutral);
+      expect(inspected.data.transaction.compact.executionError).toEqual(neutral);
+      const analysed = await client.callTool({ name: TOOL_NAMES.readSummarizeSuiActivityScan, arguments: { account: walletAccount } });
+      expect((textPayload(analysed) as { data: { analysis: { failures: unknown[] } } }).data.analysis.failures).toEqual([{ ...neutral, count: 1 }]);
+      const stored = await client.callTool({ name: TOOL_NAMES.readSummarizeSuiAccountActivity, arguments: { account: walletAccount } });
+      const storedRow = (textPayload(stored) as { data: { transactions: Array<{ details?: { executionError: unknown } }> } }).data.transactions[0]!;
+      expect(storedRow.details?.executionError).toEqual(neutral);
+      for (const result of [inspected, textPayload(analysed), textPayload(stored)]) expect(JSON.stringify(result)).not.toContain(marker);
+      // The private stored record keeps what the provider returned.
+      const record = await activityStore.summarizeExternalActivity({ account: walletAccount });
+      expect(record.transactions[0]?.details?.executionError).toEqual(executionError);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("groups execution failures by observed structured facts through scans, summaries and a Settings backup round trip", async () => {
+    // Every row fails with the same abort code, package, module and function.
+    // Rows 1 and 2 differ only in provider text. The others differ in identifier,
+    // instruction offset or source line, and the last returned none of those.
+    const shared = { abortCodeRaw: "7", package: "0x2", module: "pool", function: "swap" };
+    const failures = [
+      { digest: "1".repeat(44), text: "PROVIDER-TEXT-ONE", facts: { identifier: "EInsufficient", instructionOffset: 12, sourceLineNumber: 9 } },
+      { digest: "2".repeat(44), text: "PROVIDER-TEXT-TWO", facts: { identifier: "EInsufficient", instructionOffset: 12, sourceLineNumber: 9 } },
+      { digest: "3".repeat(44), text: "PROVIDER-TEXT-THREE", facts: { identifier: "EInsufficient", instructionOffset: 7, sourceLineNumber: 9 } },
+      { digest: "4".repeat(44), text: "PROVIDER-TEXT-FOUR", facts: { identifier: "EInsufficient", instructionOffset: 12, sourceLineNumber: 40 } },
+      { digest: "6".repeat(44), text: "PROVIDER-TEXT-FIVE", facts: { identifier: "EPaused", instructionOffset: 12, sourceLineNumber: 9 } },
+      { digest: "7".repeat(44), text: "PROVIDER-TEXT-SIX", facts: {} }
+    ];
+    // Same shape as the GraphQL mapping: a field it did not read is an undefined key.
+    const rows = failures.map(({ digest, text, facts }, index) => ({ digest, sender: walletAccount, checkpoint: String(200 + index),
+      timestamp: `2026-05-10T00:0${index}:00.000Z`, status: "failure" as const,
+      details: { ...transactionDetails, executionError: { message: text, ...shared,
+        identifier: undefined, instructionOffset: undefined, sourceLineNumber: undefined, ...facts } } }));
+    const source: SuiTransactionActivitySource = {
+      ...createTestTransactionActivitySource(),
+      async getTransaction(digest) { return structuredClone(rows.find((row) => row.digest === digest) ?? null); },
+      async scanAccount() { return { transactions: structuredClone(rows), hasMore: false }; },
+      async scanFunction() { return { transactions: structuredClone(rows), hasMore: false }; }
+    };
+    const neutral = PUBLIC_EXECUTION_ERROR_MESSAGE;
+    // Count first, then the observed fields; an absent field sorts first and offsets compare as numbers.
+    const expectedFailures = [
+      { message: neutral, ...shared, identifier: "EInsufficient", instructionOffset: 12, sourceLineNumber: 9, count: 2 },
+      { message: neutral, ...shared, count: 1 },
+      { message: neutral, ...shared, identifier: "EInsufficient", instructionOffset: 7, sourceLineNumber: 9, count: 1 },
+      { message: neutral, ...shared, identifier: "EInsufficient", instructionOffset: 12, sourceLineNumber: 40, count: 1 },
+      { message: neutral, ...shared, identifier: "EPaused", instructionOffset: 12, sourceLineNumber: 9, count: 1 }
+    ];
+    const rowErrors = (message: string) => Object.fromEntries(failures.map(({ digest, facts }) => [digest, { message, ...shared, ...facts }]));
+    type Row = { digest: string; transactionContext?: { executionError?: unknown }; compact?: { executionError?: unknown };
+      details?: { executionError?: unknown } };
+    type Payload = { data: { analysis: { failures: unknown[]; overview: { statusCounts: unknown } }; transactions: Row[];
+      requestedAccountTransactionFacts?: Row[]; persistence?: { stored: boolean }; transaction?: Row } };
+    const byDigest = (items: Row[], field: "transactionContext" | "compact" | "details") =>
+      Object.fromEntries(items.map((row) => [row.digest, row[field]?.executionError]));
+    async function backupBytes(f: Awaited<ReturnType<typeof settingsWorkflowFixture>>) {
+      const card = await f.create();
+      expect((await f.download(card)).error).toBeUndefined();
+      let ready = await f.read(card);
+      await vi.waitFor(async () => { ready = await f.read(card); expect((ready.snapshot.data as SettingsView).download?.availability).toBe("available"); });
+      return readFile(join(f.wallet.directory, ".settings-staging", `${(ready.snapshot.data as SettingsView).file!.fileId}.download`));
+    }
+    const exportedDetails = (bytes: Buffer) => Object.fromEntries((JSON.parse(bytes.toString()) as {
+      data: { externalActivityTransactions: Array<{ digest: string; detail_json: string | null }> } })
+      .data.externalActivityTransactions.map((row) => [row.digest, JSON.parse(row.detail_json!)]));
+
+    const origin = await settingsWorkflowFixture();
+    const first = await connectTestClient({ activityStore: origin.wallet.activity, transactionActivitySource: source, scanIdPrefix: "origin_scan" });
+    const target = await settingsWorkflowFixture();
+    let restored: Awaited<ReturnType<typeof connectTestClient>> | undefined;
+    try {
+      const call = async (f: typeof origin, client: Client, name: string, args: Record<string, unknown>) => {
+        const result = await f.wallet.run(() => client.callTool({ name, arguments: args }));
+        expect(JSON.stringify(result)).not.toContain("PROVIDER-TEXT");
+        return textPayload(result) as Payload;
+      };
+      await origin.wallet.run(() => seedCurrentReadAccount(origin.wallet.activity, walletAccount, new Date("2026-05-11T00:00:00.000Z")));
+
+      const liveScan = await call(origin, first.client, TOOL_NAMES.readSummarizeSuiActivityScan, { account: walletAccount });
+      expect(liveScan.data.persistence?.stored).toBe(true);
+      expect(liveScan.data.analysis.overview.statusCounts).toEqual({ success: 0, failure: 6, unknown: 0 });
+      expect(liveScan.data.analysis.failures).toEqual(expectedFailures);
+      expect(byDigest(liveScan.data.transactions, "transactionContext")).toEqual(rowErrors(neutral));
+      expect(byDigest(liveScan.data.requestedAccountTransactionFacts!, "transactionContext")).toEqual(rowErrors(neutral));
+      const functionScan = await call(origin, first.client, TOOL_NAMES.readSummarizeSuiFunctionActivityScan,
+        { function: "0x2::pool::swap", account: walletAccount });
+      expect(functionScan.data.analysis.failures).toEqual(expectedFailures);
+      expect(byDigest(functionScan.data.transactions, "transactionContext")).toEqual(rowErrors(neutral));
+      const inspected = await call(origin, first.client, TOOL_NAMES.readInspectSuiTransaction, { digest: failures[2]!.digest, account: walletAccount });
+      expect(inspected.data.transaction?.compact?.executionError).toEqual(rowErrors(neutral)[failures[2]!.digest]);
+      expect(inspected.data.transaction?.details?.executionError).toEqual(rowErrors(neutral)[failures[2]!.digest]);
+      const stored = await call(origin, first.client, TOOL_NAMES.readSummarizeSuiAccountActivity, { account: walletAccount });
+      expect(stored.data.analysis.failures).toEqual(expectedFailures);
+      expect(byDigest(stored.data.transactions, "compact")).toEqual(rowErrors(neutral));
+      expect(byDigest(stored.data.transactions, "details")).toEqual(rowErrors(neutral));
+
+      // Real scoped Settings export: the backup withholds every provider text and keeps each structured fact.
+      const exported = await backupBytes(origin);
+      expect(exported.toString()).not.toContain("PROVIDER-TEXT");
+      const archive = JSON.parse(exported.toString()) as unknown;
+      expect(Buffer.from(JSON.stringify(archive))).toEqual(exported); // The import below uploads these exact bytes.
+      const firstExport = exportedDetails(exported);
+      expect(Object.fromEntries(Object.entries(firstExport).map(([digest, detail]) => [digest, detail.executionError]))).toEqual(rowErrors(""));
+
+      await confirmSettingsRecords(target, archive);
+      restored = await connectTestClient({ activityStore: target.wallet.activity, transactionActivitySource: source, scanIdPrefix: "restored_scan" });
+      const restoredSummary = await call(target, restored.client, TOOL_NAMES.readSummarizeSuiAccountActivity, { account: walletAccount });
+      expect(restoredSummary.data.analysis.failures).toEqual(expectedFailures);
+      expect(byDigest(restoredSummary.data.transactions, "compact")).toEqual(rowErrors(neutral));
+
+      // The identical live read merges into the restored records without a conflict.
+      const reread = await call(target, restored.client, TOOL_NAMES.readSummarizeSuiActivityScan, { account: walletAccount });
+      expect(reread.data.persistence?.stored).toBe(true);
+      expect(reread.data.analysis.failures).toEqual(expectedFailures);
+      const merged = await call(target, restored.client, TOOL_NAMES.readSummarizeSuiAccountActivity, { account: walletAccount });
+      expect(merged.data.analysis.failures).toEqual(expectedFailures);
+      expect(byDigest(merged.data.transactions, "details")).toEqual(rowErrors(neutral));
+      const records = await target.wallet.run(() => target.wallet.activity.summarizeExternalActivity({ account: walletAccount }));
+      expect(Object.fromEntries(records.transactions.map((row) => [row.digest, row.details?.executionError])))
+        .toEqual(Object.fromEntries(failures.map(({ digest, text, facts }) => [digest, { message: text, ...shared, ...facts }])));
+      expect(records.transactions.map((row) => row.details?.conflictingFields)).toEqual(failures.map(() => undefined));
+
+      // Re-export through Settings carries the same details as the first export.
+      const again = await backupBytes(target);
+      expect(again.toString()).not.toContain("PROVIDER-TEXT");
+      expect(exportedDetails(again)).toEqual(firstExport);
+    } finally {
+      await first.server.close(); await restored?.server.close();
+      await origin.close(); await target.close();
+    }
+  });
+
+  it("carries a scanned row's own account and digest into the registered detail tool", async () => {
+    // One transfer: the sender loses 10 and the receiver gains 10. The receiver's
+    // row must lead to the receiver's effect and storage, not the sender's.
+    const receiver = `0x${"b".repeat(64)}`, digest = "7".repeat(44);
+    const row = {
+      digest, sender: walletAccount, checkpoint: "125", timestamp: "2026-05-10T00:02:00.000Z", status: "success" as const,
+      details: { ...transactionDetails, balanceChanges: [
+        { index: 0, owner: walletAccount, coinType: "0x2::sui::SUI", amountRaw: "-10", direction: "decrease" as const },
+        { index: 1, owner: receiver, coinType: "0x2::sui::SUI", amountRaw: "10", direction: "increase" as const }
+      ] }
+    };
+    const source: SuiTransactionActivitySource = {
+      ...createTestTransactionActivitySource(),
+      async getTransaction() { return row; },
+      async scanAccount() { return { transactions: [row], hasMore: false }; }
+    };
+    const { client, server, activityStore } = await connectTestClient({ transactionActivitySource: source });
+    try {
+      // Both are known wallet accounts; the sender is the active one.
+      await seedCurrentReadAccount(activityStore, receiver, new Date("2026-05-10T23:59:00.000Z"));
+      await seedCurrentReadAccount(activityStore, walletAccount, new Date("2026-05-11T00:00:00.000Z"));
+      const scan = textPayload(await client.callTool({
+        name: TOOL_NAMES.readScanSuiAccountActivity, arguments: { account: receiver, relationship: "affected" }
+      })) as { data: { userAnswerUse: { followUp: { tool: string; inputFields: string[] } }; transactions: Array<{ detailLookup: Record<string, string> }> } };
+      // The next input is taken from the response itself, exactly as published.
+      const { followUp } = scan.data.userAnswerUse;
+      const lookup = scan.data.transactions[0]!.detailLookup;
+      expect(lookup.tool).toBe(followUp.tool);
+      const next = Object.fromEntries(followUp.inputFields.map((field) => {
+        const key = field.replace("transactions[].detailLookup.", "");
+        return [key, lookup[key]];
+      }));
+      expect(next).toEqual({ digest, account: receiver });
+      const inspected = textPayload(await client.callTool({ name: followUp.tool, arguments: next })) as {
+        data: { transaction: { requestedAccountEffect: Record<string, unknown> }; persistence: Record<string, unknown> }
+      };
+      expect(inspected.data.transaction.requestedAccountEffect).toMatchObject({
+        account: receiver, coinFlows: [{ coinType: "0x2::sui::SUI", increaseRaw: "10", decreaseRaw: "0", netRaw: "10" }]
+      });
+      expect(inspected.data.persistence).toMatchObject({ stored: true, account: receiver, relationship: "affected" });
+      // Control: the digest alone keeps its standalone meaning and selects the
+      // stored sender, which is the switch the paired handoff prevents.
+      const digestOnly = textPayload(await client.callTool({ name: followUp.tool, arguments: { digest } })) as typeof inspected;
+      expect(digestOnly.data.transaction.requestedAccountEffect).toMatchObject({ account: walletAccount });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("hands a review history row's own account and session to the detail tool", async () => {
+    const { client, server, sessions, activityStore } = await connectTestClient();
+    const other = `0x${"c".repeat(64)}`;
+    try {
+      // The review account is known; another known account is the active one.
+      await seedCurrentReadAccount(activityStore, walletAccount, new Date("2026-05-11T00:00:02.000Z"));
+      await seedCurrentReadAccount(activityStore, other, new Date("2026-05-11T00:00:03.000Z"));
+      const { session } = await sessions.createReviewSession([reviewPlan], new Date("2026-05-11T00:01:00.000Z"));
+      await sessions.recordWalletConnected(session.id, walletAccount, new Date("2026-05-11T00:01:02.000Z"));
+      const list = textPayload(await client.callTool({
+        name: TOOL_NAMES.readListReviewActivity, arguments: { account: walletAccount }
+      })) as { data: { userAnswerUse: { followUp: { tool: string; inputFields: string[] } }; activities: Array<Record<string, string>> } };
+      const { followUp } = list.data.userAnswerUse;
+      const row = list.data.activities[0]!;
+      const next = Object.fromEntries(followUp.inputFields.map((field) => {
+        const key = field.replace("activities[].", "");
+        return [key, row[key]];
+      }));
+      // The same row supplies both values; the active account is someone else.
+      expect(next).toEqual({ reviewSessionId: session.id, account: walletAccount });
+      const detail = textPayload(await client.callTool({ name: followUp.tool, arguments: next })) as {
+        ok: boolean; data: { session: Record<string, unknown>; dataScope: Record<string, unknown> }
+      };
+      expect(detail).toMatchObject({ ok: true, data: { session: { reviewSessionId: session.id }, dataScope: { account: walletAccount } } });
+      // Control: without the row's account the detail uses the active account
+      // and does not return another account's history.
+      const unbound = textPayload(await client.callTool({ name: followUp.tool, arguments: { reviewSessionId: session.id } })) as { ok: boolean };
+      expect(unbound.ok).toBe(false);
     } finally {
       await server.close();
     }
@@ -3150,9 +3411,10 @@ describe("MCP discoverability", () => {
         ok: false,
         error: { kind: "internal_error", details: { message: "Read service call failed" } }
       });
-      expect(logger.error).toHaveBeenCalledWith("read service call failed", {
-        error: "provider quota exceeded"
-      });
+      // Logs keep the failure kind, never the provider's exception text.
+      expect(logger.error).toHaveBeenCalledWith("read service call failed", { errorClass: "Error" });
+      expect(JSON.stringify(logger.error.mock.calls)).not.toContain("provider quota exceeded");
+      expect(JSON.stringify(result)).not.toContain("provider quota exceeded");
     } finally {
       await Promise.allSettled([server.close(), client.close()]);
     }
@@ -3276,12 +3538,48 @@ describe("MCP discoverability", () => {
       await expect(replacementClient.callTool({ name: "account.clear_active_account", arguments: {} })).rejects.toMatchObject({
         code: -32602, message: "Tool account.clear_active_account not found"
       });
-      expect(logger.error).toHaveBeenCalledWith("activity store call failed", {
-        error: "local database unavailable"
-      });
+      expect(logger.error).toHaveBeenCalledWith("activity store call failed", { errorClass: "Error" });
+      expect(JSON.stringify(logger.error.mock.calls)).not.toContain("local database unavailable");
     } finally {
       getActiveAccount.mockRestore();
       await Promise.allSettled([serverWithLogger.close(), replacementClient.close()]);
+    }
+  });
+
+  it("returns a fixed public reason for exceptions a handler throws, keeping only class and code in the log", async () => {
+    const logger = { error: vi.fn() };
+    const activityStore = new TestSqliteActivityStore();
+    const server = createMcpServer({
+      sessions: new InMemorySessionStore({ activityStore, logger, validateAdapterLifecycle: validateSupportedAdapterLifecycle }),
+      activityStore, localSettings: new InMemoryLocalSettingsService(), logger, readService: createTestReadService(),
+      transactionActivityService: new TransactionActivityService({ activityStore, source: createTestTransactionActivitySource() })
+    });
+    // Synthetic, identifiable values standing in for SDK, SQLite or endpoint text.
+    const sentinel = "SYNTHETIC-PRIVATE-7f3a https://user:pass@private.example/path";
+    // Registered through the same server API as product tools, so the boundary applies.
+    server.registerTool("fixture_throws", { inputSchema: z.object({ kind: z.enum(["error", "coded", "value", "ok"]) }) }, async ({ kind }) => {
+      if (kind === "error") throw new Error(sentinel);
+      if (kind === "coded") throw Object.assign(new TypeError(sentinel), { code: "SQLITE_BUSY" });
+      if (kind === "value") throw sentinel;
+      return okToolResult({ echoed: "ok" });
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+      for (const [kind, diagnostic] of [["error", { errorClass: "Error" }], ["coded", { errorClass: "TypeError", code: "SQLITE_BUSY" }], ["value", { errorClass: "string" }]] as const) {
+        const result = await client.callTool({ name: "fixture_throws", arguments: { kind } });
+        expect(result.isError).toBe(true);
+        expect(textPayload(result)).toEqual({ ok: false, error: { kind: "internal_error", details: { message: TOOL_HANDLER_FAILURE_MESSAGE } } });
+        expect(JSON.stringify(result)).not.toContain("SYNTHETIC-PRIVATE-7f3a");
+        expect(logger.error).toHaveBeenLastCalledWith("tool handler failed", { tool: "fixture_throws", ...diagnostic });
+      }
+      // A successful response passes through unchanged.
+      expect(textPayload(await client.callTool({ name: "fixture_throws", arguments: { kind: "ok" } }))).toEqual({ ok: true, data: { echoed: "ok" } });
+      expect(JSON.stringify(logger.error.mock.calls)).not.toContain("SYNTHETIC-PRIVATE-7f3a");
+      expect(JSON.stringify(logger.error.mock.calls)).not.toContain("private.example");
+    } finally {
+      await Promise.allSettled([server.close(), client.close()]);
     }
   });
 

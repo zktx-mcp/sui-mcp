@@ -1,5 +1,6 @@
 import type { SuiClientTypes } from "@mysten/sui/client";
-import { normalizeCoinType, type WalletBalanceWithUnit } from "./coinMetadata.js";
+import { normalizeCoinType, type CoinUnit, type WalletBalanceWithUnit } from "./coinMetadata.js";
+import { unavailableUnit, withResolvedUnit } from "./walletReadHelpers.js";
 import {
   MAX_WALLET_BALANCE_SCAN_PAGES,
   ReadServiceCacheError,
@@ -20,7 +21,8 @@ const ACCOUNT_DISPLAY_LIMIT = 60;
 export class AccountInventoryReader {
   constructor(private readonly client: SuiReadCoreClient,
     private readonly withUnit: (balance: SuiClientTypes.Balance) => Promise<WalletBalanceWithUnit>,
-    private readonly fetchedAt: () => string) {}
+    private readonly fetchedAt: () => string,
+    private readonly resolveUnit: (coinType: string) => Promise<CoinUnit>) {}
 
   async summarizeAccountInventory(input: WalletBalanceInput): Promise<AccountInventorySummary> {
     const [walletSummary, identity, owned] = await Promise.all([
@@ -43,7 +45,8 @@ export class AccountInventoryReader {
           return true;
         }
       }),
-      ...(walletSummary.blockedReason ? { balancesIncompleteReason: walletSummary.blockedReason } : {}),
+      ...(walletSummary.blockedReason ? { balancesIncompleteReason: walletSummary.blockedReason,
+        balancesIncompleteReasons: walletSummary.blockedReasons } : {}),
       ...(owned.reason ? { objectScanReason: owned.reason } : {}),
       objectScanStatus: owned.status, displayObjectCount: owned.displayCount, renderableDisplayCount: owned.renderableCount,
       displayObjectsTruncated: owned.renderableCount > owned.nfts.length, nfts: owned.nfts,
@@ -131,13 +134,18 @@ export class AccountInventoryReader {
   async scanBalancePages(account: string, startCursor?: string, keepAvailableBalances = false) {
     const balances = new Map<string, SuiClientTypes.Balance>(), conflicting = new Set<string>(), requested = new Set<string>();
     let cursor = startCursor, pages = 0, blockedReason: IntentEvidenceBlockedReason | undefined;
+    // Every reason a step of this scan observed. The single `blockedReason`
+    // below keeps its existing value; this list only stops a later step from
+    // erasing an earlier one. It does not rank the reasons.
+    const observedReasons = new Set<IntentEvidenceBlockedReason>();
+    const observe = (reason: IntentEvidenceBlockedReason) => { observedReasons.add(reason); return reason; };
     let reachedLastPage = false;
     while (pages < MAX_WALLET_BALANCE_SCAN_PAGES) {
       let page;
       try { page = await this.client.core.listBalances({ owner: account, ...(cursor ? { cursor } : {}) }); }
       catch (error) {
         if (!keepAvailableBalances && error instanceof ReadServiceCacheError) throw error;
-        blockedReason = "wallet_balance_source_unavailable";
+        blockedReason = observe("wallet_balance_source_unavailable");
         break;
       }
       pages++;
@@ -146,12 +154,14 @@ export class AccountInventoryReader {
         try { type = normalizeCoinType(balance.coinType); }
         catch (error) {
           if (!keepAvailableBalances) throw error;
-          blockedReason = "wallet_balance_source_unavailable";
+          blockedReason = observe("wallet_balance_source_unavailable");
           continue;
         }
         if (conflicting.has(type)) continue;
         const prior = balances.get(type);
         if (prior && (prior.balance !== balance.balance || prior.coinBalance !== balance.coinBalance || prior.addressBalance !== balance.addressBalance)) {
+          // Recorded when this step observes it, so the list keeps scan order.
+          observe("wallet_balance_conflict");
           conflicting.add(type);
           balances.delete(type);
         } else if (!prior) balances.set(type, balance);
@@ -161,23 +171,34 @@ export class AccountInventoryReader {
         break;
       }
       if (cursor) requested.add(cursor);
-      if (!page.cursor || requested.has(page.cursor)) { blockedReason = "wallet_balance_pagination_did_not_advance"; break; }
+      if (!page.cursor || requested.has(page.cursor)) { blockedReason = observe("wallet_balance_pagination_did_not_advance"); break; }
       cursor = page.cursor;
-      if (pages === MAX_WALLET_BALANCE_SCAN_PAGES) blockedReason = "wallet_balance_page_limit_exceeded";
+      if (pages === MAX_WALLET_BALANCE_SCAN_PAGES) blockedReason = observe("wallet_balance_page_limit_exceeded");
     }
     const values = [...balances.values()];
     let resolved: WalletBalanceWithUnit[];
     if (keepAvailableBalances) {
-      const results = await Promise.allSettled(values.map(balance => this.withUnit(balance)));
-      resolved = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-      if (resolved.length !== values.length) blockedReason = "wallet_balance_source_unavailable";
+      // Display metadata is a separate read from the balance scan. When that
+      // read fails, the confirmed raw row stays, with its display unit marked
+      // unavailable, and the realized scan is not reported as incomplete. Only
+      // a raw value that cannot be formatted keeps the existing limitation:
+      // the row is left out and the scan is marked incomplete.
+      // A failed local metadata cache keeps its existing error kind on the row;
+      // any other failure of that read is a failed metadata lookup.
+      const units = await Promise.all(values.map(balance => this.resolveUnit(balance.coinType)
+        .catch((error: unknown): CoinUnit => unavailableUnit(error instanceof ReadServiceCacheError
+          ? "metadata_cache_unavailable" : "metadata_lookup_failed"))));
+      resolved = values.flatMap((balance, index) => {
+        try { return [withResolvedUnit(balance, units[index]!)]; }
+        catch { blockedReason = observe("wallet_balance_source_unavailable"); return []; }
+      });
     } else {
       resolved = await Promise.all(values.map(balance => this.withUnit(balance)));
     }
     return { balances: resolved, pages, observedBalances: balances, conflictingTypes: conflicting,
       enumerationComplete: startCursor === undefined && reachedLastPage && blockedReason === undefined,
       observedTypes: balances.size + conflicting.size, conflicts: conflicting.size,
-      blockedReason: conflicting.size ? "wallet_balance_conflict" as const : blockedReason };
-
+      blockedReason: conflicting.size ? "wallet_balance_conflict" as const : blockedReason,
+      blockedReasons: [...observedReasons] };
   }
 }

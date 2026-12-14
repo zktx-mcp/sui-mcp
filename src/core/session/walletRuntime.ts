@@ -16,7 +16,11 @@ export const walletSessionObservationSchema = z.discriminatedUnion("status", [
 export const suiWalletRevisionSchema = z.object({ chainId: z.literal(SUI_MAINNET_WALLET_CHAIN),
   lifecycleRevision: z.number().int().positive(), grantRevision: z.number().int().nonnegative() });
 export type SuiWalletRevision = z.infer<typeof suiWalletRevisionSchema>;
-export type WalletSigningInput = SuiWalletRevision & { topic: string; account: string; transactionBytesBase64: string };
+// deadlineAt is the parent's original signing deadline for this attempt. The
+// SDK child never starts a new deadline; it may only refuse to dispatch.
+export type WalletSigningInput = SuiWalletRevision & { topic: string; account: string; transactionBytesBase64: string; deadlineAt: string };
+export const WALLET_SIGN_NOT_DISPATCHED_REASONS = ["cancelled", "deadline_passed"] as const;
+export type WalletSignNotDispatchedReason = typeof WALLET_SIGN_NOT_DISPATCHED_REASONS[number];
 export type WalletSessionObservation = z.infer<typeof walletSessionObservationSchema>;
 export const walletObservationSchema = z.object({
   runId: walletRunIdSchema, sequence: z.number().int().positive(), observedAt: z.string().datetime()
@@ -28,12 +32,30 @@ export type WalletObservation = z.infer<typeof walletObservationSchema>;
 export class WalletRunInterruptedError extends Error {
   constructor(readonly runId: string) { super("The wallet service run ended. This operation will not be repeated."); }
 }
+// The parent never handed this sign command to the SDK child: the run was not
+// current or its channel refused the send. Still an interrupted run for every
+// existing reader; only the signing workflow uses the narrower fact.
+export class WalletCommandNotSentError extends WalletRunInterruptedError {
+  constructor(runId: string) { super(runId); this.message = "The approval request was not sent to the wallet service."; }
+}
+// Only the SDK child can confirm that it did not call the wallet request.
+export class WalletSignNotDispatchedError extends Error {
+  constructor(readonly reason: WalletSignNotDispatchedReason) {
+    super(reason === "cancelled" ? "The wallet approval request was cancelled before it was sent to the wallet."
+      : "The signing deadline passed before the approval request was sent to the wallet.");
+  }
+}
 export class WalletReplacementFailedError extends Error {
   constructor(readonly runId: string) { super("The wallet service restart could not be confirmed."); }
 }
+// `replay`: the runtime delivers its run's ready snapshot again because the
+// earlier delivery could not be saved (see WalletRuntime.synchronize). It is
+// the same observation, saved and published through the same path as the SDK
+// child's own ready event; only the child's event carries that event's own
+// retained-session check. A replay leaves that check to its caller's purpose.
 export type WalletRuntimeEvent =
   | { type: "stage"; runId: string; stage: WalletStartStage }
-  | { type: "snapshot"; runId: string; snapshot: WalletSnapshot; previous?: WalletSnapshot; ready: boolean }
+  | { type: "snapshot"; runId: string; snapshot: WalletSnapshot; previous?: WalletSnapshot; ready: boolean; replay?: true }
   | { type: "lost"; runId: string; reason: WalletUnavailableReason }
   | { type: "exit"; runId: string };
 
@@ -45,12 +67,16 @@ export interface WalletRun {
   disconnect(topic: string, operationId: string): Promise<void>;
   checkSession(topic: string, operationId: string, chainId?: WalletChainId): Promise<WalletSessionObservation>;
   sign(input: WalletSigningInput, operationId: string): Promise<SuiWalletRevision & { transactionBytes: string; signature: string }>;
+  // Ask the SDK child not to dispatch a sign command already sent for this
+  // operation. The pending sign reply alone says whether dispatch happened.
+  cancelSign?(operationId: string): void;
 }
 
 export interface WalletRuntime {
   readonly runId: string;
   availability(): WalletAvailability;
   snapshot(): WalletSnapshot | undefined;
+  // Delivers the current run's unsaved ready snapshot again, marked `replay`.
   synchronize(): void;
   start(listener: (event: WalletRuntimeEvent) => void): void;
   bind(): WalletRun;

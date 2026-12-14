@@ -10,6 +10,7 @@ import { SessionStoreError } from "../core/session/sessionStore.js";
 import { WaitRequestAbortedError } from "../core/session/wait.js";
 import { SuiEndpointError } from "../core/suiEndpoint.js";
 import { errorToolResult } from "./result.js";
+import { safeErrorDiagnostic } from "../core/errorDiagnostic.js";
 
 export type ToolErrorLogger = {
   error(message: string, meta?: Record<string, unknown>): void;
@@ -23,9 +24,7 @@ export function activityStoreToolError(error: unknown, logger: ToolErrorLogger) 
     });
   }
 
-  logger.error("activity store call failed", {
-    error: error instanceof Error ? error.message : String(error)
-  });
+  logger.error("activity store call failed", safeErrorDiagnostic(error));
 
   return errorToolResult({
     kind: "internal_error",
@@ -48,9 +47,7 @@ export function transactionActivityToolError(error: unknown, logger: ToolErrorLo
     } satisfies ToolError);
   }
 
-  logger.error("transaction activity call failed", {
-    error: error instanceof Error ? error.message : String(error)
-  });
+  logger.error("transaction activity call failed", safeErrorDiagnostic(error));
 
   return errorToolResult({
     kind: "internal_error",
@@ -129,9 +126,7 @@ export function localSettingsToolError(error: unknown, logger: ToolErrorLogger) 
     } satisfies ToolError);
   }
 
-  logger.error("local settings call failed", {
-    error: error instanceof Error ? error.message : String(error)
-  });
+  logger.error("local settings call failed", safeErrorDiagnostic(error));
 
   return errorToolResult({
     kind: "internal_error",

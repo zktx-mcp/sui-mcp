@@ -58,7 +58,10 @@ export const walletRecoveryImpactSchema = z.object({
     review_revision: z.number().int().nonnegative(), preparation_id: z.string().nullable(), wallet_connection_id: z.string().nullable() }).strict()),
   requests: z.array(z.object({ attempt_id: z.string().min(1), revision: z.number().int().nonnegative(),
     request_status: transactionRequestStatusSchema, can_submit: z.number().int().min(0).max(1),
-    sdk_pending: z.number().int().min(0).max(1), submit_pending: z.number().int().min(0).max(1), lookup_pending: z.number().int().min(0).max(1) }).strict())
+    sdk_pending: z.number().int().min(0).max(1), submit_pending: z.number().int().min(0).max(1), lookup_pending: z.number().int().min(0).max(1),
+    // Whether the restart can still revoke this request's local approval.
+    // Optional: preparations stored before it was recorded omit it.
+    approval_revocable: z.boolean().optional() }).strict())
 }).strict();
 export type WalletRecoveryImpact = z.infer<typeof walletRecoveryImpactSchema>;
 export const walletConnectionSchema = z.object({
@@ -181,7 +184,9 @@ export interface WalletTransport {
   cleanupPairings(): Promise<void>;
   connect(chains: readonly WalletChainId[]): Promise<{ uri: string; expiresAt: string; approval: Promise<WalletSession> }>;
   disconnect(topic: string): Promise<void>;
-  sign(input: { topic: string; account: string; transactionBytesBase64: string }): Promise<{
+  // beforeDispatch runs synchronously immediately before the wallet request is
+  // called. A throw means the request was not dispatched.
+  sign(input: { topic: string; account: string; transactionBytesBase64: string; beforeDispatch?: () => void }): Promise<{
     transactionBytes: string; signature: string;
   }>;
   onSessionChanged(listener: (topic: string, changedChains?: readonly WalletChainId[]) => void): () => void;

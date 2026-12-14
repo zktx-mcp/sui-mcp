@@ -555,6 +555,31 @@ describe("SuiReadService", () => {
     expect(coinTypes).not.toContain("0xdead::z::Z");
   });
 
+  it("keeps a confirmed account balance row when its separate display metadata read fails", async () => {
+    const coinType = `0x${"d".repeat(64)}::token::TOKEN`;
+    const row = { coinType, balance: "123456789012345678901", coinBalance: "123456789012345678901", addressBalance: "0" };
+    const failingCache: CoinMetadataCache = {
+      async getCoinMetadata() { throw new Error("cache read failed"); },
+      async setCoinMetadata() { throw new Error("cache write failed"); }
+    };
+    const result = await createService({
+      coinMetadataCache: failingCache,
+      listBalances: async () => ({ balances: [row], hasNextPage: false, cursor: null })
+    }).summarizeAccountInventory({ account: managerAddress });
+    // Identity and the exact raw value stay; only the display unit is unavailable.
+    expect(result.balances).toEqual([{ ...row, unit: { status: "unavailable", reason: "metadata_cache_unavailable" } }]);
+    expect(result.balances[0]).not.toHaveProperty("display");
+    // The realized balance scan itself is complete.
+    expect(result).toMatchObject({ balancePages: 1, observedBalanceTypes: 1, conflictingBalanceTypes: 0 });
+    expect(result.balancesIncompleteReason).toBeUndefined();
+    // Control: a raw value that cannot be formatted keeps the existing limitation.
+    const malformed = await createService({
+      listBalances: async () => ({ balances: [{ ...row, coinType: "0x2::sui::SUI", balance: "-1" }], hasNextPage: false, cursor: null })
+    }).summarizeAccountInventory({ account: managerAddress });
+    expect(malformed.balances).toEqual([]);
+    expect(malformed.balancesIncompleteReason).toBe("wallet_balance_source_unavailable");
+  });
+
   it("classifies wallet coin balances with balanceStatus and roles", async () => {
     const result = await createService({
       async listBalances() {
@@ -1827,6 +1852,35 @@ describe("SuiReadService", () => {
       },
       inspectedBalancePages: 20
     });
+  });
+
+  it("carries a stopped enumeration and a conflicting asset together in one scan's reasons", async () => {
+    const coin = (amount: string) => ({ coinType: "0x2::sui::SUI", balance: amount, coinBalance: amount, addressBalance: "0" });
+    // Two pages disagree about one asset, then the cursor does not advance.
+    const listBalances = async ({ cursor }: { cursor?: string | null }) => cursor === "second"
+      ? { balances: [coin("71")], hasNextPage: true, cursor: "second" }
+      : { balances: [coin("70")], hasNextPage: true, cursor: "second" };
+    const intent = await createService({ listBalances } as never).previewIntentEvidence({
+      account: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      intentKind: "cover_payment_like_amount",
+      denomination: "dollar",
+      requiredDisplayAmount: "1"
+    });
+    // The existing single reason keeps its value; the list keeps both facts in
+    // the order the scan observed them: the second page's conflicting amount,
+    // then the cursor that did not advance after it.
+    expect(intent.aggregate).toMatchObject({ status: "unavailable_wallet_balance_scan_incomplete", reason: "wallet_balance_conflict" });
+    expect(intent.blockedReasons).toEqual(["wallet_balance_conflict", "wallet_balance_pagination_did_not_advance"]);
+    const account = await createService({ listBalances } as never).summarizeAccountInventory({ account: managerAddress });
+    expect(account).toMatchObject({ balancesIncompleteReason: "wallet_balance_conflict", conflictingBalanceTypes: 1,
+      balancesIncompleteReasons: ["wallet_balance_conflict", "wallet_balance_pagination_did_not_advance"] });
+    // Control: a complete scan with only the conflict carries just that reason.
+    const conflictOnly = await createService({
+      listBalances: async ({ cursor }) => cursor === "second"
+        ? { balances: [coin("71")], hasNextPage: false, cursor: null }
+        : { balances: [coin("70")], hasNextPage: true, cursor: "second" }
+    }).summarizeAccountInventory({ account: managerAddress });
+    expect(conflictOnly.balancesIncompleteReasons).toEqual(["wallet_balance_conflict"]);
   });
 
   it("fails intent evidence for unsupported denominations or non-group targets", async () => {

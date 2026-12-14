@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { chartMarketBindingSchema } from "./chartMarketBinding.js";
+import { publicEffectsStatus } from "../action/suiChainReceiptMapping.js";
 import { suiChainReceiptEffectsStatusSchema } from "../action/suiChainReceiptEvidence.js";
 import { z } from "zod";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
@@ -30,7 +32,7 @@ export function projectReadCardResult(kind: CardKind, input: Record<string, unkn
     const minimal = z.object({ status: z.literal("observed"), txDigest: suiTransactionDigestSchema, effectsStatus: suiChainReceiptEffectsStatusSchema,
       fetchedAt: z.iso.datetime(), detailStatus: z.literal("unavailable") }).strict().parse(source);
     if (minimal.txDigest !== input.digest) throw new Error("Observed outcome differs from the requested transaction.");
-    return { data: minimal };
+    return { data: publicReceiptCardData(minimal, minimal.txDigest) };
   }
   if (kind !== "receipt" || !source || typeof source !== "object" || !("status" in source) || source.status !== "found") {
     assertNoForbiddenMcpFields(source);
@@ -48,8 +50,24 @@ export function projectReadCardResult(kind: CardKind, input: Record<string, unkn
     return item;
   });
   const receiptDisplay = receiptDisplaySchema.parse({ transactionDigest: facts.txDigest, pureInputs, ptbGraph });
-  const data = { status: "found", receipt: { ...facts, inputs: publicInputs },
-    uiDetails: { inputValues: "ui_only", ptbGraph: "ui_only" } };
+  const data = publicReceiptCardData({ status: "found", receipt: { ...facts, inputs: publicInputs },
+    uiDetails: { inputValues: "ui_only", ptbGraph: "ui_only" } }, facts.txDigest);
   assertNoForbiddenMcpFields(data);
   return { data, receiptDisplay };
+}
+
+// Public form of receipt data (a found or observed result), shared by the live
+// receipt card, closed and saved cards and stored execution details. The
+// stored digest must equal the transaction the card or attempt is bound to
+// before its effects status is converted. Other data is returned as is, and
+// the stored record is not changed.
+export function publicReceiptCardData(data: unknown, digest: string | undefined): unknown {
+  if (!data || typeof data !== "object" || !("status" in data)) return data;
+  const stored = data as { status: unknown; txDigest?: unknown; effectsStatus?: unknown; receipt?: { txDigest?: unknown; effectsStatus?: unknown } };
+  const holder = stored.status === "observed" ? stored : stored.status === "found" ? stored.receipt : undefined;
+  if (!holder || holder.effectsStatus === undefined) return data;
+  if (holder.txDigest !== digest) throw new Error("Stored receipt differs from the bound transaction.");
+  const effectsStatus = publicEffectsStatus(suiChainReceiptEffectsStatusSchema.parse(holder.effectsStatus));
+  if (isDeepStrictEqual(effectsStatus, holder.effectsStatus)) return data;
+  return stored.status === "observed" ? { ...stored, effectsStatus } : { ...stored, receipt: { ...holder, effectsStatus } };
 }

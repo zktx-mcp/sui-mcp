@@ -57,8 +57,58 @@ describe("Sui endpoint guard", () => {
     });
     expect(suiGrpcMocks.SuiGrpcClient).toHaveBeenCalledWith({
       baseUrl: "https://fullnode.mainnet.sui.io:443",
-      network: "mainnet"
+      network: "mainnet",
+      fetch: expect.any(Function)
     });
+  });
+
+  it("records a confirmed HTTP status and a body-receive interruption per call signal, but not a local abort", async () => {
+    const { observedGrpcTransportFailure, transportObservingFetch } = await import("../src/core/suiEndpoint.js");
+    const badGateway = new AbortController(), interrupted = new AbortController(), aborted = new AbortController(), ok = new AbortController();
+    const explicit = new AbortController(), okStatus = new AbortController();
+    const observe = transportObservingFetch(async (_input, init) => {
+      if (init?.signal === badGateway.signal) return new Response("", { status: 502, statusText: "Bad Gateway" });
+      if (init?.signal === explicit.signal) return new Response("", { status: 502, headers: { "grpc-status": "2" } });
+      if (init?.signal === okStatus.signal) return new Response("", { status: 502, headers: { "grpc-status": "0" } });
+      let sent = false;
+      return new Response(new ReadableStream<Uint8Array>({ pull(controller) {
+        if (!sent) { sent = true; controller.enqueue(new Uint8Array([0])); return; }
+        if (init?.signal === ok.signal) { controller.close(); return; }
+        controller.error(new Error("socket closed while receiving the body"));
+      } }), { status: 200 });
+    });
+    const read = async (signal: AbortSignal) => { const response = await observe("https://node.example.invalid", { signal }); return response.arrayBuffer(); };
+
+    await read(badGateway.signal);
+    expect(observedGrpcTransportFailure(badGateway.signal)).toEqual({ kind: "http_status", status: 502 });
+    // The node's explicit status travels with the HTTP fact; an OK status is
+    // not a failure status the transport would report.
+    await read(explicit.signal);
+    expect(observedGrpcTransportFailure(explicit.signal)).toEqual({ kind: "http_status", status: 502, grpcStatus: 2 });
+    await read(okStatus.signal);
+    expect(observedGrpcTransportFailure(okStatus.signal)).toEqual({ kind: "http_status", status: 502 });
+    await expect(read(interrupted.signal)).rejects.toThrow();
+    expect(observedGrpcTransportFailure(interrupted.signal)).toEqual({ kind: "body_receive_interrupted" });
+    aborted.abort();
+    await expect(read(aborted.signal)).rejects.toThrow();
+    expect(observedGrpcTransportFailure(aborted.signal)).toBeUndefined();
+    // Control: a complete body leaves no transport failure.
+    await read(ok.signal);
+    expect(observedGrpcTransportFailure(ok.signal)).toBeUndefined();
+  });
+
+  it("records a request that failed before any response, but not one rejected by its own abort", async () => {
+    const { observedGrpcTransportFailure, transportObservingFetch } = await import("../src/core/suiEndpoint.js");
+    const refused = new AbortController(), aborted = new AbortController();
+    const observe = transportObservingFetch(async (_input, init) => {
+      if (init?.signal?.aborted) throw new DOMException("This operation was aborted", "AbortError");
+      throw new TypeError("fetch failed");
+    });
+    await expect(observe("https://node.example.invalid", { signal: refused.signal })).rejects.toThrow("fetch failed");
+    expect(observedGrpcTransportFailure(refused.signal)).toEqual({ kind: "request_failed" });
+    aborted.abort();
+    await expect(observe("https://node.example.invalid", { signal: aborted.signal })).rejects.toThrow();
+    expect(observedGrpcTransportFailure(aborted.signal)).toBeUndefined();
   });
 
   it("rejects mismatched chain identifiers with endpoint details", async () => {

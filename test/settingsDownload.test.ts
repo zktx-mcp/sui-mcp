@@ -62,6 +62,50 @@ it("admits one immutable snapshot and cleans only its private file after a scope
 });
 function reportedWithPermission<T extends { snapshot: unknown }>(value: T, permission: string) { return { ...value, permission }; }
 
+const notSentMessages = {
+  none: "Nothing was sent to the app for this attempt. Ask in chat for a new delivery card to retry this backup.",
+  backup_unverified: "Nothing was sent to the app for this attempt because the backup file could not be verified. Ask in chat for a new delivery card to retry this backup.",
+  pre_dispatch_check_failed: "Nothing was sent to the app for this attempt because the final check before sending could not confirm that it was still current. Ask in chat for a new delivery card to retry this backup."
+} as const;
+async function refused(work: Promise<{ error?: unknown }>): Promise<boolean> {
+  try { return (await work).error !== undefined; } catch { return true; }
+}
+it.each(["none", "backup_unverified", "pre_dispatch_check_failed"] as const)("stores a not-sent report with its reason and reports that reason (%s)", async (reason) => {
+  const f = await fixture(), write = vi.spyOn(f.files, "createDownload"), { card, input } = await start(f);
+  const current = await ready(f, card), data = view(current);
+  const report = { action: "settings_report_download", operationId: data.operationId, fileId: data.file!.fileId, attemptId: input.attemptId,
+    status: "not_sent", ...(reason === "none" ? {} : { notSentReason: reason }) };
+  // A reason belongs only to a report that nothing was sent.
+  expect(await refused(f.act(current, { ...report, status: "acknowledged", notSentReason: "backup_unverified" }))).toBe(true);
+  expect(f.wallet.run(() => (f.records.get(data.operationId)?.preparation?.download as { attempts: { hostReport?: string }[] }).attempts[0]?.hostReport)).toBeUndefined();
+  expect((await f.act(current, report)).error).toBeUndefined();
+  const attempt = f.wallet.run(() => (f.records.get(data.operationId)?.preparation?.download as { attempts: Record<string, unknown>[] }).attempts[0]);
+  expect(attempt).toMatchObject({ attemptId: input.attemptId, hostReport: "not_sent" });
+  if (reason === "none") expect(attempt).not.toHaveProperty("notSentReason"); else expect(attempt?.notSentReason).toBe(reason);
+  expect(view(await f.read(card)).result).toMatchObject({ outcome: "failed", completionScope: "backup_delivery", message: notSentMessages[reason] });
+  // The same report, including its reason, is idempotent; another reason conflicts.
+  const saved = (await f.read(card)).snapshot;
+  expect((await f.act(current, report)).error).toBeUndefined();
+  const other = reason === "backup_unverified" ? "pre_dispatch_check_failed" : "backup_unverified";
+  expect(await refused(f.act(current, { ...report, notSentReason: other }))).toBe(true);
+  if (reason !== "none") {
+    const { notSentReason: _reason, ...withoutReason } = report as typeof report & { notSentReason?: string };
+    expect(await refused(f.act(current, withoutReason))).toBe(true);
+  }
+  expect((await f.read(card)).snapshot).toEqual(saved);
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it("accepts stored attempts without a not-sent reason and rejects a reason on another report", async () => {
+  const { storedSettingsDownloadSchema } = await import("../src/core/session/settingsOperation.js");
+  const attempt = { attemptId: randomUUID(), cardId: "card", admittedAt: new Date().toISOString() };
+  const download = (value: Record<string, unknown>) => ({ currentAttemptId: attempt.attemptId, attempts: [{ ...attempt, ...value }] });
+  expect(storedSettingsDownloadSchema.safeParse(download({ hostReport: "not_sent" })).success).toBe(true);
+  expect(storedSettingsDownloadSchema.safeParse(download({ hostReport: "not_sent", notSentReason: "pre_dispatch_check_failed" })).success).toBe(true);
+  expect(storedSettingsDownloadSchema.safeParse(download({ hostReport: "unconfirmed", notSentReason: "backup_unverified" })).success).toBe(false);
+  expect(storedSettingsDownloadSchema.safeParse(download({ notSentReason: "backup_unverified" })).success).toBe(false);
+});
+
 it("keeps a late old report out of the current retry and never regenerates the snapshot", async () => {
   const f = await fixture(), write = vi.spyOn(f.files, "createDownload"), { card, input } = await start(f);
   let current = await ready(f, card); const data = view(current), fileId = data.file!.fileId, attemptId = randomUUID();
@@ -281,6 +325,148 @@ it("publishes the same verified inode once only after this scoped download is re
   expect(await readFile(path)).toEqual(bytes); expect(publication).toHaveBeenCalledOnce();
 });
 
+it("binds the verified local-save location once so every card reads the same saved result", async () => {
+  const f = await fixture(), { card } = await start(f), current = await ready(f, card), data = view(current);
+  // These cards are opened before the fallback save and are read for the first time only after it.
+  const other = await delivery(f, data), operation = await status(f, card);
+  expect((await f.act(current, unsupportedReport(data))).error).toBeUndefined();
+  const saved = view(await localResult(f, card, "saved"));
+  const location = { directory: join(f.wallet.directory, "backups"), filename: `${data.operationId}.json` };
+  expect(saved.backupLocation).toEqual(location);
+  const stored = f.wallet.run(() => (f.records.get(data.operationId)?.preparation?.download as { localSave?: Record<string, unknown> }).localSave);
+  expect(stored).toMatchObject({ status: "saved", location });
+  // The other delivery card is closed by its first read with the stored location.
+  const otherRead = await f.read(other);
+  expect(otherRead.snapshot.state).toBe("closed");
+  const otherView = view(otherRead), later = view(await status(f, card));
+  for (const value of [otherView, later]) {
+    expect(value.backupLocation).toEqual(location);
+    expect(value.result).toMatchObject({ outcome: "completed", completionScope: "backup_delivery" });
+    expect(value.download).toMatchObject({ endReason: "stored_locally", localSave: { status: "saved" } });
+  }
+  // A status card is a read closed at its creation: opened before the save,
+  // it keeps the state it recorded then and never gains the later location.
+  const statusRead = await f.read(operation), statusView = view(statusRead);
+  expect(statusRead.snapshot).toEqual(operation.snapshot);
+  expect(statusView.backupLocation).toBeUndefined();
+  expect(statusView.download?.localSave?.status).not.toBe("saved");
+  expect((await f.read(other)).snapshot).toEqual(otherRead.snapshot);
+  expect(await readFile(join(location.directory, location.filename))).toBeDefined();
+});
+
+// Records written before the location was stored with the save keep it only on
+// the closed card of the same save attempt, or not at all.
+async function legacySavedBackup(f: Awaited<ReturnType<typeof fixture>>) {
+  const publication = vi.spyOn(f.files, "publishDownload"), { card } = await start(f), current = await ready(f, card), data = view(current);
+  const other = await delivery(f, data);
+  expect((await f.act(current, unsupportedReport(data))).error).toBeUndefined();
+  const saved = view(await localResult(f, card, "saved"));
+  await vi.waitFor(async () => expect(view(await status(f, card)).temporaryFileCleanup).toBe("complete"));
+  f.wallet.run(() => {
+    const row = f.records.db.prepare("SELECT preparation_json FROM settings_operations WHERE operation_id=?").get(data.operationId) as { preparation_json: string };
+    const preparation = JSON.parse(row.preparation_json);
+    delete preparation.download.localSave.location;
+    f.records.db.prepare("UPDATE settings_operations SET preparation_json=? WHERE operation_id=?").run(JSON.stringify(preparation), data.operationId);
+  });
+  const recorded = f.wallet.run(() => f.records.get(data.operationId)!);
+  const savedAt = (recorded.preparation!.download as { localSave: { savedAt: string } }).localSave.savedAt;
+  return { card, data, saved, other, publication, recorded, savedAt };
+}
+// Closed card rows are immutable in SQLite and stay untouched. The earlier
+// format is supplied only where the saved-location interpretation reads that
+// one closed card, so every other reader keeps the stored row.
+function editClosedCard(f: Awaited<ReturnType<typeof fixture>>, cardId: string, edit: (data: Record<string, any>) => void) {
+  const cards = f.records.cards, read = cards.get.bind(cards);
+  vi.spyOn(cards, "get").mockImplementation((id: string) => {
+    const card = read(id);
+    if (id !== cardId || card?.state.state !== "closed") return card;
+    const data = structuredClone(card.state.data) as Record<string, any>; edit(data);
+    return { ...card, state: { ...card.state, data } };
+  });
+}
+
+it("reads an earlier saved location only from the closed card of the same save attempt", async () => {
+  const f = await fixture(), legacy = await legacySavedBackup(f);
+  const location = legacy.saved.backupLocation!;
+  const before = (await f.read(legacy.card)).snapshot;
+  const statusView = view(await status(f, legacy.card)), otherRead = await f.read(legacy.other);
+  expect(otherRead.snapshot.state).toBe("closed");
+  for (const value of [statusView, view(otherRead)]) {
+    expect(value.backupLocation).toEqual(location);
+    expect(value.result).toMatchObject({ outcome: "completed", completionScope: "backup_delivery", message: "Backup saved." });
+    expect(value.download).toMatchObject({ endReason: "stored_locally", localSave: { status: "saved", savedAt: legacy.savedAt } });
+    expect(value.allowedActions).toEqual([]); expect(value.observe).toBe(false);
+  }
+  expect((await f.read(legacy.card)).snapshot).toEqual(before);
+  expect(f.wallet.run(() => f.records.get(legacy.data.operationId))).toEqual(legacy.recorded);
+  expect(legacy.publication).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["legacy_location_missing", (data: Record<string, any>) => { delete data.backupLocation; delete data.download.localSave; }],
+  ["legacy_location_mismatch", (data: Record<string, any>) => { data.download.localSave.savedAt = new Date(Date.parse(data.download.localSave.savedAt) - 1000).toISOString(); }],
+  ["legacy_location_mismatch", (data: Record<string, any>) => { data.file.sha256 = "0".repeat(64); }]
+] as const)("describes an earlier save whose location cannot be verified as a limited past result (%s)", async (reason, edit) => {
+  const f = await fixture(), legacy = await legacySavedBackup(f);
+  editClosedCard(f, legacy.card.snapshot.cardId, edit);
+  f.wallet.advance(60_000);
+  const original = (await f.read(legacy.card)).snapshot;
+  const statusCard = await status(f, legacy.card), otherRead = await f.read(legacy.other);
+  expect(statusCard.snapshot.state).toBe("closed"); expect(otherRead.snapshot.state).toBe("closed");
+  for (const value of [view(statusCard), view(otherRead)]) {
+    expect(value).toMatchObject({ phase: "terminal", allowedActions: [], observe: false, draft: { kind: "download_backup" } });
+    expect(value.result).toMatchObject({ outcome: "completed", completionScope: "backup_delivery",
+      message: "A local save was recorded. Its location could not be verified." });
+    expect(value.result!.details).toEqual({ backupLocationStatus: "unverified", backupLocationReason: reason, backupSavedAt: legacy.savedAt });
+    // The read time and the original save time are separate facts.
+    expect(value.result!.recordedAt).not.toBe(legacy.savedAt);
+    for (const absent of ["backupLocation", "download", "file", "facts", "preparation"]) expect(value).not.toHaveProperty(absent);
+  }
+  // Already closed cards and the operation's recorded result keep what they stored.
+  expect((await f.read(legacy.card)).snapshot).toEqual(original);
+  expect((await f.read(legacy.other)).snapshot).toEqual(otherRead.snapshot);
+  expect(f.wallet.run(() => f.records.get(legacy.data.operationId))).toEqual(legacy.recorded);
+  // The limited read creates, sends or copies nothing.
+  expect(legacy.publication).toHaveBeenCalledOnce();
+  expect(await readdir(join(f.wallet.directory, "backups"))).toEqual([`${legacy.data.operationId}.json`]);
+});
+
+it("keeps the limited past-save result closed to location, file and download fields", async () => {
+  const { settingsViewSchema } = await import("../src/core/session/settingsOperation.js");
+  const f = await fixture(), legacy = await legacySavedBackup(f);
+  editClosedCard(f, legacy.card.snapshot.cardId, (data) => { delete data.backupLocation; delete data.download.localSave; });
+  const limited = view(await status(f, legacy.card));
+  expect(settingsViewSchema.safeParse(limited).success).toBe(true);
+  for (const extra of [{ backupLocation: legacy.saved.backupLocation }, { file: legacy.saved.file }, { download: legacy.saved.download },
+    { result: { ...limited.result!, outcome: "failed" } }, { result: { ...limited.result!, message: "Backup saved." } },
+    { result: { ...limited.result!, details: { ...limited.result!.details, backupLocationReason: "other" } } },
+    { result: { ...limited.result!, details: { ...limited.result!.details, directory: "/tmp" } } },
+    { draft: { kind: "reset_local_data" } }]) {
+    expect(settingsViewSchema.safeParse({ ...limited, ...extra }).success).toBe(false);
+  }
+  // A current save without its location remains a conflict, not a limited result.
+  const { backupLocation: _location, ...savedWithoutLocation } = legacy.saved;
+  expect(settingsViewSchema.safeParse(savedWithoutLocation).success).toBe(false);
+});
+
+it("refuses an unsupported report without recording it while the shared slot is held, then accepts the same report", async () => {
+  const f = await fixture(), publication = vi.spyOn(f.files, "publishDownload"), { card } = await start(f);
+  const current = await ready(f, card), data = view(current), report = unsupportedReport(data);
+  const stored = () => f.wallet.run(() => ({ operation: f.records.get(data.operationId), control: f.records.control() }));
+  // Another transfer briefly holds the shared file slot.
+  f.wallet.run(() => f.records.db.prepare("UPDATE settings_control SET file_io_id='held-by-another-transfer' WHERE id=1").run());
+  const before = stored();
+  const refused = await f.act(current, report);
+  expect(refused.error).toMatchObject({ code: "card_conflict", retrySameReport: true });
+  expect(stored()).toEqual(before); expect(publication).not.toHaveBeenCalled();
+  // A refusal that recorded something is not marked for the same retry.
+  expect((await f.act(current, { ...report, attemptId: randomUUID() })).error).not.toHaveProperty("retrySameReport");
+  f.wallet.run(() => f.records.db.prepare("UPDATE settings_control SET file_io_id=NULL WHERE id=1").run());
+  expect((await f.act(await f.read(card), report)).error).toBeUndefined();
+  await localResult(f, card, "saved");
+  expect(publication).toHaveBeenCalledOnce();
+});
+
 it.each(["unconfirmed", "not_completed", "unreported"])("requires explicit local-copy consent after a prior %s attempt and preserves duplicate semantics", async (prior) => {
   const f = await fixture(), publication = vi.spyOn(f.files, "publishDownload"), { card, input } = await start(f);
   let current = await ready(f, card); const before = view(current);
@@ -303,6 +489,58 @@ it.each(["unconfirmed", "not_completed", "unreported"])("requires explicit local
   const late = { ...unsupportedReport(before), status: "acknowledged", failure: undefined };
   if (prior === "unreported") expect((await f.act(card, late)).error).toBeUndefined();
   expect(view(await f.read(current)).download).toMatchObject({ endReason: "stored_locally", currentAttemptId: nextId });
+});
+
+// The consent condition of a retry is the fact known when that retry was
+// admitted. A report for the earlier attempt that arrives later is history only.
+it.each([
+  { order: "earlier not_sent confirmed before the retry", earlier: "not_sent", late: undefined, consent: false },
+  { order: "earlier unreported, its unsupported report arriving after consent is shown", earlier: undefined, late: "unsupported", consent: true },
+  { order: "earlier unconfirmed already recorded, a different late report", earlier: "unconfirmed", late: "unsupported", consent: true }
+] as const)("fixes local-copy consent at retry admission: $order", async ({ earlier, late, consent }) => {
+  const f = await fixture(), publication = vi.spyOn(f.files, "publishDownload"), { card, input } = await start(f);
+  const first = await ready(f, card), before = view(first);
+  const earlierReport = (status: string) => ({ ...unsupportedReport(before), attemptId: input.attemptId, status,
+    ...(status === "unsupported" ? {} : { failure: undefined }) });
+  if (earlier) expect((await f.act(first, earlierReport(earlier))).error).toBeUndefined();
+  const nextId = randomUUID(), retryCard = await delivery(f, before);
+  expect((await f.act(retryCard, { action: "settings_retry_download", operationId: before.operationId, fileId: before.file!.fileId,
+    previousAttemptId: input.attemptId, attemptId: nextId })).error).toBeUndefined();
+  const retried = await f.read(retryCard);
+  expect(view(retried).download?.previousUnconfirmed).toBe(consent);
+  expect((await f.act(retried, unsupportedReport(view(retried)))).error).toBeUndefined();
+  if (!consent) {
+    // Nothing earlier can have delivered a copy: the current save runs once without consent.
+    await localResult(f, retryCard, "saved");
+    expect(publication).toHaveBeenCalledOnce();
+    return;
+  }
+  const shown = view(await localResult(f, retryCard, "needs_consent"));
+  expect(shown.download?.previousUnconfirmed).toBe(true);
+  // The earlier attempt's late report: recorded only when that attempt had no
+  // report yet; a different result for an already reported attempt is refused.
+  const lateResult = await f.act(card, earlierReport(late!));
+  if (earlier === "unconfirmed") {
+    expect(lateResult.error).toBeDefined();
+    expect((await f.act(card, earlierReport("unconfirmed"))).error).toBeUndefined();
+  } else expect(lateResult.error).toBeUndefined();
+  const attempts = () => f.wallet.run(() => (f.records.get(before.operationId)?.preparation?.download as { attempts: { attemptId: string; hostReport?: string }[] }).attempts);
+  expect(attempts().find((a) => a.attemptId === input.attemptId)?.hostReport).toBe(earlier ?? late);
+  // The condition shown with the consent prompt is unchanged, and nothing is
+  // published before consent.
+  const current = await delivery(f, shown);
+  expect(view(current).download).toMatchObject({ previousUnconfirmed: true, currentAttemptId: nextId, localSave: { status: "needs_consent" } });
+  expect(publication).not.toHaveBeenCalled();
+  const save = { action: "settings_store_backup", operationId: shown.operationId, fileId: shown.file!.fileId,
+    attemptId: nextId, saveAttemptId: randomUUID(), allowPossibleCopy: true };
+  expect((await f.act(current, { ...save, allowPossibleCopy: false })).error).toBeDefined();
+  expect(publication).not.toHaveBeenCalled();
+  expect((await f.act(current, save)).error).toBeUndefined();
+  await localResult(f, current, "saved");
+  expect(publication).toHaveBeenCalledOnce();
+  // The original 30-minute period is unchanged by the retry and the reports.
+  expect(f.wallet.run(() => (f.records.get(before.operationId)?.preparation?.download as { expiresAt?: string }).expiresAt))
+    .toBe(before.download?.expiresAt);
 });
 
 it.each(["expired", "cancelled"])("records a late unsupported fact after %s without admitting a file effect", async (reason) => {

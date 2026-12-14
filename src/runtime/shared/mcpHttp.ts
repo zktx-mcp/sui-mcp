@@ -8,7 +8,11 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { MAX_JSON_BODY_BYTES, sendJson } from "./http.js";
 import { settingsUploadMessageBudget } from "../../core/session/settingsFileProtocol.js";
 
-export function createInternalMcpHandler(createServer: () => McpServer) {
+// `invocation` opens the scope of one JSON-RPC message. One HTTP request can
+// carry a batch of messages; each is its own invocation, so per-invocation
+// facts (such as a repaired lookup record) never pass between calls, and a data
+// replacement made by one message leaves its siblings on the old generation.
+export function createInternalMcpHandler(createServer: () => McpServer, invocation: <T>(work: () => T) => T) {
   const sessions = new Map<string, { server: McpServer; transport: NodeStreamableHTTPServerTransport }>();
   const connections = new Set<McpServer>();
   return {
@@ -52,7 +56,7 @@ export function createInternalMcpHandler(createServer: () => McpServer) {
               ...(budget === undefined ? {} : { data: { code: "settings_payload_too_large", maximumMessageSize: MAX_JSON_BODY_BYTES, rawChunkLimit: budget } }) } });
             return;
           }
-          connection.onmessage?.(message, extra);
+          invocation(() => connection.onmessage?.(message, extra));
         };
         transport.onerror = (error) => connection.onerror?.(error);
         transport.onclose = () => connection.onclose?.();

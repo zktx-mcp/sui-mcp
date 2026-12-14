@@ -77,9 +77,16 @@ it.each(["connect", "disconnect_connected", "disconnect_failed", "prepare_review
             const signed = await w.accountKey.signTransaction(bytes);
             expect(await Transaction.from(bytes).getDigest()).toBe(admitted.request.transactionDigest);
             await verifyTransactionSignature(bytes, signed.signature, { address: w.account });
-            w.run(() => w.records.transitionRequest(admitted.request.attemptId, "awaiting_signature", w.now(), { signatureVerified: true }));
+            // The proof carries the revisions the current run actually observed;
+            // admission looks the session up again itself.
+            const topic = w.run(() => w.records.connection(connection.connectionId)!.topic!);
+            const observed = await w.runtime.bind().checkSession(topic, admitted.request.attemptId, "sui:mainnet");
+            if (observed.status !== "present") throw new Error("Fixture session is not present.");
+            const session = { lifecycleRevision: observed.lifecycleRevision, grantRevision: observed.grantRevisions["sui:mainnet"]! };
+            const verified = w.run(() => w.records.recordSignatureVerified(admitted.request, w.runtime.runId, session));
+            expect(verified).toBeDefined();
             await ownBlock(f, blocked);
-            invoke = () => w.records.beginSubmission(admitted.request.attemptId);
+            invoke = () => w.records.admitSubmission(verified!);
           } else {
             await ownBlock(f, blocked);
             invoke = () => w.records.admitRequest(w.cardRecords.get(ready.card.snapshot.cardId)!, input, material, connection, w.runtime.runId);
@@ -88,13 +95,17 @@ it.each(["connect", "disconnect_connected", "disconnect_failed", "prepare_review
       }
       const before = state(f);
       if (blocked) {
-        if (action === "begin_submission") expect(w.run(invoke)).toBe(false);
-        else expect(() => w.run(invoke)).toThrow("Wallet input is blocked while the connection service is being recovered.");
+        if (action === "begin_submission") {
+          expect(await w.run(invoke)).toBe(false);
+          // The block closes signing authority, so the procedure refuses before
+          // starting any current network check.
+          expect(w.verifyNetwork).not.toHaveBeenCalled();
+        } else expect(() => w.run(invoke)).toThrow("Wallet input is blocked while the connection service is being recovered.");
         expect(state(f)).toEqual(before);
         expect(w.run(() => f.records.control().wallet_input_blocked)).toBe(1);
       } else {
-        const result = w.run(invoke);
-        if (action === "begin_submission") expect(result).toBe(true);
+        const result = await w.run(invoke);
+        if (action === "begin_submission") { expect(result).toBe(true); expect(w.verifyNetwork).toHaveBeenCalledOnce(); }
         expect(state(f)).not.toEqual(before);
       }
       // Store primitives never dispatch SDK work. End-to-end recovery tests

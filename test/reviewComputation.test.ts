@@ -994,6 +994,23 @@ describe("review computation", () => {
       missingStages: expect.arrayContaining(["quote_evidence_fetched", "quote_policy_derived"])
       }
     });
+    // A valid request whose quote output was unavailable is a source failure,
+    // not a rejected input, and its cause stays unconfirmed.
+    const quoteChecks = state.checks.filter((check) => check.source === "quote");
+    expect(quoteChecks).toEqual([{ id: "deepbook_quote_source_failed", label: "Quote source", status: "fail", source: "quote",
+      message: "The DeepBook quote source did not return a usable quote. The cause was not confirmed, and no quote was used." }]);
+  });
+
+  it("keeps a product input rejection as a quote input check", async () => {
+    const state = await computeReviewState(
+      { reviewSessionId: "review_1", plan, account: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", now: new Date("2026-05-15T00:00:29.000Z") },
+      withSupportedLifecycleValidator({ deepbookQuoteSource: { quoteDeepbookDisplayAmount: async () => {
+        throw new ReadServiceInputError("input_invalid", "amountRaw must be a positive integer string", {});
+      } } })
+    );
+    expect(state).toMatchObject({ status: "blocked", blockedReason: "amount_mismatch" });
+    expect(state.checks.filter((check) => check.source === "quote")).toEqual([{ id: "deepbook_quote_input_rejected", label: "Quote input",
+      status: "fail", source: "quote", message: "amountRaw must be a positive integer string" }]);
   });
 
   it("blocks unknown quote source errors instead of marking them refreshable", async () => {

@@ -1,7 +1,8 @@
 import { prepareChartRead, type PreparedChartRead } from "../read/deepbookUsdcChartService.js";
 import { isDeepStrictEqual } from "node:util";
 import { matchesAcceptedRead, offeredChartMarket, parseCardInput, type OfferedChartMarket, type ReadCardSelection } from "../read/readCardInputs.js";
-import { projectReadCardResult } from "../read/readCardResult.js";
+import { projectReadCardResult, publicReceiptCardData } from "../read/readCardResult.js";
+import { publicClosedReviewCard } from "./cardResult.js";
 import { WALLET_CONNECTION_POLL_SECONDS, WalletUnavailableError } from "./walletConnection.js";
 import { EXECUTION_POLLING_INTERVAL_SECONDS } from "./status.js";
 import { createLocalSessionBase, DEFAULT_SESSION_TTL_MS, tokenMatchesHash } from "./localSession.js";
@@ -9,9 +10,9 @@ import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
 import { cardSnapshotSchema, type CardKind, type CardRecord, type CardRecordStore,
   type CardReference, type CardResponse, type CardSnapshot, type CardSubmission, type CardPreparation } from "./cardSession.js";
 import type { Logger } from "../../runtime/logger.js";
-import type { WalletWorkflow } from "./walletWorkflow.js";
+import type { WalletWorkflow, CardReadPurpose, WalletOperationReadPurpose } from "./walletWorkflow.js";
 import { WorkflowConflict } from "./sqliteWalletWorkflowStore.js";
-import { parseWorkflowAction } from "./workflowView.js";
+import { closedReviewCardSchema, parseWorkflowAction } from "./workflowView.js";
 import { randomUUID } from "node:crypto";
 import type { SettingsWorkflow } from "./settingsWorkflow.js";
 import { settingsActionSchema, isSettingsDownloadFileAction, SettingsConflict } from "./settingsOperation.js";
@@ -59,10 +60,13 @@ export class CardStore {
         cardId: base.id, kind: "review", ...(plan.reviewModel ? { state: "closed" as const, reason: "completed" as const } : { state: "ready" as const }), revision: 0, createdAt: base.createdAt, expiresAt: base.expiresAt,
         input: { reviewSessionId, ...(target ? { account: target.account, connectionId: target.connectionId } : {}) }
       } }
-    }));
+    // The target account was confirmed by the current connection and is checked
+    // again with the card commit. Recording it as the binding keeps a review
+    // cancelled before preparation in that account's list, detail and funnel.
+    }), target?.account);
     const record = this.current(base.id);
     let created: CardResponse;
-    try { created = await this.describe(record, false); }
+    try { created = await this.describe(record, "local"); }
     catch { created = { snapshot: this.snapshot(record, this.now().toISOString()) }; }
     return { session, card: { ...created, permission: token } };
   }
@@ -103,11 +107,17 @@ export class CardStore {
     const reference = { cardId: base.id, permission: token };
     record = parsed ? this.require(reference) : this.current(base.id);
     if (preparation.status === "failed") this.reportFailure(record, "input_preparation");
-    const result = kind === "connect" || kind === "disconnect" ? { snapshot: (await this.readWalletOperation(base.id)).card }
-      : parsed === undefined ? await this.describe(record, false) : await this.submitRead(record, reference, 0, parsed, "direct");
+    const result = kind === "connect" || kind === "disconnect" ? { snapshot: (await this.readWalletOperation(base.id, "creation")).card }
+      : parsed === undefined ? await this.describe(record, "local") : await this.submitRead(record, reference, 0, parsed, "direct");
     return { ...result, permission: token };
   }
-  async read(input: CardReference): Promise<CardResponse> { return this.describe(this.require(input), true); }
+  // The authenticated card read is the only `view` entry: it may continue the
+  // card's own work. A status-only read may settle local records but never
+  // starts a lookup, an SDK check or a removal.
+  async read(input: CardReference & { mode?: "status_only" | undefined }): Promise<CardResponse> {
+    if (input.mode !== undefined && input.mode !== "status_only") throw new CardError("This card read mode is not supported.");
+    return this.describe(this.require(input), input.mode === "status_only" ? "local" : "view");
+  }
   async readSettingsFile(input: CardReference & { operationId: string; fileId: string; offset: number; attemptId?: string | undefined }, limit: number) {
     const record = this.require(input);
     if (record.state.kind !== "settings" || !this.options.settings) throw new CardError("This card does not provide a backup file.");
@@ -118,16 +128,23 @@ export class CardStore {
     this.assertCurrent();
     const closed = this.options.records.getClosedState?.(cardId);
     if (closed) return this.stateSnapshot(closed, 0);
-    return (await this.describe(this.current(cardId), false)).snapshot;
+    return (await this.describe(this.current(cardId), "local")).snapshot;
   }
-  async readWalletOperation(cardId: string) {
+  // The exact get/wait of one wallet card: it may continue that card's own
+  // recorded, unsent cleanup. Creation reads its new card locally only.
+  async readWalletOperation(cardId: string, purpose: WalletOperationReadPurpose = "exact_operation") {
     if (!this.options.workflow) throw new CardError("Wallet operations are unavailable.");
-    const result = this.options.workflow.readOperation(this.current(cardId));
+    const result = this.options.workflow.readOperation(this.current(cardId), purpose);
     return { card: this.snapshot(result.data ? { ...result.record, state: { ...result.record.state, data: result.data } } : result.record, result.evaluatedAt), operation: result.operation,
       walletAvailability: result.walletAvailability, evaluatedAt: result.evaluatedAt };
   }
-  private async describe(record: CardRecord, uiObservation: boolean): Promise<CardResponse> {
-    if (record.state.state === "closed") return this.response(record);
+  private async describe(record: CardRecord, purpose: CardReadPurpose): Promise<CardResponse> {
+    if (record.state.state === "closed") {
+      // A normal read of a closed Connect card still continues its own operation
+      // (the one removal its received response may owe); the card stays closed.
+      if (purpose === "view" && record.state.kind === "connect") this.options.workflow?.continueClosedConnection(record);
+      return this.response(record);
+    }
     if (record.state.kind === "settings") {
       if (!this.options.settings) throw new CardError("Settings cards are unavailable.");
       const described = await this.options.settings.describe(record);
@@ -137,7 +154,7 @@ export class CardStore {
     }
     if (record.state.kind !== "connect" && record.state.kind !== "disconnect" && record.state.kind !== "review") return this.response(record);
     if (!this.options.workflow) throw new CardError("Wallet actions are unavailable.");
-    const view = await this.options.workflow.describe(record, uiObservation);
+    const view = await this.options.workflow.describe(record, purpose);
     const current = view.evaluated.record;
     if (!current) throw new CardError("Saved card data is unavailable.");
     if (current.state.state === "closed") return this.response(current);
@@ -151,45 +168,62 @@ export class CardStore {
   async act(input: CardSubmission): Promise<CardResponse> {
     const record = this.require(input);
     if (record.state.state === "closed" && input.input.action !== "settings_report_download") {
+      if (record.scope === "review_manage" && record.ownerId === this.options.ownerId && record.state.reason === "completed" &&
+          !record.acceptedInput && isDeepStrictEqual(input.input, { action: "read_result" }) &&
+          (input.revision === record.state.revision || input.revision === record.state.revision - 1)) {
+        const result = closedReviewCardSchema.parse(record.state.data);
+        if (result.request?.execution && result.request.attemptId === record.operationId &&
+            result.request.attemptId === record.state.input.attemptId && result.request.reviewSessionId === record.state.input.reviewSessionId) {
+          return this.response(record);
+        }
+      }
       const normalized = record.state.kind === "settings" ? settingsActionSchema.safeParse(input.input) : undefined;
-      if (isDeepStrictEqual(record.acceptedInput, normalized?.success ? normalized.data : input.input) || record.state.reason === "cancelled" &&
-        (input.input.action === "stop_waiting" || input.input.action === "cancel" || input.input.action === "stop_connection" && input.input.operationId === record.operationId)) return this.response(record);
+      // A retry of the accepted input, or the exact replay of the stop that
+      // closed this wallet card (same revision, stop kind and evidence; see
+      // WalletWorkflow.isStopReplay), returns the frozen result with no effect.
+      const workflowCard = record.state.kind === "connect" || record.state.kind === "disconnect" || record.state.kind === "review";
+      if (isDeepStrictEqual(record.acceptedInput, normalized?.success ? normalized.data : input.input) ||
+        workflowCard && this.options.workflow?.isStopReplay(record, input.input, input.revision) ||
+        !workflowCard && record.state.reason === "cancelled" && input.input.action === "cancel") return this.response(record);
       return { ...this.response(record), error: { code: "card_conflict", message: "This card has ended. Ask in chat for a new request." } };
     }
     if (record.state.kind === "settings") {
       if (!this.options.settings) throw new CardError("Settings cards are unavailable.");
       const parsed = settingsActionSchema.safeParse(input.input);
-      if (!parsed.success) return { ...await this.describe(record, false), error: { code: "invalid_card_input", message: "This Settings action is not valid." } };
-      if ((parsed.data.action === "settings_confirm" || parsed.data.action === "settings_download_backup" || parsed.data.action === "settings_save_wallet_networks" || parsed.data.action === "settings_clear_read_address") && record.acceptedInput !== undefined && isDeepStrictEqual(record.acceptedInput, parsed.data)) return this.describe(record, false);
-      if (input.revision !== record.state.revision && !isSettingsDownloadFileAction(parsed.data)) return { ...await this.describe(record, false), error: { code: "card_conflict", message: "This Settings selection changed. Review the current selection before continuing." } };
+      if (!parsed.success) return { ...await this.describe(record, "local"), error: { code: "invalid_card_input", message: "This Settings action is not valid." } };
+      if ((parsed.data.action === "settings_confirm" || parsed.data.action === "settings_download_backup" || parsed.data.action === "settings_save_wallet_networks" || parsed.data.action === "settings_clear_read_address") && record.acceptedInput !== undefined && isDeepStrictEqual(record.acceptedInput, parsed.data)) return this.describe(record, "local");
+      if (input.revision !== record.state.revision && !isSettingsDownloadFileAction(parsed.data)) return { ...await this.describe(record, "local"), error: { code: "card_conflict", message: "This Settings selection changed. Review the current selection before continuing." } };
       const kind = parsed.data.action === "settings_select" ? parsed.data.draft.kind : this.options.settings.operationKind(record);
       try { await this.options.settings.act(record, parsed.data); }
       catch (error) {
         const invalid = settingsInputError(error, kind);
         if (!(error instanceof SettingsConflict) && invalid === undefined) throw error;
-        return { ...await this.describe(this.current(input.cardId), false), error: {
+        return { ...await this.describe(this.current(input.cardId), "local"), error: {
           code: invalid === undefined ? "card_conflict" : "invalid_card_input",
-          message: invalid?.message ?? (error as SettingsConflict).message
+          message: invalid?.message ?? (error as SettingsConflict).message,
+          ...(error instanceof SettingsConflict && error.retrySameReport && parsed.data.action === "settings_report_download" ? { retrySameReport: true as const } : {})
         } };
       }
-      return this.describe(this.current(input.cardId), false);
+      return this.describe(this.current(input.cardId), "local");
     }
     if ((record.state.kind !== "connect" && record.state.kind !== "disconnect" && record.state.kind !== "review") || !this.options.workflow) {
       return this.conflict(record, "This card does not accept wallet workflow actions.");
     }
     let parsed: ReturnType<typeof parseWorkflowAction>;
     try { parsed = parseWorkflowAction(input.input); }
-    catch { return { ...await this.describe(record, false), error: { code: "invalid_card_input", message: "The requested wallet action is not supported by this card." } }; }
-    if (record.acceptedInput !== undefined && isDeepStrictEqual(record.acceptedInput, parsed)) return this.describe(record, false);
-    if (record.state.revision !== input.revision) return { ...await this.describe(record, false),
+    catch { return { ...await this.describe(record, "local"), error: { code: "invalid_card_input", message: "The requested wallet action is not supported by this card." } }; }
+    if (record.acceptedInput !== undefined && isDeepStrictEqual(record.acceptedInput, parsed)) return this.describe(record, "local");
+    if (record.state.revision !== input.revision) return { ...await this.describe(record, "local"),
       error: { code: "card_conflict", message: "This request does not match the card's current state." } };
     try { await this.options.workflow.act(record, parsed); }
     catch (error) {
       if (!(error instanceof WorkflowConflict) && !(error instanceof WalletUnavailableError)) throw error;
-      return { ...await this.describe(this.current(input.cardId), false), error: {
+      return { ...await this.describe(this.current(input.cardId), "local"), error: {
         code: error instanceof WalletUnavailableError ? "wallet_unavailable" : "card_conflict", message: error.message } };
     }
-    return this.describe(this.current(input.cardId), true);
+    // The action started its own admitted work; its response only projects
+    // that result and settles local records (no SDK check, removal or lookup).
+    return this.describe(this.current(input.cardId), "local");
   }
   async submit(input: CardSubmission): Promise<CardResponse> {
     const record = this.require(input);
@@ -298,7 +332,15 @@ export class CardStore {
       Math.max(0, Date.parse(record.state.expiresAt) - Date.parse(evaluatedAt)) : 0);
   }
   private stateSnapshot(state: CardRecord["state"], inputRemainingMs: number, pollAfterMs = WALLET_CONNECTION_POLL_SECONDS * 1000): CardSnapshot {
-    const snapshot = cardSnapshotSchema.parse({ ...state, pollAfterMs, inputRemainingMs });
+    // Saved and closed cards from any version are returned in their public form
+    // after their bindings are validated; the saved card is not rewritten. The
+    // forbidden-field check applies to the saved data itself as well as the output.
+    assertNoForbiddenMcpFields(state.data);
+    const data = state.data === undefined ? undefined
+      : state.kind === "review" && state.state === "closed" ? publicClosedReviewCard(state.data)
+      : state.kind === "receipt" ? publicReceiptCardData(state.data, typeof state.input.digest === "string" ? state.input.digest : undefined)
+      : state.data;
+    const snapshot = cardSnapshotSchema.parse({ ...state, ...(data === undefined ? {} : { data }), pollAfterMs, inputRemainingMs });
     assertNoForbiddenMcpFields(snapshot);
     return snapshot;
   }

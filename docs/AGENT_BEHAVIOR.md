@@ -219,7 +219,13 @@ text, diagnostics, `generatedAt`, `source`, and `unsupportedUse` fields only
 when the response-local guide lists them as answer fields. Do not treat a PTB
 graph as transaction material, raw transaction bytes, or wallet authorization.
 A PTB graph is not signing data, not signing readiness, not payment execution
-readiness, not route quality, and not execution safety.
+readiness, not route quality, and not execution safety. The stored Mermaid
+text is the renderer's own output, so an `ImmOrOwnedObject` input appears there
+as `Object (Owned)`. That input names an object by version and does not show who
+owns it. The Review and Receipt cards show every diagram, whether generated in
+this run or stored earlier, through one display rule that labels such an input
+"Object (Owned or immutable)", the same wording as the receipt input list. Do
+not read ownership from either label.
 
 Use these response fields:
 
@@ -292,6 +298,8 @@ Treat `details.operation` as diagnostic context, not as a user action field.
 When the user says only `$1000`, "1000 dollars", "stablecoins", or Korean dollar-word wording, do not choose USDC, USDT, source assets, or routes. Use the intent-evidence flow and ask only for `responseSummary.requiredUserChoices`.
 
 For intent evidence, report an individual balance as unknown when its row has `walletBalanceEvidence: "unavailable"`. Use the summary to answer coverage and total questions.
+
+`blockedReasons` lists every reason the wallet balance scan observed, in observation order. For example, it can hold both a stopped enumeration and a conflicting asset. The order is not a priority, and the list does not change the single `reason` that `aggregate`, `settlementAssetCoverage` and `responseSummary` already report. On the Account card, `balancesIncompleteReasons` carries the same list next to the existing `balancesIncompleteReason`.
 
 For common USD-denominated evidence questions:
 
@@ -579,7 +587,7 @@ Do not silently turn vague words into amounts.
 | "Show my balances over time." | Held-balance history and P&L are not tool surfaces. Use `read_get_account_asset_timeline` only for stored raw net-flow bars over a UTC range; if `balanceStatus` is `unavailable_no_balance_anchor`, say held balances are unavailable. `read_summarize_wallet_assets` returns a current snapshot at `fetchedAt`. |
 | "How much profit did I make?" | Profit, tax, performance, and cost-basis calculations are not Sui MCP surfaces. Offer raw activity, balance snapshots, or quote evidence instead; do not provide a profit formula or hypothetical profit example. |
 | "Can you calculate my profit if I bought 10 SUI for 10 USDC?" | An assumed acquisition price does not change the boundary. P&L and accounting calculations are unsupported; do not provide a formula, worked example, tax treatment, or performance result. |
-| "Did my swap go through?" | If the swap was signed through a Sui MCP review session, use `session_get_review_status` or `session_wait_execution_result`: a `completed` request with `executionResult.chainReceipt` has a server-verified chain result. Read `executionResult.status` for `success` or `failure`; a failed request without that result is not chain failure. Offer Sui Explorer for the digest. For transactions signed outside a review session, use `read_inspect_sui_transaction` with the user-provided digest instead; do not claim receipt evidence the session does not hold. |
+| "Did my swap go through?" | If the swap was signed through a Sui MCP review session, use `session_get_review_status` or `session_wait_execution_result`: a `completed` request with `executionResult.chainReceipt` has a server-verified chain result. Read `executionResult.status` for `success` or `failure`; a failed request without that result is not chain failure. `requestProgress: "settlement_pending"` means the approval request or the last result check has ended but its local record is not saved yet: it is not an open approval, chain work or a result, and it does not say whether the wallet answered or received the request; say so, and check status again later. Report the request's `reason` as its original cause and `lastObservation` as the latest saved node answer; they are separate facts. Offer Sui Explorer for the digest. For transactions signed outside a review session, use `read_inspect_sui_transaction` with the user-provided digest instead; do not claim receipt evidence the session does not hold. |
 | "Show my transaction history." | Use `read_scan_sui_account_activity` only as a user-requested bounded scan. Explain the limit, continuation cursor, and `windowComplete` result. Do not call it complete wallet history. |
 | "Cancel the transaction I just sent." | Say already-submitted onchain transactions cannot be canceled by this toolkit. |
 | "Can I trust this address?" | Say address reputation lookup is unsupported. Use only verified mainnet protocol surfaces when preparing reviews. |

@@ -468,8 +468,9 @@ Troubleshooting. Inspect the affected run/requests and confirm Restart
 connection service. The backend waits for its old SDK child to exit and a new
 run to become ready; it does not restart the parent or another app. If startup
 itself remains pending, open a new Settings card for another explicit restart;
-the prior pending startup is recorded as superseded. A known failure stays a
-failure. No read, timeout or reopened frame initiates another restart.
+the prior pending startup is recorded as superseded. If that confirmation itself
+cannot be saved, the prior startup is recorded as failed instead, and a new
+check is needed before restarting. A known failure stays a failure. No read, timeout or reopened frame initiates another restart.
 
 If Settings or the parent service cannot be reached, fully quit all apps using
 Sui MCP, then reopen them. Closing a peer or window can leave the owner alive.

@@ -90,7 +90,7 @@ it("preserves the applying card and private result in the same reset transaction
   await f.activity.createPreferencesRepository().ensureDefaultLocalSettings({ suiGrpcUrl: "https://fullnode.mainnet.sui.io:443", suiGraphqlUrl: "https://graphql.mainnet.sui.io/graphql" });
   const a = f.create(), other = f.create();
   const localData = f.activity.createLocalDataService({ suiGrpcUrl: "https://fullnode.mainnet.sui.io:443", suiGraphqlUrl: "https://graphql.mainnet.sui.io/graphql",
-    advanceRequestDeadlines: () => {}, verifySuiGrpcUrl: async () => {}, verifySuiGraphqlUrl: async () => {} });
+    advanceRequestDeadlines: () => {}, hasUnsavedWalletOutcome: () => false, verifySuiGrpcUrl: async () => {}, verifySuiGraphqlUrl: async () => {} });
   f.store.transaction(() => {
     f.admit(a, "reset_local_data");
     localData.applyValidatedReplacement(undefined, f.now, a.card.state.cardId);

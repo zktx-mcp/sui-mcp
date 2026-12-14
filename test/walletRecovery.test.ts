@@ -204,7 +204,7 @@ it("repairs finished wallet callback flags without repeating a signature or chai
     const request = f.run(() => f.records.currentRequest(review.session.id))!, reads = f.chainRead.mock.calls.length;
     expect(f.run(() => f.records.authority(request.attemptId)?.sdk_pending)).toBe(1);
     db.exec("DROP TRIGGER reject_sdk_settle");
-    expect((await f.run(() => f.workflow.readReview(review.session.id)))?.request).toEqual(request);
+    expect((await f.run(() => f.workflow.readReview(review.session.id, { kind: "status" })))?.request).toEqual(request);
     expect(f.run(() => f.records.authority(request.attemptId)?.sdk_pending)).toBe(0);
     expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce(); expect(f.chainRead).toHaveBeenCalledTimes(reads);
   } finally { db.exec("DROP TRIGGER IF EXISTS reject_sdk_settle"); db.close(); }
@@ -234,7 +234,7 @@ it.each(["completed", "submitting"] as const)("keeps %s transaction facts indepe
   try {
     f.runtime.fail("initialization_failed");
     await expect(f.read(card)).rejects.toThrow("fixture outcome failure");
-    const saved = await f.run(() => f.workflow.readReview(review.session.id, true));
+    const saved = await f.run(() => f.workflow.readReview(review.session.id, { kind: "explicit_result" }));
     expect(saved?.request).toMatchObject({ attemptId: request.attemptId, transactionDigest: request.transactionDigest,
       requestStatus: "completed", execution: { status: "success" } });
     expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce();
@@ -258,13 +258,13 @@ it("requires only its own lookup repair before admitting a new same-digest obser
     const request = f.run(() => f.records.currentRequest(review.session.id))!;
     f.run(() => f.records.transitionRequest(request.attemptId, "outcome_unknown", f.now(), { reason: "Fixture observation window ended." }));
     const calls = f.chainRead.mock.calls.length;
-    expect((await f.run(() => f.workflow.readReview(review.session.id)))?.request?.requestStatus).toBe("outcome_unknown");
-    await expect(f.run(() => f.workflow.readReview(review.session.id, true))).rejects.toThrow("own lookup refused");
+    expect((await f.run(() => f.workflow.readReview(review.session.id, { kind: "status" })))?.request?.requestStatus).toBe("outcome_unknown");
+    await expect(f.run(() => f.workflow.readReview(review.session.id, { kind: "explicit_result" }))).rejects.toThrow("own lookup refused");
     expect(f.chainRead).toHaveBeenCalledTimes(calls);
     expect(f.run(() => f.records.authority(request.attemptId)?.lookup_pending)).toBe(1);
     await expect(f.run(() => confirmLocalRecords(f, f.localData))).rejects.toThrow();
     db.exec("DROP TRIGGER refuse_lookup"); f.chainRead.mockImplementation(chain);
-    expect((await f.run(() => f.workflow.readReview(review.session.id, true)))?.request?.requestStatus).toBe("completed");
+    expect((await f.run(() => f.workflow.readReview(review.session.id, { kind: "explicit_result" })))?.request?.requestStatus).toBe("completed");
     expect(f.submit).toHaveBeenCalledOnce();
   } finally { db.close(); }
 });

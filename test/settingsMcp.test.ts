@@ -18,6 +18,7 @@ import type { SettingsFileDisplay } from "../src/mcp-ui/contracts.js";
 import type { CallToolResult, ClientCapabilities } from "@modelcontextprotocol/client";
 import { settingsWorkflowFixture } from "./fixtures/settingsWorkflow.js";
 import { deferred } from "./fixtures/walletWorkflow.js";
+import { SIGN_DISPATCH_DECISION_GRACE_MS } from "../src/core/session/transactionRequest.js";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -79,7 +80,9 @@ it.each(["signature", "lookup"] as const)("opens and reads Settings through auth
     });
     const existing = await workflowClient(f), request = w.run(() => w.records.currentRequest(ready.session.id))!;
     const authority = w.run(() => w.records.authority(request.attemptId))!;
-    w.advance(Date.parse(deadline === "signature" ? authority.signature_deadline : authority.lookup_deadline!) - w.now().getTime());
+    // A sign command with the wallet run is decided after the child's own dispatch-decision grace.
+    w.advance(Date.parse(deadline === "signature" ? authority.signature_deadline : authority.lookup_deadline!) - w.now().getTime() +
+      (deadline === "signature" ? SIGN_DISPATCH_DECISION_GRACE_MS : 0));
     db.exec(`CREATE TRIGGER refuse_mcp_foreign_deadline BEFORE UPDATE OF request_status ON review_requests
       WHEN OLD.attempt_id='${request.attemptId.replaceAll("'", "''")}' BEGIN SELECT RAISE(ABORT,'MCP foreign deadline refused'); END`);
     expect(() => w.run(() => w.workflow.reconcileConnectionContext())).toThrow("MCP foreign deadline refused");

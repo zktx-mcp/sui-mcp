@@ -114,7 +114,12 @@ confirms the run and affected requests. Restart waits for actual old-child exit,
 new-run reservation and a ready observation. It revokes unsubmitted signing
 authority; late signatures cannot submit. Submitted transactions keep the same
 digest and result observation. A new Settings operation may supersede a pending
-startup without erasing a known failure.
+startup without erasing a known failure. The reserved run's first ready state or
+loss is kept for the restart that reserved it before any Settings record is
+read; when those records cannot be read yet, the next read records that result
+once, with its original time, and releases wallet input. A pending startup whose
+run becomes unavailable because storage refused a later restart confirmation is
+recorded as failed in the same way: its service did not become available.
 
 Recovery reconciles only the retained current topic. A missing snapshot entry is
 checked through the existing SDK session check; it is not assumed absent. A normal
@@ -132,6 +137,79 @@ success result commits. If that publication fails, the session is cleaned up or
 retained for explicit Disconnect; later reads do not retry the failed connection
 as a success or repeat remote disconnection. A duplicate response for the same
 already completed approval preserves that result and does not disconnect it.
+
+Recording a received response (its exact session and cleanup duty) is local
+bookkeeping that any reader may finish once storage accepts it; it grants no
+connection or account use. The remote removal that response still needs belongs
+only to the Connect operation that admitted it: its own continuation, a normal
+read of its Connect card, or `session_get_wallet_connection_card` /
+`session_wait_wallet_connection_card` with that card's `cardId`. Recording the response
+ends the card, and each of these still applies to the closed card, so the
+removal stays reachable; a restart also ends it (see below). That removal starts at most once and is not retried automatically after
+an ambiguous reply. Review, interaction or general status, account, Settings,
+Disconnect preparation, `status_only` card reads, saved-URI reads, history,
+card creation and action responses (including the response to Stop connecting
+or `cancel`), and wait-end reads
+never start it and never remove another
+operation's topic. Until the removal settles, the operation's pending flag blocks
+a new Connect and data replacement.
+
+The parent keeps a received response in memory while its write is refused. The
+SDK child's exit does not release that response: the operation stays pending
+until the response is recorded, and data replacement and connection-service
+restart are refused with a public conflict meanwhile. Once recorded after the
+run ended (or across a restart), the exact topic is kept as a failed connection
+for an explicit Disconnect instead of being removed through the ended run. A
+response from an earlier run is never adopted by a later run, and a session first
+discovered after a run change stays unowned until reconciled. The owed removal is
+held in memory only: after a process restart the recorded topic remains for an
+explicit Disconnect.
+
+The running server keeps one representation of each received answer until its
+settlement is stored: the unrecorded answer, the recorded removal not started
+yet, the removal in flight, and its known (removed) or unconfirmed result while
+that result is not saved. Child exit, a retried record of that exit, a later
+run's ready state and data replacement all read these same obligations, also
+after one changed form while a write was being retried, so none clears the
+operation's pending flag early. A child's exit rejects only its own pending
+calls; the parent's copy stays until its record commits. The two replacements
+differ:
+
+- A connection-service restart is refused only while an answer is unrecorded,
+  because a new run could not record it; this is checked at preparation, at
+  confirmation (inside admission, also when no stored revision changed) and
+  again after the old child exits, right before the new run takes over. A
+  recorded removal that has not started is ended by that exit as an unconfirmed
+  local record (never sent by the next run), and a removal in flight or its
+  unsaved result is saved later under its own operation, even after the new
+  run's ready state took over the retained record, across any number of
+  restarts and also by a local read made while a restarted run is still
+  starting. The new run gains no right to send it: the removal is never sent
+  again.
+- Reset and restore wait until every one of these obligations, including the
+  result write after a sent removal, is stored.
+
+A result that cannot be saved yet keeps its own operation pending (blocking a
+new Connect, Disconnect and data replacement) without making other reads fail.
+Settings reads, preparation and confirmation save owed local records first and
+start no SDK session check or removal; a check a repaired ready state still owes
+stays with the next read that may start one.
+
+Every ready state that is published owes its run one exact check of the
+current connection's recorded session when the run's snapshot does not show it.
+The SDK child's own ready event starts that check at once. When the ready state
+could not be saved and a later read saves it again (the same snapshot,
+replayed), the check stays owed to that run and data generation until a read
+whose purpose allows it: interaction status, account reads, regular Review
+status reads, regular `session_wait_execution_result` reads and normal card
+reads. Status-only, saved-URI, wait-end, direct result
+(`session_get_execution_result`), Settings, card creation and action responses
+(including cancellation and conflicts) never start it. The check ends only
+when it was handed to the run or joined a check already running, when there is
+no recorded session or the session is already observed, or when the run or the
+data generation ends. A read that fails before the handoff (for example, the
+connection record cannot be read) leaves it owed. A check that was handed off
+is never sent again automatically, whatever its result.
 
 A new owner stops interrupted connection approval and records unconfirmed
 disconnection as failed. It expires old input and never replays financial work.
@@ -181,6 +259,24 @@ before admission, update the review; no signature request is sent. Once admitted
 the transaction remains fixed and the saved signing deadline applies. Reading
 or recovering an admitted attempt does not require a fresh quote or send it again.
 
+The wallet topic for a sign command is released only for the admitted attempt,
+its wallet run and connection while its stored signing authority still holds.
+The command carries that attempt's original deadline. The SDK child decides at
+its wallet-request call whether the attempt was cancelled or its deadline passed;
+only that decision reports the request as not sent. A stop, deadline or
+connection change that closes an attempt while its command is still with the
+child asks the child not to dispatch it. A cancel that arrives after dispatch does
+not turn the request into a non-dispatch, and an interrupted run is reported as
+interrupted, not as not sent.
+
+A returned signature is recorded as verified, once, before the network and
+session rechecks; their outcome, a stop or a deadline keeps that fact. Only the
+same wallet run's in-memory proof of that verification, presented with the
+session revisions observed after the network check, can admit the one
+submission. Stored rows, restored data and public responses cannot produce that
+proof. A restart ends the attempt with a reason for the stage it reached
+(before submission, verified but not submitted, or submitted).
+
 Changes to the target Sui grant or connection lifecycle invalidate affected
 unadmitted review material and pending submission permission atomically. Other
 chain grants, display metadata and list order do not invalidate Sui authority.
@@ -191,13 +287,91 @@ signature cannot continue under an unrecorded old permission.
 Before submission, an explicit user stop, an SDK connection change and a
 requested disconnect record distinct reasons. A disconnect request does not
 claim completed disconnection. The first terminal reason is retained.
+A user stop of an approval wait is accepted only while that approval is still
+revocable: awaiting signature, still permitted, before its signing deadline, and
+with no outcome the owner has observed but not yet saved (including an outcome
+or a mandatory revocation whose write was refused, even when the stored revision
+is unchanged). During the dispatch-decision grace after the deadline, a stop is
+refused and the earlier outcome is kept; a late signature cannot submit. A
+refused stop leaves the card open with a conflict that says nothing was stopped;
+only an admitted stop ends the card as cancelled. Repeating exactly the stop
+that was admitted (the same action and the card revision it consumed) returns
+that result with no new effect; an older selection or a different action on
+the ended card is a conflict. The same-account guard counts an observed
+signing outcome that is not yet saved, even after the SDK child's exit cleared
+its pending flag, and only for that account; once it is saved, normal progress
+resumes.
+A mandatory revocation (wallet change, disconnect request or service loss) is
+kept for the approvals it affects by the running server before any connection,
+review or request write that applies it, so a refused or rolled-back write
+(also a nested write that succeeded inside a larger write that was refused)
+cannot lose it. If those approvals cannot even be read, the interruption itself
+keeps signing closed for its connection or service run until they can; a later
+interruption or wallet answer observed meanwhile is applied after it and never
+becomes the recorded cause ahead of it. A wallet session change is kept the same
+way before its own connection record is read, with only its run, observation
+time and per-session revisions: while that record cannot be read, signing stays
+closed for that run's approvals, and the change is then decided once against
+the record it was observed for. Only a Sui grant or lifecycle change of that
+record ends its approvals; a metadata-only change, another run's record or a
+record that is already newer ends none. A
+disconnect request is kept only after its card, target, impact and admission
+were validated; if its write then fails, the recorded reason still says only
+that disconnection was requested. A restart is applied only inside its admitted
+Settings confirmation: if that confirmation cannot be saved, the current run
+becomes unavailable locally and its loss is the recorded cause, never a restart
+that did not happen. The SDK child is not stopped then; the next admitted
+restart stops it (or finds it already exited). Such a revocation whose status write is refused still closes the
+approval in the running server: the action that needed it fails for its caller, no stop is
+recorded or offered as a user stop, and a returned signature is neither
+verified nor submitted. The same-account guard and data replacement stay
+blocked meanwhile, also past the signing deadline. Reads report it as local
+settlement outstanding (`requestProgress: "settlement_pending"` with
+`nextStep.reason: "signature_outcome_unsaved"`), never as a request still
+waiting for the wallet. Once storage accepts the
+write, the next read records the revocation with its own reason and time (not a
+later deadline) and releases it; the user may then retry the action. A process
+restart instead ends the request through owner recovery.
+The first known cause of an approval's end is decided by the order in which
+the running server observed the events, not by comparing their times: a wallet
+answer observed after an unsaved revocation, even at the same clock time, does
+not replace it, and neither does a later interruption or a rolled-back write.
+When the original signing deadline ends the approval first, a later Disconnect,
+service loss, wallet service restart or user stop is not a new cause. Within the
+dispatch-decision grace only the wallet service's typed answer that the request
+was not sent to the wallet can still clarify the end, recorded at the time it
+was observed; any other late failure leaves the deadline as the cause, recorded
+at the original deadline.
+After the wallet returns a signature, the backend checks again that the
+approval is still open right before each remaining step that could still be
+prevented: before the signature verifier (which may read a remote source) and,
+after the Sui mainnet network check, before the wallet session check. An
+approval that ended meanwhile is never submitted; a signature verification
+already recorded stays recorded. From receipt of the reply, a failure to read
+the request or its deadline is an observed outcome like any other check
+failure: the reply is kept as not submitted (verified and submitted never), the
+approval reads as local settlement outstanding rather than a reply still being
+checked, and the next read records it, unless the deadline or another cause
+had already ended the approval first.
 After submission, connection updates and disconnect requests do not stop
 independent chain observation, including a lookup that has not started yet.
-Only the explicit transaction `stop_waiting` action stops that observation;
+Only the explicit transaction `stop_waiting` action with `stopEffect:
+"result_observation"` stops that observation;
 later connection events neither resume it nor extend its deadline. An explicit
 result read through a new management card can still inspect the same digest.
 An ended card cannot resume observation. A new exact-attempt result card can
 perform one lookup; its final recorded result also stays fixed. No event resends the transaction.
+The result card is admitted in the same transaction as its lookup reservation,
+or joins the lookup already running for the same attempt; it is never consumed
+without that lookup. Stopping automatic observation does not cancel a lookup
+already sent. If that automatic lookup then returns a verified chain result
+(success or failure), the result is recorded and completes the request. A
+non-final node observation from it (for example, not found yet) is not
+recorded. A direct result read records both kinds, also after automatic
+observation was stopped.
+`session_wait_execution_result` fixes the attempt, review revision, plan,
+account and reviewed digest on its first read and stops with a mismatch if any
+of them change.
 Callbacks already dispatched to submit or read a transaction may still record
 verified facts and settle their own pending flags while the same DB owner is
 valid. Wallet failure alone does not end an SDK promise. Server shutdown, owner

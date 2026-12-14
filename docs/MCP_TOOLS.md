@@ -386,6 +386,8 @@ If Sui metadata is unavailable, DeepBook-registered tokens can use pinned scalar
 
 If no verified decimals exist, `unit.status` is `unavailable` and clients must not infer decimals from the token symbol.
 
+The Account card reads display metadata separately from the balance scan. When that read fails for a coin type, the card keeps the confirmed balance row with its coin type and exact raw balance. It marks `unit` unavailable with `metadata_cache_unavailable` for a failed local metadata cache, or `metadata_lookup_failed` otherwise, and has no `display` amount. That row does not mark the balance scan incomplete. A raw balance that cannot be formatted with a verified unit is still left out, and the scan is marked incomplete. Wallet unit reads keep their own behavior and fail with `metadata_cache_unavailable`.
+
 `read_classify_wallet_assets` reuses the same explicit-address or active-account balance, unit, display, metadata cache behavior, and wallet snapshot quantity semantics as `read_summarize_wallet_assets`.
 
 It wraps each coin balance in `classification.assetClass: "coin_balance"`, `classification.balanceStatus`, and role labels such as `gas_candidate` or `deepbook_registered`.
@@ -619,7 +621,7 @@ Incomplete balance evidence means unknown, not zero:
 - gas totals;
 - Move call targets;
 - object and event counts;
-- failure details;
+- failure details in `analysis.failures`, one row per distinct set of observed structured execution-error fields (`abortCodeRaw`, `identifier`, `instructionOffset`, `sourceLineNumber`, `package`, `module`, `function`) with its transaction `count`. Rows that differ only in the source's withheld error text are one row. A field the source did not return is absent from that row and is not matched to another row's value;
 - protocol counts keyed by `protocolMatches[].protocolId`.
 
 `protocolMatches` are derived from package, module, function, event, object, or shared-object evidence already present in normalized details.
@@ -707,6 +709,7 @@ Tool source comparison:
 
 - `read_scan_sui_account_activity`, `read_scan_sui_function_activity`, `read_summarize_sui_activity_scan`, and `read_summarize_sui_function_activity_scan` return live GraphQL row facts.
 - Those live rows include requested-account fields, transaction context, and `detailLookup` references but no full `details`.
+- Each `detailLookup` carries the row's `digest` and the `account` it was read for. Pass both to `read_inspect_sui_transaction` so the lookup keeps the same requested-account scope. Stored summary rows carry the same reference.
 - The summary tools also return deterministic `analysis`.
 - `read_inspect_sui_transaction` is the full normalized detail path for a specific digest.
 - `read_summarize_sui_account_activity` reads only stored normalized facts from local SQLite.
@@ -1061,6 +1064,46 @@ A closed wallet card has no operation copy. Optional `result.pendingWork` record
 success does not create a recovery obligation from callback bookkeeping.
 Exact-operation get/wait still reports current `settlementPending`, including
 failed bookkeeping writes, without changing the card or replaying effects.
+For a Connect operation whose received response still needs its one remote
+session removal, `session_get_wallet_connection_card` and
+`session_wait_wallet_connection_card` called with that Connect card's `cardId`
+(or a normal `ui_read_card` of that card) may start that removal once, also
+after the card has closed; it is
+not retried automatically after an ambiguous reply. Every other read, including
+`ui_read_card` with `mode: "status_only"`, saved-URI reads, interaction status,
+Review, account and Settings reads, may only record such a response locally and
+never starts that removal. Interaction status, account reads, regular Review
+status reads, regular `session_wait_execution_result` reads and normal card
+reads may start the one retained-session check that a repaired wallet-service
+ready state owes to its run. Status-only, saved-URI, wait-end, Settings and
+direct result reads never start an SDK session check:
+`session_get_execution_result` saves local records and starts or joins only the
+lookup of its attempt's digest. The response returned by
+`ui_act_card` (including Stop connecting, `cancel`, `stop_waiting`, a duplicate
+or a conflict) and the response that creates a card are projections of the
+admitted effect only: they record local results at most and never start a
+removal, an SDK session check or a chain lookup. The action itself starts its
+own admitted work. While a received response cannot be recorded, its
+operation keeps `settlementPending` even after the wallet service child exits,
+and Settings refuses data replacement and connection-service restart with a
+`card_conflict` explaining that nothing was restarted or replaced.
+Once the removal was sent, its result (removed, or not confirmed) is a separate
+local record. While that record cannot be saved, the operation keeps
+`settlementPending` through the child's exit and a later run's ready state,
+a new Connect or Disconnect and data replacement (reset or restore) stay
+refused, and other reads continue. A connection-service restart is allowed
+then, also more than once: any later local read (including one made while a
+restarted service is still starting) saves the result under the same
+operation, the new service run gains no right to send it, and the removal is
+never sent again. A recorded removal that had not started when its run ended
+is kept as a failed connection for an explicit Disconnect, never sent by the
+next run.
+`stop_waiting` on a transaction card is accepted only while its approval is still
+revocable; otherwise it returns `card_conflict`, the card stays as it was, and
+the message says nothing was stopped. A wallet connection change, disconnect
+request or service loss observed first remains the recorded cause, also when
+the stop was displayed earlier and when saving that interruption had to wait
+for storage; the stop is never recorded as a user stop over it.
 A Connect card that sends no request has no network approval result or wallet
 name copied from another connection.
 
@@ -1122,6 +1165,23 @@ wait returns; they do not require a manual preparation click. A permitted live
 card can prepare automatically, while a failed update
 can require an explicit retry. Preparation is not an already pending wallet signature.
 
+An external proposal review is non-signable. Its card ends at creation and no
+request can be admitted, so the wait returns at once and the status, wait and
+execution-result responses carry `reviewKind: "proposal_review"` with
+`statusCategory: "final"` (an action review carries
+`reviewKind: "action_review"`), although `status` and `pollingStatus` remain
+`proposed` until the session expires. For a non-signable review no wallet
+approval, preparation or execution step remains.
+
+`statusCategory` is the one current decision for a review; the current
+status's place in `pollingHint` (for example `proposed` in `finalStatuses`
+for a proposal review), the wait's end and the answer guidance follow it. An
+action review without a request whose Review card input has ended (cancelled,
+expired or replaced) while the wallet service is available is also `final`:
+nothing runs and no input remains, and the ended input is not offered again.
+Its recorded preparation `status` is unchanged. Ask for a new Review to
+continue.
+
 A Review keeps its exact account and connection. Clearing the saved read address does not change its target. Disconnecting means
 a replacement connection needs a new Review. A new target requires
 a new Review; another connection with the same address cannot take over.
@@ -1136,15 +1196,46 @@ Only failed chain effects have `failureReason: chain_execution_failed`. Wallet
 rejection, local timeout, unavailable receipts and lost submission responses
 never fabricate a chain failure. An unknown result retains the digest for later
 reads. An explicit user stop after submission stops observation, not an on-chain
-transaction. Accepted `stop_waiting` also closes that card's business input;
+transaction. While `stop_waiting` is offered, the card's `stopEffect` names the
+one effect it commits: `approval_wait` ends the approval request,
+`result_observation` stops automatic result checks of the attempt for every
+card, and `card_wait` (a management card with an accepted result check while
+automatic checks are already stopped) ends only that card's wait. `card_wait`
+cancels no issued check or transaction: that check may still record its result
+in the request history. When another card changes the offered effect, the card
+needs a new selection and an earlier stop selection returns `card_conflict`,
+before and after a stop of the new selection was accepted.
+The closed card keeps the committed `stopEffect`.
+Accepted `stop_waiting` also closes that card's business input;
 a new `session_open_review_management` card may explicitly inspect the same
-attempt later. A duplicate stop on the cancelled card does not stop work started
-from a newer card. Wallet connection changes or a requested disconnect stop pending
+attempt later. Only an exact duplicate (the same action with the card revision
+the accepted stop consumed) returns the cancelled card's saved state, with no
+new effect; it never stops work started from a newer card. Any other input on
+the cancelled card, including an older selection, `cancel` instead of
+`stop_waiting`, or a stop on a saved result that does not record which stop
+closed it, returns `card_conflict` without an effect. A retry of the card's
+originally accepted input (for example its accepted `read_result`) returns the
+same saved state. On a Connect card whose operation the user stopped, `cancel`
+and `stop_connection` for that same operation are the same stop; a Connect card
+cancelled before any request was sent accepts only `cancel` as its duplicate.
+Wallet connection changes or a requested disconnect stop pending
 submission permission with their own recorded reason; they do not claim that the
 user stopped waiting or that disconnection already succeeded. After submission,
 those connection events preserve independent observation of the same digest,
 including the first lookup after the submit response. They neither stop that
 observation nor resume observation the user explicitly stopped.
+
+Quote input the product itself rejected uses the separate review check
+`deepbook_quote_input_rejected` with the product's own text; it is not reported
+as a quote-source failure.
+
+The optional `lookupIssue` explains why another result check could not start or
+a new result could not be saved. A stored observation keeps its timestamp while
+the server finishes local bookkeeping, and every reader returns the saved facts
+with the same `lookupIssue`. A lookup failure that has not been saved yet does
+not make wallet-dependent reads return an error: they report it as
+`lookupIssue` with `requestProgress: "settlement_pending"` until the next
+status check saves it (see the lookup failure description below).
 
 The original request's stored deadlines are unchanged by a management card.
 A new signature requires a newly reviewed revision and explicit selection.
@@ -1294,17 +1385,57 @@ current snapshot with `error.code: "wallet_unavailable"`; invalid permissions
 and storage failures do not receive a success snapshot. Review creation can
 still display non-signable proposal facts and stored request management.
 
-Wait `timed_out` is only a local wait outcome. Reads may update stored expiry or
+Wait `timed_out` and `local_record_saved` are only local wait outcomes. Reads may update stored expiry or
 receipt facts, so these session tools are annotated `readOnlyHint: false`.
 Their effects do not include signing or submission. The returned `pollingHint`
 and `statusCategory` distinguish required user action, pending observation and
 local request closure; closure alone does not prove chain success or failure.
 
+Three Review reads differ in what they may start:
+
+- `session_get_review_status` and each read of `session_wait_execution_result`
+  apply the recorded deadline. Inside the initial observation window they may
+  start the regular automatic lookup, or join the one already running.
+- `ui_read_card` with `mode: "status_only"` applies the recorded deadline and
+  may settle local records. It never starts a lookup.
+- `session_get_execution_result` is an explicit lookup of the same digest. It
+  joins a running lookup instead of starting a second one and returns after
+  that one call ends.
+
+A wait stays with the same attempt. It reads again as soon as the running
+lookup ends when that read starts nothing new: the lookup was explicit, or the
+request left the initial observation, or automatic checks were stopped, or the
+window ended. Otherwise it keeps its regular read interval. The read after that
+notification, and the last read at the wait's own timeout, only read the stored
+state and apply local settlement; they never start or join a lookup and do not
+restart the wait's own interval or limit. The last read is decided from the
+time the wait actually resumed: when the timeout and the regular read fall at
+the same time, or the wait resumes after its timeout, that read only settles.
+A regular read whose wait ends, or whose host request is aborted, while it is
+being evaluated also starts or joins no lookup; the check is made right before
+the lookup decision. Other readers keep their own rights. The wait never
+extends the window, approval or submission.
+
+Submission is admitted through one procedure. After the wallet's signed
+transaction is verified, that procedure itself checks the open signing
+authority, reads the current Sui mainnet chain identifier and rechecks the
+current wallet run and exact session grant before the final atomic revision
+comparison. A caller cannot skip those checks by forwarding earlier revisions
+or an earlier verification; a verification is used at most once.
+
 A request's `reason` distinguishes a directly confirmed transaction-digest
 mismatch from submission checks that could not be completed. Incomplete SDK,
 network or storage checks do not prove a wrong signer, wallet rejection or chain
 failure. Backend-authored domain reasons remain specific; raw SDK/RPC/database
-errors are not exposed. Already committed signature-verification facts are
+errors are not exposed. For a failed chain outcome, public results keep the
+structured `effectsStatus` facts but omit the SDK free-text `errorMessage`.
+This applies to stored request reads, closed and saved review cards, live and
+saved receipt cards, execution details in stored activity, and the execution
+results in a local-data backup export. The Receipt view shows the structured
+`errorKind` and `failedCommand` facts as received. A backup export also carries
+stored review states in the same public form that review reads return, applied
+alike to state snapshots and admitted requests. Backup restore validation is
+unchanged. The stored verified record itself is unchanged. Already committed signature-verification facts are
 retained when a later submission-admission check fails.
 
 ### Stored review activity
@@ -1315,12 +1446,167 @@ one review session and its explicit current attempt, including optional
 `currentAttemptId`, `reviewRevision`, `transactionDigest`, request and chain
 status. `dataScope.recordCount` counts the complete filtered scope before limit.
 
+`requestStatus` is the recorded status. When it is `awaiting_signature`,
+`submitting` or `awaiting_chain_result` (or `outcome_unknown` while a result
+lookup is still reserved or running), `requestProgress` adds the current fact,
+classified by the same rule the Review session status uses. Each list, funnel
+or detail response evaluates every row at one server time and from one SQLite
+read snapshot; these history reads never apply deadlines, observe the chain or
+settle a request. Values are `in_progress`, `settlement_pending`,
+`observation_stopped`, `deadline_elapsed`, `work_unconfirmed` and
+`not_resumable` (the live request record is no longer held, for example after a
+backup restore). Only `in_progress` is running work. A `not_resumable` attempt
+is unresolved history: it is not re-signed, re-submitted or resumed. No
+`requestProgress` value is signing or submission authority; those are checked
+again when an action is admitted. `settlement_pending` also covers an
+`awaiting_signature` attempt whose terminal signing outcome was observed by the
+current owner while its status write is still unsaved; the next status check
+saves that observed cause, and a deadline, stop, Disconnect, service loss or
+Settings restart applied meanwhile records the same cause. The saved status change carries
+the time the outcome was observed, not the time storage accepted it. The outcome
+can be an explicit wallet decline, the SDK child's confirmed refusal to send,
+a request this server never handed to the wallet service, a returned signature
+that will not be submitted, or a sent request whose answer was not confirmed
+(a generic wallet-service failure or session change proves neither a wallet
+answer nor non-delivery). `settlement_pending` is progress only: it never
+states that the wallet answered, and the saved `reason` names only the stage
+this server knows. The approval's local signing permission is revoked in its
+own commit as soon as the outcome is observed, apart from the status write, so
+a refused status write never leaves the approval usable; a deadline reached
+while the write is still refused keeps that revocation and is recorded with the
+observed cause once writing works. While the write is refused the status is
+unchanged, no stop is offered and an earlier stop records nothing, the Review
+card says that this approval request ended here and that saving its outcome has
+not finished, rather than awaiting approval, and the request no longer counts
+as an approval that Disconnect or a Settings restart would stop. The external
+wallet window is not cancelled by any of these. The unsaved
+outcome is held only by the running owner: after a server restart, owner
+recovery records only the stage the stored request proves, not the outcome.
+Nothing is sent to the wallet again.
+
+Disconnect (`requestCount` and `impactId` of the disconnection impact) and the
+Settings restart confirmation (each request's `approval_revocable` and the
+"Wallet approval requests to stop" count) use one decision: a request still
+awaiting approval, holding local signing permission, before its deadline and
+with no observed outcome retained. A change of that decision makes an earlier
+confirmation stale at final admission, also when the stored request revision
+did not change. A restart preparation recorded before `approval_revocable`
+existed records no such decision, so its card shows only the number of
+transaction requests, with no count of approvals to stop, and a note to check
+the restart again. Its status is not read as an approval or a wallet answer.
+Confirming it is refused as stale (`card_conflict`) without stopping anything;
+a new check records the decision.
+
+The same `requestProgress`, decided once per read, is also returned by
+`session_get_review_status`, `session_get_execution_result`,
+`session_wait_execution_result`, each `pendingReviewSessions.items[]` entry of
+`session_get_interaction_status`, and the live Review card data, whenever the
+current request has one. It is omitted when nothing runs or remains to be
+saved. `settlement_pending` is distinct from an open approval or current chain
+work (`in_progress`) and from a completed request (no `requestProgress`). It
+ends a wait (`statusCategory: "final"`) because nothing remains to observe, but
+a review with `settlement_pending` is still listed as a pending local
+interaction until a status read saves its record. Status, settlement-only and
+wait reads start no chain read for it, and an execution-result read returns the
+stored snapshot without a new lookup until the record is saved.
+
+A read keeps its purpose until its final effect. A regular or automatic
+invocation (`session_get_review_status`, `session_get_interaction_status`
+including its connection reconciliation, `session_wait_execution_result`, or
+an ordinary card read) that saves an attempt's pending lookup record or
+release ends there for that attempt: within the same invocation it neither
+starts nor joins a chain lookup of it. A wait in that position, whether the
+save happened at its first read or after its own lookup ended, returns at once
+with `waitOutcome: "local_record_saved"` instead of sleeping to its timeout.
+After the review and attempt identity checks, that outcome takes precedence over
+a final status. The returned request status and `statusCategory` are the stored
+result of the save: saving a check that observed a chain result it could not
+store moves the request to `outcome_unknown`, which is final. The failure
+record and the release of the check's reservation are saved separately: a wait
+that saved either part returns `local_record_saved`, also while the other part
+is still unsaved (then `requestProgress` stays `settlement_pending`), and a
+later wait that saves the remaining part reports its own save. A wait that
+saved nothing, including one whose save attempt was refused or found the
+record already saved, reports its status as usual. An invocation is one MCP JSON-RPC message,
+also when one HTTP request carries several; another message, request, card
+action or wallet callback starts as its own invocation, and work outside any
+invocation starts no automatic lookup. A later regular read is a new invocation
+and may start an eligible automatic check. An explicit lookup
+(`session_get_execution_result`, or `read_result` on a management card) may
+first save that record and then starts or joins one check only after the save
+succeeded and its own admission passed; when the save fails, no lookup starts
+and no card input is consumed. Status-only, saved URI, history, wait-end,
+cancellation and lookup-end reads cause no chain or wallet effect. They may
+save local records, including a wallet-service ready state whose save failed,
+but the retained-session check that ready state needs is left to the next read
+that may start one (for example interaction status or a normal card read). A
+direct result read likewise leaves that check, and its own lookup is limited
+to the attempt's digest. The check stays owed to that run and data generation
+until it is handed to the run, it proves unnecessary, or the run ends. A failed
+read before the handoff keeps it owed, and a check that was handed off is
+never sent again automatically.
+
+`session_get_review_status` and `session_get_execution_result` both list
+`attemptId`, `requestStatus` and `request` in `userAnswerUse.answerFields`
+when the review has an admitted request. Within `request`, `reason`,
+`lastObservation` and `lookupFailure` are separate facts. When
+`requestProgress` is present, `userAnswerUse.cannotAnswer` includes
+`wallet_answer_or_request_delivery_from_requestProgress`.
+
+A request may carry `lookupFailure` (`reason`: `result_not_saved` or
+`request_not_checked`, and `failedAt`) when the latest result lookup ended
+without saving its outcome. It is separate from `lastObservation` (the node's
+last saved answer) and from `reason` (the request's original cause), and it is
+the same in the Review session status, the execution result, open and closed
+management cards and history. A later saved observation or chain result
+replaces it. Session status and execution result responses also report its
+message as `lookupIssue`. When the failure itself cannot be saved yet, the
+lookup reservation stays held, no observation is invented, the same message is
+reported as `lookupIssue` with `requestProgress: "settlement_pending"`, and
+joined management cards stay open; the next status check saves it, closes those
+cards as failed and releases the reservation without another lookup. `failedAt`
+is the time the lookup ended without saving its outcome, also when the record
+itself was saved later. An unsaved lookup failure does not make the
+interaction status or other wallet reads fail: a lookup only follows
+submission or an unknown outcome, so its record never changes wallet
+authority.
+
+`reason` is read exactly as recorded when the status changed, for example the
+denied node access that made the outcome unknown. A later saved observation of
+the same digest (such as "not found") is reported only in `lastObservation`
+and never replaces that cause on read. Earlier releases replaced a cause
+phrased as a node observation with the latest observation's message when
+reading; the stored rows are unchanged, so existing records and backups now
+show their recorded cause.
+
+Compatibility: `lookupFailure` is stored inside the existing
+`review_requests.observation_json` column, beside the node observation
+(`{ kind, observedAt }`), and exported in that column. Existing rows and
+backups, which hold the observation alone or no value, are read and restored
+unchanged. The database schema and backup format identifier are
+unchanged. A release before this field rejects a live row or backup row whose
+`observation_json` contains `lookupFailure` (or holds only a failure) as an
+invalid stored observation, and a closed card saved with such a request; it
+does not misread it as an observation.
+
+A review started with `action_start_review` is bound to its confirmed fixed
+account when it is created (`created` then `wallet_connected` at the creation
+time), so a review cancelled before preparation still appears in that
+account's list, detail and funnel. External proposals without an account are
+not bound to one.
+
 `read_summarize_review_funnel` keeps the session denominator. `reviewStatusCounts`
 is the preparation distribution; `requestStatusCounts` is a list of
 `{ requestStatus, count }` entries (including zero counts); `executionStatusCounts`
 has success/failure counts. Status strings are data values, not secret-like JSON
 field names. Request counts plus `withoutRequest` equal total. Chain counts plus
 `withoutExecutionResult` equal total. Wallet rejection is not chain failure.
+`waitingRequestProgress` splits the current requests recorded as waiting
+(`awaiting_signature`, `submitting`, `awaiting_chain_result`) into
+`in_progress`, `observation_stopped`, `settlement_pending`, `deadline_elapsed`,
+`work_unconfirmed` and `not_resumable` (all six keys are always present); its
+counts sum to those waiting entries of `requestStatusCounts`, which stay the
+recorded statuses. `outcome_unknown` is not counted there.
 
 `opened` counts first authenticated normal Review-card state reads, not frames,
 model creation or wallet approval. walletConnected/stateComputed and review
@@ -1338,12 +1624,17 @@ attempt. This metric is neither a submission total nor a mandatory funnel step.
 
 `read_get_review_session_detail` returns the current `request`, full
 `requestCount`, capped `requests`, revision-bound state snapshots and transitions
-with `domain` and optional attemptId. Each request may contain a verified
+with `domain` and optional attemptId, and `requestProgress` for a current
+request recorded as waiting. Each request may contain a verified
 `execution`; absent execution does not imply failure. Current request is returned
 even if the history list is truncated. Historical attempts remain evidence after
 live cleanup or public backup import, never authority to manage or sign.
 Response-local `userAnswerUse` only enables execution answers where execution
-facts actually exist.
+facts actually exist. Its `followUp` to `session_get_review_status` is present
+only when the same read found a live review with this id that is still bound to
+the history's account and plan; otherwise it is omitted. `read_list_review_activity`
+hands off each row through both `activities[].reviewSessionId` and
+`activities[].account`.
 
 ## Account Tools
 
@@ -1488,6 +1779,27 @@ and Host acknowledgment do not provide that local success. These fields never
 identify the destination chosen by a Host download dialog. Existing user
 files are never deleted by private snapshot cleanup. Private publication
 identities and source inode/device facts are not public projection fields.
+The location is stored together with the saved outcome, so the original card,
+another delivery card, a status card opened after the save and the saved card
+URI all read the same location. The location is the record of that save, not
+proof that the file exists now.
+
+A save recorded by an earlier version may lack the stored location. The server
+then uses only the closed card of the same save attempt, and only when it
+names this operation, file ID, SHA-256, size, save attempt, save time and a
+completed `stored_locally` result in the current data epoch. It never
+recomputes a path or uses another card's value. When the saved outcome itself
+is a fact of this operation but its location cannot be verified, a still-open
+delivery or status card reads a limited past result: `phase: "terminal"`,
+`result.outcome: "completed"`, `result.completionScope: "backup_delivery"`,
+`result.message: "A local save was recorded. Its location could not be
+verified."` and `result.details` containing exactly
+`backupLocationStatus: "unverified"`, `backupLocationReason`
+(`legacy_location_missing` or `legacy_location_mismatch`) and `backupSavedAt`.
+The limited result has no `backupLocation`, `download`, `file`, input or file
+action; it creates, sends or copies nothing. Already closed cards keep their
+stored content. When the save itself cannot be tied to the operation, the
+existing conflict is returned instead.
 
 Current `data.facts` uses the same fixed-address and connection qualification rules
 as interaction status, through a fact reader that does not settle another
@@ -1543,7 +1855,29 @@ internal MCP JSON-RPC message remains within 65,536 UTF-8 bytes; oversized uploa
 rejection can report a smaller raw chunk limit before any write. The backup check validates
 strict current backup shape/references without endpoint contact. Confirmation
 verifies imported endpoints report Sui mainnet and rechecks current data and
-unsettled wallet/transaction work before atomic replacement.
+unsettled wallet/transaction work before atomic replacement. A request still
+awaiting approval before its deadline stays unsettled after the wallet service
+exited, and an observed signing outcome that is not saved yet also blocks.
+Owed local records are saved first in their own commits, without wallet, chain
+or network work; a record saved that way makes an earlier preparation stale.
+A normal read of an unfinished reset, import or restart card first saves those
+owed records and applies passed request deadlines, then reports the resulting
+state: when its preparation became stale, the card offers `settings_prepare`
+again instead of `settings_confirm`, and its counts come from a new preparation.
+A prepared change other than a restore reports `data.preparationCheck.status`:
+`current` (it can be confirmed now), `outdated` (the counts or impact it shows
+no longer match current facts although no stored write reset it, for example an
+approval whose signing deadline passed during the dispatch-decision grace; only
+`settings_prepare` is offered) or `blocked` with a `message` (its facts still
+hold but confirmation is prevented for now, such as an unrecorded wallet
+connection response or unsettled wallet work; nothing is offered to confirm,
+and a later read, which saves owed local records first, reports the result). The same decision gates the
+offered actions and final admission.
+Deciding which actions to offer changes no data; the final admission rechecks
+the same facts in its own transaction, and nothing is removed before the
+outermost commit. A received wallet connection response that cannot be recorded
+yet keeps replacement and restart refused; recording it does not start the
+remote removal owed to its Connect operation.
 The prepared import includes current/incoming record counts. Accounts and records
 are restored as history, never as active connection or signing authority.
 Both preparation and final admission settle request deadlines before capturing
@@ -1587,12 +1921,22 @@ File continuations also use app-only `ui_act_card`:
   and conflicting reports for one attempt are rejected. A late older report
   cannot change the current attempt or end its retention. `unsupported` requires
   exactly `failure: {method: "ui/download-file", code: -32601}`; other statuses
-  must omit `failure`. Only the actual download call's method-not-found result
-  supplies that report. It is atomically admitted with the same snapshot's local
-  publication intent when no earlier delivery is possible. A busy shared slot
-  rejects that admission atomically; the View can record the same received
-  report again without another Host call. An older or ended attempt report
-  never admits publication.
+  must omit `failure`. `not_sent` may carry `notSentReason`:
+  `backup_unverified` when the file read back from the server could not be read
+  or did not match, or `pre_dispatch_check_failed` when the final check before
+  the Host call stopped a verified file. Other statuses must omit it. The
+  reason is part of the report, so the same status with a different reason is
+  a conflicting report. A lost Host response after the download call started
+  is reported as `unconfirmed`. Only the actual download call's
+  method-not-found result supplies the `unsupported` report. It is atomically
+  admitted with the same snapshot's local publication intent when no earlier
+  delivery is possible. A busy shared slot rejects that admission atomically
+  and records nothing from the report; the refusal carries
+  `error.details.retrySameReport: true`. Only that marker lets the View keep a
+  refused report and send the same report again without another Host call;
+  every other refusal is final for that report. An older or ended attempt
+  report never admits publication, and a `not_sent` report for an attempt
+  that is no longer current is refused without the marker.
 - `settings_cancel_download`: `operationId`, `fileId` and `attemptId`; ends
   further delivery of that snapshot, not a Host dialog or a user-saved file.
   Cancellation is refused while a local save is in progress or its outcome is
@@ -1635,7 +1979,16 @@ requests. Admission revokes their submission authority before stopping the old
 child. The result waits for the owned child's exit, new run reservation,
 startup and complete observation. A new explicit Settings confirmation can
 supersede a startup still pending; it cannot replace stopping or erase a known
-failure. Already admitted submissions keep observing the same digest. Restart
+failure. A startup result that could not be saved when it occurred, including
+while the Settings records could not be read, is recorded once by a later read
+with its original time; it does not start another run. When storage refuses a
+restart confirmation itself, nothing of that confirmation is applied, but the
+current run becomes unavailable locally: that run's loss ends its approvals,
+and a startup still pending on it is recorded as failed ("did not become
+available"). The SDK child is not stopped then; the next admitted restart stops
+it, or finds it already exited. The same confirmation can be sent again when
+nothing else changed; a confirmation that would have superseded the failed
+startup needs a new check. Already admitted submissions keep observing the same digest. Restart
 does not confirm an interrupted disconnect or sign/submit a new transaction.
 The confirmation identifies wallet connection records with their recorded status
 and addresses. Historical disconnected/failed records do not prove a current
@@ -1743,6 +2096,10 @@ A deterministic protocol rejection during SDK build-time simulation is reported
 as a simulation rejection, not proof of missing account objects or funds. Refresh
 or a new user-selected constraint does not establish success until the complete
 review is recomputed. The backend does not relax slippage to make a build pass.
+A build-time simulation call that failed in transport, timeout or endpoint
+availability returns `refresh_required` under the same rule as review-time
+simulation (see `SDK_API.md`). Other build-time simulation exceptions remain
+blocked.
 
 
 Stored external activity counts unique transactions by account and digest. `relationshipCounts` counts distinct digests in each relationship. `relationshipObservationCounts` counts observations, including repeated reads. `accountCoinFlows` sums only complete account balance changes among returned unique transactions and exposes the complete and incomplete denominators. `lastObservationDetail` describes the latest observation, even when a previous complete detail remains available. Live scan `analysis.coinFlows` describes its returned transaction context. A digest lookup can report an unconfirmed relationship for an explicitly supplied address.

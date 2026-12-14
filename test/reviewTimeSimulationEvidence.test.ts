@@ -1,6 +1,8 @@
-import { GrpcTypes } from "@mysten/sui/grpc";
+import { GrpcTypes, SuiGrpcClient } from "@mysten/sui/grpc";
+import { Transaction } from "@mysten/sui/transactions";
 import { withGrpcSimulation } from "./fixtures/reviewTimeSimulation.js";
 import { describe, expect, it } from "vitest";
+import { transportObservingFetch } from "../src/core/suiEndpoint.js";
 import {
   createReviewTimeSimulationProducer,
   publicTransactionSimulationSummaryFromEvidence,
@@ -275,7 +277,11 @@ describe("review-time simulation evidence", () => {
     expect(outcome.checks[0]?.id).toBe(expected ? "minimum_output_not_met" : "review_time_simulation_result_failed");
   });
 
-  it("marks transport-level thrown simulation calls as transient refresh-required failures", async () => {
+  it.each([
+    ["direct", () => Object.assign(new Error("gRPC unavailable"), { code: "UNAVAILABLE" })],
+    // A wrapper without its own code keeps the call's code on its cause; no text is read.
+    ["wrapped", () => new Error("", { cause: Object.assign(new Error(""), { code: "UNAVAILABLE" }) })]
+  ] as const)("marks a %s transport-level code on a thrown simulation call as a transient refresh-required failure", async (_form, thrown) => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
     const material = await recordTestTransactionMaterial({
       materialStore,
@@ -290,7 +296,8 @@ describe("review-time simulation evidence", () => {
       client: withGrpcSimulation({
         core: {
           async simulateTransaction() {
-            throw new Error("gRPC unavailable");
+            // An explicit SDK status code, not the wording, is the evidence.
+            throw thrown();
           }
         }
       }),
@@ -306,11 +313,92 @@ describe("review-time simulation evidence", () => {
       now: new Date("2026-06-06T00:00:02.000Z")
     });
 
+    // No transport fact was recorded for this client, so only the code is named.
     expect(outcome).toMatchObject({
       status: "refresh_required",
       refreshReason: "simulation_transient_failure",
-      checks: [{ id: "review_time_simulation_transient_failure", status: "fail" }]
+      checks: [{ id: "review_time_simulation_transient_failure", status: "fail",
+        message: "Sui simulation did not return a result. The call ended with the code UNAVAILABLE. This may clear on a later attempt." }]
     });
+  });
+
+  // Only the node's HTTP response is controlled. The product's gRPC client
+  // shape (SuiGrpcClient with transportObservingFetch), the pinned grpc-web
+  // transport's status mapping and the producer's own abort signal are real.
+  const grpcWeb = (headers: Record<string, string>) =>
+    new Response(new Uint8Array(0), { status: 200, headers: { "content-type": "application/grpc-web", ...headers } });
+  // An HTTP 200 whose body fails as soon as anyone reads it.
+  const interruptedGrpcWeb = (headers: Record<string, string>) => new Response(new ReadableStream<Uint8Array>({ pull(controller) {
+    controller.error(new Error("socket closed while receiving the body"));
+  } }), { status: 200, headers: { "content-type": "application/grpc-web", ...headers } });
+  const interrupted = "The request failed or its response was interrupted before a complete result arrived.";
+  const httpStatus = (status: number) => `The endpoint answered with HTTP status ${status} and no gRPC failure status.`;
+  it.each([
+    // The transport reports UNKNOWN; the recorded gateway status establishes the failure.
+    ["confirmed HTTP 502", () => new Response("", { status: 502, statusText: "Bad Gateway" }), httpStatus(502)],
+    // The transport reports RESOURCE_EXHAUSTED and UNAVAILABLE for these statuses.
+    // The transient code decides as before; the check names the HTTP status it
+    // was mapped from: a rate limit is not reported as a lost connection or a timeout.
+    ["HTTP 429 rate limit", () => new Response("", { status: 429, statusText: "Too Many Requests" }), httpStatus(429)],
+    ["HTTP 503", () => new Response("", { status: 503, statusText: "Service Unavailable" }), httpStatus(503)],
+    // A malformed grpc-status header makes the transport report INTERNAL for
+    // these statuses, so the recorded HTTP status decides alone: 429 is not a
+    // gateway status and stays blocked, 503 is one.
+    ["malformed header status on HTTP 429", () => new Response("", { status: 429, statusText: "Too Many Requests",
+      headers: { "content-type": "application/grpc-web", "grpc-status": "99" } }), "blocked"],
+    ["malformed header status on HTTP 503", () => new Response("", { status: 503, statusText: "Service Unavailable",
+      headers: { "content-type": "application/grpc-web", "grpc-status": "99" } }), httpStatus(503)],
+    // The transport reports INTERNAL; the recorded interruption establishes the failure.
+    ["body-receive disconnect", () => interruptedGrpcWeb({}), interrupted],
+    ["request rejected before any response", () => { throw new TypeError("fetch failed"); }, interrupted],
+    // The transport ends the call on the header status and never reads the
+    // body, so the body's failure is no fact of this call: the node's status,
+    // or the malformed header the transport reports as INTERNAL, decides.
+    ["header UNKNOWN on HTTP 200 with an unread interrupted body", () => interruptedGrpcWeb({ "grpc-status": "2" }), "blocked"],
+    ["header INTERNAL on HTTP 200 with an unread interrupted body", () => interruptedGrpcWeb({ "grpc-status": "13" }), "blocked"],
+    ["malformed header status on HTTP 200 with an unread interrupted body", () => interruptedGrpcWeb({ "grpc-status": "99" }), "blocked"],
+    ["HTTP 500 control", () => new Response("", { status: 500, statusText: "Internal Server Error" }), "blocked"],
+    // Server statuses carried in grpc-web headers: no transport fact and no transient code.
+    ["UNKNOWN status with transport wording", () => grpcWeb({ "grpc-status": "2", "grpc-message": "gRPC unavailable: connection reset" }), "blocked"],
+    ["INTERNAL status without transport facts", () => grpcWeb({ "grpc-status": "13", "grpc-message": "terminated" }), "blocked"],
+    // The node's explicit status travels with the recorded 502; the HTTP fact is
+    // carried but never ranked above the status the node sent.
+    ["explicit node status alongside HTTP 502", () => new Response("", { status: 502, statusText: "Bad Gateway",
+      headers: { "content-type": "application/grpc-web", "grpc-status": "9" } }), "blocked"],
+    // UNKNOWN and INTERNAL are also codes the transport substitutes, but here
+    // the node sent them explicitly, so they compete with the recorded 502
+    // exactly like any other explicit status, with or without status text.
+    ["explicit node UNKNOWN alongside HTTP 502", () => new Response("", { status: 502, statusText: "Bad Gateway",
+      headers: { "content-type": "application/grpc-web", "grpc-status": "2", "grpc-message": "gRPC unavailable: connection reset" } }), "blocked"],
+    ["explicit node INTERNAL without text alongside HTTP 502", () => new Response("", { status: 502, statusText: "Bad Gateway",
+      headers: { "content-type": "application/grpc-web", "grpc-status": "13" } }), "blocked"],
+    // A grpc-status of OK on a failed response is not a node failure status:
+    // the transport substitutes UNKNOWN from the HTTP 502, which then decides.
+    ["OK status on HTTP 502", () => new Response("", { status: 502, statusText: "Bad Gateway",
+      headers: { "content-type": "application/grpc-web", "grpc-status": "0" } }), httpStatus(502)],
+    // The structured code reaches the same judgment without any status text.
+    ["explicit UNAVAILABLE without status text", () => grpcWeb({ "grpc-status": "14" }), "The call ended with the code UNAVAILABLE."]
+  ] as const)("classifies a %s from facts recorded for that call, not from the code or text", async (_label, respond, expected) => {
+    const materialStore = new InMemoryLocalTransactionMaterialStore();
+    const material = await recordTestTransactionMaterial({ materialStore, reviewSessionId: "review_1", planId: "plan_1", account,
+      now: new Date("2026-06-06T00:00:00.000Z"), computedAt: new Date("2026-06-06T00:00:01.000Z"), expiresAt: new Date("2026-06-06T00:30:00.000Z") });
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const client = new SuiGrpcClient({ network: "mainnet", baseUrl: "https://node.example.invalid",
+      fetch: transportObservingFetch(async (_url, init) => { signals.push(init?.signal); return respond(); }) });
+    const producer = createReviewTimeSimulationProducer({ client, materialStore, network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier });
+    const outcome = await producer({ transactionMaterial: material.handle, transactionMaterialDigest: material.digest,
+      now: new Date("2026-06-06T00:00:02.000Z") });
+    // One simulation request, sent with the producer's own call signal.
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(outcome).toMatchObject(expected !== "blocked"
+      ? { status: "refresh_required", refreshReason: "simulation_transient_failure",
+          checks: [{ id: "review_time_simulation_transient_failure", status: "fail",
+            message: `Sui simulation did not return a result. ${expected} This may clear on a later attempt.` }] }
+      : { status: "blocked", blockedReason: "object_resolution_failed",
+          checks: [{ id: "review_time_simulation_exception_blocked", status: "fail" }] });
+    expect(outcome.checks).toHaveLength(1);
+    expect(JSON.stringify(outcome)).not.toMatch(/connection reset|terminated|Bad Gateway|Too Many Requests|Service Unavailable|socket closed|fetch failed/);
   });
 
   it("blocks non-transient thrown simulation calls instead of marking them refreshable", async () => {
@@ -536,6 +624,26 @@ describe("review-time simulation evidence", () => {
         now: new Date("2026-06-06T00:00:03.000Z")
       })
     ).toThrow("simulation changedObjectCount must match objectChanges length");
+  });
+
+  it("blocks material whose digest binding fails without classifying it as stale", async () => {
+    const materialStore = new InMemoryLocalTransactionMaterialStore();
+    const material = await recordTestTransactionMaterial({ materialStore, reviewSessionId: "review_1", planId: "plan_1", account,
+      now: new Date("2026-06-06T00:00:00.000Z"), computedAt: new Date("2026-06-06T00:00:01.000Z"), expiresAt: new Date("2026-06-06T00:30:00.000Z") });
+    const client = createSuccessfulReviewTimeSimulationClient(account);
+    const producer = createReviewTimeSimulationProducer({ client, materialStore, network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier });
+    // A real digest of another transaction, not the stored bytes' digest.
+    const other = new Transaction();
+    other.setSender(account); other.setGasBudget(2000); other.setGasPrice(1);
+    other.setGasPayment([{ objectId: `0x${"b".repeat(64)}`, version: "1", digest: "7".repeat(44) }]);
+    const otherDigest = await Transaction.from(await other.build()).getDigest();
+    expect(otherDigest).not.toBe(material.digest.transactionDigest);
+    const outcome = await producer({ transactionMaterial: material.handle,
+      transactionMaterialDigest: { ...material.digest, transactionDigest: otherDigest }, now: new Date("2026-06-06T00:00:02.000Z") });
+    expect(outcome).toMatchObject({ status: "blocked", blockedReason: "object_resolution_failed",
+      checks: [{ id: "review_time_simulation_material_unavailable", status: "fail",
+        message: "transaction material digest does not match stored transaction bytes" }] });
+    expect(client.calls).toHaveLength(0);
   });
 
   it("requires live stored material before simulation", async () => {

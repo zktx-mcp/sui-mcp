@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { waitForExecutionResult, WAIT_OUTCOMES } from "../../../core/session/wait.js";
-import { reviewStatusResponse } from "../../../core/session/status.js";
+import { isNonSignableReview, reviewStatusResponse } from "../../../core/session/status.js";
 import type { McpServerDeps } from "../../server.js";
 import { errorToolResult, okToolResult } from "../../result.js";
 import { successOutputSchema } from "../../schemas.js";
@@ -19,10 +19,10 @@ export function registerExecutionResultTools(server: McpServer, deps: McpServerD
     annotations: { readOnlyHint: false, openWorldHint: true, destructiveHint: false }
   }, async ({ reviewSessionId }) => {
     try {
-      const state = await readCurrentReview(deps, reviewSessionId, true);
+      const state = await readCurrentReview(deps, reviewSessionId, { kind: "explicit_result" });
       if (!state) return errorToolResult({ kind: "session_not_found", details: { reviewSessionId } });
       const request = state.request;
-      return okToolResult({ ...reviewStatusResponse(state), userAnswerUse: executionResultUserAnswerUse({ reconciliationRequired: !!state.connectionReconciliationRequired, hasRequest: !!request, hasExecutionResult: !!request?.execution }) });
+      return okToolResult({ ...reviewStatusResponse(state), userAnswerUse: executionResultUserAnswerUse({ reconciliationRequired: !!state.connectionReconciliationRequired, hasLookupIssue: !!state.lookupIssue, hasRequest: !!request, hasRequestProgress: !!state.requestProgress, hasExecutionResult: !!request?.execution, proposalReview: isNonSignableReview(state.session) }) });
     } catch (error) { return sessionStoreToolError(error, deps.logger); }
   });
   server.registerTool(TOOL_NAMES.sessionWaitExecutionResult, {
@@ -32,9 +32,10 @@ export function registerExecutionResultTools(server: McpServer, deps: McpServerD
     annotations: { readOnlyHint: false, openWorldHint: true, destructiveHint: false }
   }, async ({ reviewSessionId, timeoutMs }, extra) => {
     try {
-      const result = await waitForExecutionResult((id, _now, attemptId) => readCurrentReview(deps, id, false, attemptId), reviewSessionId, { timeoutMs, signal: extra.mcpReq.signal });
+      const result = await waitForExecutionResult((id, _now, purpose) => readCurrentReview(deps, id, purpose), reviewSessionId, { timeoutMs, signal: extra.mcpReq.signal,
+        ...(deps.workflow ? { lookupEnded: (attemptId: string) => deps.workflow!.lookupEnded(attemptId) } : {}) });
       return okToolResult({ waitOutcome: result.waitOutcome, ...reviewStatusResponse(result),
-        userAnswerUse: executionResultUserAnswerUse({ reconciliationRequired: !!result.connectionReconciliationRequired, hasRequest: !!result.request, hasExecutionResult: !!result.request?.execution, hasWaitOutcome: true }) });
+        userAnswerUse: executionResultUserAnswerUse({ reconciliationRequired: !!result.connectionReconciliationRequired, hasLookupIssue: !!result.lookupIssue, hasRequest: !!result.request, hasRequestProgress: !!result.requestProgress, hasExecutionResult: !!result.request?.execution, hasWaitOutcome: true, proposalReview: isNonSignableReview(result.session) }) });
     } catch (error) { return sessionStoreToolError(error, deps.logger); }
   });
 }

@@ -991,7 +991,8 @@ describe("source policy", () => {
     expect(publicProjection).not.toMatch(/returnedBytes|submittedBytes|\.bcs/);
     expect(simulationSource).not.toMatch(/signAndExecute|executeTransaction|requestSignature|ready_for_wallet_review/);
     expect(simulationSource).toMatch(/function classifySimulationException/);
-    expect(simulationSource).toMatch(/function isTransientSimulationException/);
+    expect(simulationSource).toMatch(/export function simulationCallFailedInTransport/);
+    expect(simulationSource).toMatch(/function errorCode\(error: unknown, depth = 0\)[\s\S]{0,600}\.cause, depth \+ 1\)/);
     expect(simulationSource).toMatch(/review_time_simulation_transient_failure/);
     expect(simulationSource).toMatch(/status:\s*"blocked"[\s\S]{0,520}review_time_simulation_exception_blocked/);
     expect(deepbookReviewSource).toMatch(/reviewTimeSimulationProducer/);
@@ -1397,7 +1398,7 @@ describe("source policy", () => {
       "test/mcpSchemas.test.ts"
     ]);
     expect(filesImporting("reviewStateOutputSchema")).toEqual([
-      "src/core/session/cardResult.ts", "src/core/session/workflowState.ts", "src/core/session/workflowView.ts",
+      "src/core/session/workflowView.ts",
       "src/mcp/tools/read/reviewActivityTools.ts", "src/mcp/tools/session/shared.ts"
     ]);
     expect(localDataValidationSource).not.toMatch(/reviewState(?:Schema|ShapeSchema|OutputShapeSchema|StructuralInvariantSchema|OutputSchema)/);

@@ -56,8 +56,11 @@ export class FixtureWalletRuntime implements WalletRuntime {
     if (ready) this.state = { status: "initializing", walletRunId: this.runId, stage: "state_sync", message: "Confirming wallet state…" };
     this.listener?.({ type: "snapshot", runId: this.runId, snapshot: this.current, ...(previous ? { previous } : {}), ready });
   }
+  // Like the SDK supervisor: the same unsaved ready snapshot is delivered again, marked as a replay.
   synchronize() {
-    if (this.state.status === "initializing" && this.state.stage === "state_sync") this.publish(true);
+    if (this.state.status === "initializing" && this.state.stage === "state_sync" && this.current) {
+      this.listener?.({ type: "snapshot", runId: this.runId, snapshot: this.current, ready: true, replay: true });
+    }
   }
   publishReady(runId: string) {
     if (runId !== this.runId || this.blocked || this.closing) throw new WalletRunInterruptedError(runId);

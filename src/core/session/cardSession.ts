@@ -52,7 +52,9 @@ export type CardResponse = {
   receiptDisplay?: ReceiptDisplay;
   walletDisplay?: WalletDisplay;
   displayAttemptId?: string;
-  error?: { code: "invalid_card_input" | "card_conflict" | "wallet_unavailable"; message: string };
+  // retrySameReport: nothing from this download report was recorded because a
+  // shared Settings slot was briefly held; the same report may be sent again.
+  error?: { code: "invalid_card_input" | "card_conflict" | "wallet_unavailable"; message: string; retrySameReport?: true };
 };
 export type CardReference = { cardId: string; permission: string };
 export type CardSubmission = CardReference & { revision: number; input: Record<string, unknown> };

@@ -18,6 +18,7 @@ import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
 import type { ActionPlan } from "../../src/core/action/types.js";
 import { validateSupportedAdapterLifecycle } from "../../src/adapters/adapterLifecycleValidators.js";
 import { SqliteActivityStore } from "../../src/core/activity/sqliteActivityStore.js";
+import type { SqliteDatabase } from "../../src/core/activity/sqliteActivityStoreTypes.js";
 import { LocalSessionStore } from "../../src/core/session/sessionStore.js";
 import { WalletWorkflow } from "../../src/core/session/walletWorkflow.js";
 import type { WalletTransport, WalletSession } from "../../src/core/session/walletConnection.js";
@@ -55,11 +56,30 @@ export async function walletWorkflowFixture(options: {
   const ownerId = "fixture-owner";
   const accountKey = Ed25519Keypair.generate();
   const account = accountKey.toSuiAddress();
-  const activity = options.existingStore ?? new SqliteActivityStore({ databasePath: join(directory, "activity.sqlite"), guardDatabase: access.guardDatabase,
-    validateAdapterLifecycle: validateSupportedAdapterLifecycle });
+  // A synthetic storage refusal at the SQLite driver boundary, for tests only:
+  // while `refusedRead` is set, the store's own connection refuses every SELECT
+  // matching it, the way a failed read reaches the store. Other statements and
+  // the test's own connections are unaffected.
+  let refusedRead: RegExp | undefined;
+  const refusingReads = (database: SqliteDatabase): SqliteDatabase => new Proxy(database, {
+    get(target, property) {
+      if (property === "prepare") return (sql: string) => {
+        if (refusedRead && /^\s*SELECT/i.test(sql) && refusedRead.test(sql)) throw new Error("Synthetic storage read refusal");
+        return target.prepare(sql);
+      };
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    }
+  });
+  const activity = options.existingStore ?? new SqliteActivityStore({ databasePath: join(directory, "activity.sqlite"),
+    guardDatabase: (database) => refusingReads(access.guardDatabase(database)), validateAdapterLifecycle: validateSupportedAdapterLifecycle });
   if (!options.existingStore) await activity.createPreferencesRepository().ensureDefaultLocalSettings({ suiGrpcUrl: DEFAULT_SUI_GRPC_URL, suiGraphqlUrl: DEFAULT_SUI_GRAPHQL_URL });
   let runtime: WalletRuntime | undefined;
-  const cardRecords = activity.createCardRecordStore(), records = activity.createWalletWorkflowStore(ownerId, now, () => runtime?.snapshot());
+  // The fixture's network check is composed into the store the same way the
+  // runtime composes the real one; the wallet run is the fixture runtime's current run.
+  const verifyNetwork = vi.fn(async (_signal?: AbortSignal) => {});
+  const submissionChecks = { verifyNetwork: (signal: AbortSignal) => verifyNetwork(signal), currentRun: () => runtime!.bind() };
+  const cardRecords = activity.createCardRecordStore(), records = activity.createWalletWorkflowStore(ownerId, now, () => runtime?.snapshot(), submissionChecks);
   const materialStore = activity.createTransactionMaterialStore();
   const logger = { info() {}, warn() {}, error: vi.fn() };
   const sessions = new LocalSessionStore({ verifySwapMinimum: verifyInstalledMinimum, now, ...(options.eventLog ? { eventLog: options.eventLog } : {}), ownerId, activityStore: activity, transactionMaterialStore: materialStore,
@@ -117,12 +137,11 @@ export async function walletWorkflowFixture(options: {
   const chain: SuiChainReceiptVerifierClient = { core: { getChainIdentifier: async () => ({ chainIdentifier }),
     getTransaction: chainRead } };
   const verifyReceipt = (input: Parameters<typeof verifySuiChainReceipt>[1]) => verifySuiChainReceipt({ client: chain, network: "mainnet", expectedChainIdentifier: chainIdentifier, includeDisplay: options.receiptDetails ?? false }, input);
-  const verifyNetwork = vi.fn(async () => {});
   runtime = options.createRuntime ? await options.createRuntime(directory, { account }) : new FixtureWalletRuntime(transport);
   const workflow = new WalletWorkflow({ records, sessions, ownerId, runtime, computation,
     verifyReceipt,
-    submitTransaction: submit, verifyNetwork, assertCurrent: access.assertCurrent,
-    bindExternalEvent: (work) => access.bind(work), logger, now });
+    submitTransaction: submit, assertCurrent: access.assertCurrent,
+    bindExternalEvent: (work) => access.bind(work), invocationMarks: () => access.invocationMarks(), logger, now });
   if (!options.existingStore) await workflow.start();
   // Real child/SDK integration uses the same observation budget as the SDK tests.
   if (!options.existingStore) await vi.waitFor(() => expectAvailable(), options.createRuntime ? { timeout: 10000 } : undefined);
@@ -131,6 +150,7 @@ export async function walletWorkflowFixture(options: {
     readService: { summarizeAccountInventory: options.accountReader ?? (async () => { throw new Error("Unexpected account source"); }) },
     publicChainReceiptReader: async () => { throw new Error("Unexpected receipt source"); }, chart: createDeepbookUsdcChartService() });
   const localData = activity.createLocalDataService({ now, advanceRequestDeadlines: (at) => records.advanceRequestDeadlines(at),
+    hasUnsavedWalletOutcome: () => records.hasUnsavedSignatureOutcome() || workflow.hasHeldConnectionWork(),
     onDataReplaced: () => { access.dataReplaced(); workflow.dataReplaced(); }, suiGrpcUrl: DEFAULT_SUI_GRPC_URL, suiGraphqlUrl: DEFAULT_SUI_GRAPHQL_URL,
     verifySuiGrpcUrl: async () => {}, verifySuiGraphqlUrl: async () => {} });
   access.ready();
@@ -198,7 +218,7 @@ export async function walletWorkflowFixture(options: {
     const session = await run(() => sessions.getReviewSession(created.session.id, now));
     return { card, session: session! };
   };
-  return { directory, access, run, activity, localData, cards, cardRecords, records, sessions, workflow, runtime, transport, accountKey, account, sign, connect, submit, chainRead, quote, simulate,
+  return { directory, access, run, activity, localData, cards, cardRecords, records, sessions, workflow, runtime, submissionChecks, transport, accountKey, account, sign, connect, submit, chainRead, quote, simulate,
     approval, createConnection, createDisconnection, reviewInput, connectionInput, act, read, approve, connectSession, prepare, now, plan, logger, verifyNetwork, computation, verifyReceipt,
     seedConnection(session: WalletSession) { return seedApprovedConnection(join(directory, "activity.sqlite"), session, { ownerId, runId: runtime.runId, at: now() }); },
     setChainOutcome(status: "success" | "failure") { chainFailure = status === "failure"; },
@@ -206,6 +226,8 @@ export async function walletWorkflowFixture(options: {
     // product account. Signing still uses accountKey unless a test replaces it.
     setSourceAccount(value: string) { sourceAccount = value; },
     advance(ms: number) { clock += ms; },
+    // Sets or clears the synthetic read refusal above.
+    refuseReads(match: RegExp | undefined) { refusedRead = match; },
     notify(session?: WalletSession, changedChains?: readonly WalletChainId[]) { if (session) approved.set(session.topic, session); else approved.delete("fixture-topic"); for (const listener of listeners) listener("fixture-topic", changedChains); },
     removeSession(topic: string) { approved.delete(topic); for (const listener of listeners) listener(topic); },
     observe() { for (const listener of listeners) listener("fixture-topic"); },

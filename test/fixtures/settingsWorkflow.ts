@@ -31,6 +31,7 @@ export async function settingsWorkflowFixture(options: Parameters<typeof walletW
   const localData = options.existingLocalData ?? wallet.run(() => wallet.activity.createLocalDataService({ now: wallet.now,
     suiGrpcUrl: DEFAULT_SUI_GRPC_URL, suiGraphqlUrl: DEFAULT_SUI_GRAPHQL_URL,
     advanceRequestDeadlines: (now) => wallet.records.advanceRequestDeadlines(now),
+    hasUnsavedWalletOutcome: () => wallet.records.hasUnsavedSignatureOutcome() || wallet.workflow.hasHeldConnectionWork(),
     onDataReplaced: () => { wallet.access.dataReplaced(); wallet.workflow.dataReplaced(); settings.dataReplaced(); },
     verifySuiGrpcUrl: options.verifyEndpoint ?? (async () => {}), verifySuiGraphqlUrl: options.verifyEndpoint ?? (async () => {}) }));
   const settings = new SettingsWorkflow({ records, files, preferences, activity: wallet.activity, localData, validateUpload: options.validateUpload ?? validateSealedBackup, wallet: wallet.workflow,

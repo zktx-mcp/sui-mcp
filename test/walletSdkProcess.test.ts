@@ -9,6 +9,7 @@ import { openWalletConnectStorage } from "../src/runtime/walletConnectStorage.js
 import { seedWalletSdk, walletRelay, sdkFixtureTopic } from "./fixtures/walletRelay.js";
 import { sdkFixtureAccount } from "./fixtures/walletRelay.js";
 import { decrypt, encrypt } from "@walletconnect/utils";
+import { WalletRunInterruptedError, WalletSignNotDispatchedError } from "../src/core/session/walletRuntime.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
@@ -154,7 +155,8 @@ it("carries the exact sign-only request and wallet response through the real SDK
   });
   await vi.waitFor(() => expect(f.runtime.availability().status).toBe("available"), { timeout: 10000 });
   const run = f.runtime.bind(), session = await run.checkSession(sdkFixtureTopic, "signature-one");
-  const result = await run.sign({ topic: sdkFixtureTopic, account: sdkFixtureAccount, transactionBytesBase64: "AQID", chainId: "sui:mainnet", lifecycleRevision: session.lifecycleRevision, grantRevision: session.grantRevisions["sui:mainnet"] }, "signature-one");
+  const result = await run.sign({ topic: sdkFixtureTopic, account: sdkFixtureAccount, transactionBytesBase64: "AQID", chainId: "sui:mainnet", lifecycleRevision: session.lifecycleRevision, grantRevision: session.grantRevisions["sui:mainnet"],
+    deadlineAt: new Date(Date.now() + 60_000).toISOString() }, "signature-one");
   expect(messages.filter((message) => message.method === "wc_sessionRequest")).toHaveLength(1);
   expect(messages.find((message) => message.method === "wc_sessionRequest")?.params).toMatchObject({ chainId: "sui:mainnet",
     request: { method: "sui_signTransaction", params: { transaction: "AQID", address: sdkFixtureAccount } } });
@@ -168,6 +170,7 @@ it("preserves Sui proof across another chain and ordering changes but rejects an
   const run = f.runtime.bind(), initial = await run.checkSession(sdkFixtureTopic, "initial", "sui:mainnet");
   const observed = () => f.runtime.snapshot()!.sessions.find((item) => item.topic === sdkFixtureTopic)!;
   const proof = { chainId: "sui:mainnet" as const, lifecycleRevision: initial.lifecycleRevision, grantRevision: initial.grantRevisions["sui:mainnet"] };
+  const deadlineAt = new Date(Date.now() + 120_000).toISOString();
   let requestId = Date.now() * 1000;
   const sui = (address = sdkFixtureAccount, events = ["accountsChanged", "chainChanged"]) => ({
     accounts: [`sui:mainnet:${address}`], methods: ["sui_signTransaction"], events });
@@ -193,13 +196,85 @@ it("preserves Sui proof across another chain and ordering changes but rejects an
     return encrypt({ symKey: "cd".repeat(32), message: JSON.stringify({ jsonrpc: "2.0", id: request.id,
       result: { transactionBytes: "AQID", signature: "synthetic-wallet-response" } }) });
   });
-  expect(await run.sign({ ...proof, topic: sdkFixtureTopic, account: sdkFixtureAccount, transactionBytesBase64: "AQID" }, "unchanged-sui"))
+  expect(await run.sign({ ...proof, topic: sdkFixtureTopic, account: sdkFixtureAccount, transactionBytesBase64: "AQID", deadlineAt }, "unchanged-sui"))
     .toEqual({ ...proof, transactionBytes: "AQID", signature: "synthetic-wallet-response" });
   await update({ sui: sui(`0x${"d".repeat(64)}`), eip155: ethereum });
   const changed = observed().grantRevisions["sui:mainnet"];
   await update({ sui: sui(), eip155: ethereum });
   expect(observed().grantRevisions["sui:mainnet"]).toBeGreaterThan(changed);
-  await expect(run.sign({ ...proof, topic: sdkFixtureTopic, account: sdkFixtureAccount, transactionBytesBase64: "AQID" }, "old-proof"))
+  await expect(run.sign({ ...proof, topic: sdkFixtureTopic, account: sdkFixtureAccount, transactionBytesBase64: "AQID", deadlineAt }, "old-proof"))
     .rejects.toThrow();
   expect(signing).toHaveBeenCalledExactlyOnceWith("sui_signTransaction");
 }, 20000);
+
+it("decides cancel and the original deadline at the child's wallet-request call and never infers non-dispatch in the parent", async () => {
+  const f = await setup("session");
+  // The external wallet answers only when the test opens this gate, so a
+  // dispatched request is still unanswered while its cancel is delivered.
+  const walletRequests: unknown[] = [];
+  let answerWallet: (() => void) | undefined;
+  f.relay.respondToPublish(({ topic, message }) => {
+    if (topic !== sdkFixtureTopic) return undefined;
+    const request = JSON.parse(decrypt({ symKey: "cd".repeat(32), encoded: message })) as { id: number; method: string };
+    if (request.method !== "wc_sessionRequest") return undefined;
+    walletRequests.push(request.id);
+    const response = encrypt({ symKey: "cd".repeat(32), message: JSON.stringify({ jsonrpc: "2.0", id: request.id,
+      result: { transactionBytes: "AQID", signature: "fixture-wallet-signature" } }) });
+    return new Promise<string>((resolve) => { answerWallet = () => resolve(response); });
+  });
+  await vi.waitFor(() => expect(f.runtime.availability().status).toBe("available"), { timeout: 10000 });
+  const child = f.children[0]!, deliver = child.send.bind(child) as (message: unknown, callback?: (error: Error | null) => void) => boolean;
+  const parentSends: string[] = [];
+  let holdingInParent = false;
+  child.send = ((message: { type: string }, callback?: (error: Error | null) => void) => {
+    parentSends.push(message.type);
+    if (holdingInParent) return true;
+    return deliver(message, callback);
+  }) as unknown as typeof child.send;
+  const holdAtChild = () => deliver({ fixtureDelivery: "hold" });
+  const releaseAtChild = () => deliver({ fixtureDelivery: "release" });
+  const run = f.runtime.bind(), session = await run.checkSession(sdkFixtureTopic, "proof");
+  const base = { topic: sdkFixtureTopic, account: sdkFixtureAccount, transactionBytesBase64: "AQID", chainId: "sui:mainnet" as const,
+    lifecycleRevision: session.lifecycleRevision, grantRevision: session.grantRevisions["sui:mainnet"] };
+  const later = () => new Date(Date.now() + 60_000).toISOString();
+  parentSends.length = 0;
+
+  // Cancel first: both commands reach the child together, so the cancel is
+  // handled before the sign's dispatch point. The child confirms non-dispatch.
+  holdAtChild();
+  const cancelled = run.sign({ ...base, deadlineAt: later() }, "cancel-first");
+  void cancelled.catch(() => undefined);
+  run.cancelSign!("cancel-first");
+  releaseAtChild();
+  await expect(cancelled).rejects.toBeInstanceOf(WalletSignNotDispatchedError);
+  await expect(cancelled).rejects.toMatchObject({ reason: "cancelled" });
+  expect(walletRequests).toHaveLength(0);
+
+  // The attempt's original deadline has already passed when the command
+  // reaches the child; the child does not start a new one.
+  const expired = run.sign({ ...base, deadlineAt: new Date(Date.now() - 1_000).toISOString() }, "deadline");
+  await expect(expired).rejects.toMatchObject({ reason: "deadline_passed" });
+  expect(walletRequests).toHaveLength(0);
+
+  // Dispatch first: the wallet request has left the child and is unanswered.
+  // A later cancel cannot turn the dispatched request into a non-dispatch.
+  const dispatched = run.sign({ ...base, deadlineAt: later() }, "dispatch-first");
+  await vi.waitFor(() => expect(walletRequests).toHaveLength(1), { timeout: 10000 });
+  run.cancelSign!("dispatch-first");
+  await run.checkSession(sdkFixtureTopic, "after-cancel");
+  answerWallet!();
+  await expect(dispatched).resolves.toMatchObject({ signature: "fixture-wallet-signature" });
+
+  // Run replacement while a command is held in the parent: the parent reports
+  // an interrupted run, not non-dispatch, and nothing is sent again.
+  holdingInParent = true;
+  const replaced = run.sign({ ...base, deadlineAt: later() }, "replaced");
+  void replaced.catch(() => undefined);
+  f.runtime.fence(run.runId);
+  await f.runtime.replace(run.runId, () => undefined);
+  await expect(replaced).rejects.toBeInstanceOf(WalletRunInterruptedError);
+
+  expect(parentSends.filter((type) => type === "sign")).toHaveLength(4);
+  expect(parentSends.filter((type) => type === "cancel_sign")).toHaveLength(2);
+  expect(walletRequests).toHaveLength(1);
+}, 30000);

@@ -29,6 +29,7 @@ export type AccountAssetTimelineLimitation =
   | "scan_window_incomplete"
   | "scan_window_unbounded"
   | "scan_records_truncated"
+  | "unconfirmed_relation_rows_not_stored"
   | "source_transactions_truncated"
   | "transaction_timestamp_unavailable"
   | "transaction_details_unavailable"

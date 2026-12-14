@@ -123,7 +123,7 @@ function parseLocalTransactionMaterialArtifacts(
     throw new LocalTransactionMaterialStoreError("transaction material createdAt must not be in the future");
   }
   if (materialExpiresAtMs <= nowMs) {
-    throw new LocalTransactionMaterialStoreError("transaction material must not be expired");
+    throw new LocalTransactionMaterialStoreError("transaction material must not be expired", "expired");
   }
   if (digestComputedAtMs < materialCreatedAtMs || digestComputedAtMs > nowMs) {
     throw new LocalTransactionMaterialStoreError("transaction material digest computedAt must be between createdAt and now");
@@ -168,7 +168,7 @@ export async function verifyLocalTransactionMaterialArtifacts(
   );
   const material = value.materialStore.getTransactionMaterial(parsed.transactionMaterial, now);
   if (!material) {
-    throw new LocalTransactionMaterialStoreError("transaction material is unavailable");
+    throw new LocalTransactionMaterialStoreError("transaction material is unavailable", "unavailable");
   }
 
   let transactionDigest: string, transaction: Transaction;
@@ -214,10 +214,21 @@ export interface LocalTransactionMaterialStore {
   deleteReviewSessionTransactionMaterials(reviewSessionId: string): void;
 }
 
+// `expired` and `unavailable` mean the stored material is past its quote
+// deadline or no longer held, so a fresh review can rebuild it. Every other
+// failure is `invalid`: the material or its binding cannot be trusted.
+export type LocalTransactionMaterialFailure = "expired" | "unavailable" | "invalid";
+
 export class LocalTransactionMaterialStoreError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly failure: LocalTransactionMaterialFailure = "invalid") {
     super(message);
   }
+}
+
+// Consumers decide refresh versus block from the structured failure, never
+// from the message text.
+export function isStaleLocalTransactionMaterialError(error: unknown): boolean {
+  return error instanceof LocalTransactionMaterialStoreError && error.failure !== "invalid";
 }
 
 // Validate the store input and build the stored record (with cloned bytes). Shared

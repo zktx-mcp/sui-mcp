@@ -1686,8 +1686,9 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
 
     expect(logger.error).toHaveBeenCalledWith("event log append failed", {
       eventType: "session.created",
-      error: "event log unavailable"
+      errorClass: "Error"
     });
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain("event log unavailable");
   });
 
   it("records review evidence lifecycle calls through the activity store", async () => {

@@ -5,6 +5,7 @@ import { FixtureWalletRuntime } from "./fixtures/walletRuntime.js";
 import Database from "better-sqlite3";
 import { join } from "node:path";
 import { WalletWorkflow } from "../src/core/session/walletWorkflow.js";
+import { SIGN_DISPATCH_DECISION_GRACE_MS } from "../src/core/session/transactionRequest.js";
 import { WalletUserRejectedError } from "../src/core/session/walletConnection.js";
 import { CardStore } from "../src/core/session/cardSessionStore.js";
 import { receiptForCard } from "../src/mcp-ui/view/receiptData.js";
@@ -280,7 +281,7 @@ describe("wallet cards, ordinary MCP and stored review activity", () => {
     expect(failed.requestStatus).toBe("completed"); expect(failed.executionResult.status).toBe("failure");
     expect(findForbiddenMcpFields(failed)).toEqual([]);
     const options = { suiGrpcUrl: DEFAULT_SUI_GRPC_URL, suiGraphqlUrl: DEFAULT_SUI_GRAPHQL_URL, verifySuiGrpcUrl: async () => {}, verifySuiGraphqlUrl: async () => {},
-      now: f.now, advanceRequestDeadlines: (now: Date) => f.records.advanceRequestDeadlines(now) };
+      now: f.now, advanceRequestDeadlines: (now: Date) => f.records.advanceRequestDeadlines(now), hasUnsavedWalletOutcome: () => f.records.hasUnsavedSignatureOutcome() };
     const local = f.activity.createLocalDataService(options);
     const beforeExport = data(await call(TOOL_NAMES.readSummarizeReviewFunnel, { account: f.account }));
     const backup = await f.run(() => local.exportLocalData(f.now()));
@@ -348,8 +349,8 @@ it.each(["initialization_failed", "restoration_failed"] as const)("returns compl
   f.workflow.stop();
   const next = new WalletWorkflow({ ownerId: "restoring-owner", records: f.run(() => f.activity.createWalletWorkflowStore("restoring-owner")),
     sessions: f.sessions, runtime: new FixtureWalletRuntime(reason === "restoration_failed" ? { ...f.transport, cleanupPairings: async () => { throw new Error("PRIVATE-RESTORE"); } } : undefined),
-    bindExternalEvent: (work) => f.access.bind(work),
-    computation: f.computation, verifyReceipt: f.verifyReceipt, verifyNetwork: f.verifyNetwork, submitTransaction: f.submit,
+    bindExternalEvent: (work) => f.access.bind(work), invocationMarks: () => f.access.invocationMarks(),
+    computation: f.computation, verifyReceipt: f.verifyReceipt, submitTransaction: f.submit,
     assertCurrent: f.access.assertCurrent, logger: f.logger, now: f.now });
   await f.run(() => next.start());
   const nextCards = f.run(() => new CardStore({ records: f.cardRecords, ownerId: "restoring-owner", workflow: next,
@@ -413,6 +414,464 @@ it("keeps asynchronous card-creation failures inside both review gateways' safe 
     expect(JSON.stringify(response)).not.toContain("PRIVATE-CARD-STORAGE");
   }
   expect(counts()).toEqual(before); db.close(); expect(f.sign).not.toHaveBeenCalled(); expect(f.submit).not.toHaveBeenCalled();
+});
+
+// One current decision through every registered status reader: an ended Review
+// input and a proposal are final, and pollingHint lists their status that way.
+it.each(["cancelled_unprepared", "cancelled_prepared", "proposal"] as const)("reports a %s review as final through status, result, wait and pollingHint", async (kind) => {
+  const h = await harness(), { f, call } = h, { connection } = await f.approve();
+  let id: string;
+  if (kind === "proposal") {
+    id = String(data(await call(TOOL_NAMES.actionCreateProposalReview, { proposal: { type: "payment", id: "fixture-payment", source: { kind: "user", name: "Fixture" },
+      network: "sui:mainnet", createdAt: f.now().toISOString(), purpose: "Review a proposed payment", payment: {
+        amount: { symbol: "SUI", amountDisplay: "1", amountKind: "display_proposal" }, recipient: { address: f.account } } } })).reviewSessionId);
+  } else {
+    const review = kind === "cancelled_prepared" ? await prepareProductReview(h, connection.connectionId) : await openProductReview(h);
+    id = review.id;
+    const open = data(await call(TOOL_NAMES.sessionGetReviewStatus, { reviewSessionId: id }));
+    expect(open.statusCategory).toBe("user_action_required");
+    expect(open.pollingHint.userActionRequiredStatuses).toContain(open.status);
+    data(await review.act({ action: "cancel" }));
+  }
+  const recorded = f.run(() => f.sessions.readReviewSession(id))!.status;
+  for (const name of [TOOL_NAMES.sessionGetReviewStatus, TOOL_NAMES.sessionGetExecutionResult, TOOL_NAMES.sessionWaitExecutionResult]) {
+    const response = data(await call(name, { reviewSessionId: id }));
+    expect(response).toMatchObject({ status: recorded, pollingStatus: recorded, statusCategory: "final",
+      reviewKind: kind === "proposal" ? "proposal_review" : "action_review", progress: { status: "idle" } });
+    expect(response.pollingHint.finalStatuses).toContain(recorded);
+    expect(response.pollingHint.userActionRequiredStatuses).not.toContain(recorded);
+    if (name === TOOL_NAMES.sessionWaitExecutionResult) expect(response.waitOutcome).toBe("status_reached");
+  }
+  expect(data(await call(TOOL_NAMES.sessionGetInteractionStatus)).pendingReviewSessions.items
+    .some((item: { reviewSessionId: string }) => item.reviewSessionId === id)).toBe(false);
+  expect(f.sign).not.toHaveBeenCalled(); expect(f.submit).not.toHaveBeenCalled(); expect(f.chainRead).not.toHaveBeenCalled();
+});
+
+// A lookup whose chain result cannot be saved, through the registered readers:
+// chat, status, history and the management card report the same saved failure.
+it("reports a saved lookup failure the same way through result, status, history and a management card", async () => {
+  const { f, call } = await harness(), { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const db = new Database(join(f.directory, "activity.sqlite"));
+  const message = "The observed result could not be saved. Check the same digest again.";
+  try {
+    db.exec("CREATE TRIGGER reject_result BEFORE INSERT ON review_executions BEGIN SELECT RAISE(ABORT,'PRIVATE-RESULT'); END");
+    await f.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(f.run(() => f.records.currentRequest(ready.session.id)?.requestStatus)).toBe("outcome_unknown"));
+    const attemptId = f.run(() => f.records.currentRequest(ready.session.id)!.attemptId);
+    await vi.waitFor(() => expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0));
+    const ids = { reviewSessionId: ready.session.id };
+    // The explicit lookup again cannot save its result; chat receives the saved snapshot, not an internal error.
+    const result = data(await call(TOOL_NAMES.sessionGetExecutionResult, ids));
+    const stored = f.run(() => f.records.request(attemptId))!;
+    expect(stored.lookupFailure).toMatchObject({ reason: "result_not_saved" }); expect(stored.lastObservation).toBeUndefined();
+    expect(result).toMatchObject({ requestStatus: "outcome_unknown", lookupIssue: message, request: stored });
+    expect(data(await call(TOOL_NAMES.sessionGetReviewStatus, ids))).toMatchObject({ lookupIssue: message, request: stored });
+    expect(data(await call(TOOL_NAMES.readGetReviewSessionDetail, { ...ids, account: f.account })).request).toEqual(stored);
+    const managed = data(await call(TOOL_NAMES.sessionOpenReviewManagement, { ...ids, attemptId }));
+    expect(managed.data).toMatchObject({ request: stored, lookupIssue: message });
+    expect(JSON.stringify(result)).not.toContain("PRIVATE-RESULT");
+    db.exec("DROP TRIGGER reject_result");
+    const completed = data(await call(TOOL_NAMES.sessionGetExecutionResult, ids));
+    expect(completed).toMatchObject({ requestStatus: "completed" }); expect(completed.request.lookupFailure).toBeUndefined();
+    expect(completed).not.toHaveProperty("lookupIssue");
+    expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce();
+  } finally { db.exec("DROP TRIGGER IF EXISTS reject_result"); db.close(); }
+});
+
+// Every registered reader of one attempt, through the public schemas.
+async function attemptReaders(h: Awaited<ReturnType<typeof harness>>, reviewSessionId: string, card: { snapshot: { cardId: string }; permission: string }) {
+  const ids = { reviewSessionId }, account = h.f.account;
+  return {
+    status: data(await h.call(TOOL_NAMES.sessionGetReviewStatus, ids)),
+    result: data(await h.call(TOOL_NAMES.sessionGetExecutionResult, ids)),
+    wait: data(await h.call(TOOL_NAMES.sessionWaitExecutionResult, { ...ids, timeoutMs: 1 })),
+    interaction: data(await h.call(TOOL_NAMES.sessionGetInteractionStatus)).pendingReviewSessions.items
+      .filter((item: { reviewSessionId: string }) => item.reviewSessionId === reviewSessionId),
+    card: cardSnapshotSchema.parse(data(await h.call(CARD_TOOLS.read, { cardId: card.snapshot.cardId, permission: card.permission }))) as
+      ReturnType<typeof cardSnapshotSchema.parse> & { data: Record<string, any> },
+    list: data(await h.call(TOOL_NAMES.readListReviewActivity, { account })).activities
+      .find((row: { reviewSessionId: string }) => row.reviewSessionId === reviewSessionId),
+    detail: data(await h.call(TOOL_NAMES.readGetReviewSessionDetail, { ...ids, account })),
+    funnel: data(await h.call(TOOL_NAMES.readSummarizeReviewFunnel, { account })).summary
+  };
+}
+
+it("reports a wallet decline whose status write is refused as local settlement on every reader, then saves it once at the time it occurred", async () => {
+  const h = await harness(), { f } = h, { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const db = new Database(join(f.directory, "activity.sqlite"));
+  const declined = "The wallet approval request was declined. Nothing was submitted.";
+  try {
+    const reply = deferred<{ transactionBytes: string; signature: string }>(); f.sign.mockImplementationOnce(() => reply.promise);
+    await f.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(f.sign).toHaveBeenCalledOnce());
+    const attemptId = f.run(() => f.records.currentRequest(ready.session.id)!.attemptId);
+    // Control: the open approval, with the same readers.
+    const open = await attemptReaders(h, ready.session.id, ready.card);
+    for (const read of [open.status, open.result, open.wait, ...open.interaction]) {
+      expect(read).toMatchObject({ requestStatus: "awaiting_signature", requestProgress: "in_progress", progress: { status: "waiting" } });
+    }
+    expect(open.card.data).toMatchObject({ requestProgress: "in_progress" }); expect(open.card.data.allowedActions).toContain("stop_waiting");
+    expect(open.list.requestProgress).toBe("in_progress"); expect(open.funnel.waitingRequestProgress.in_progress).toBe(1);
+    // The decline occurs at one marked time; its status write is refused.
+    f.advance(1_000); const declinedAt = f.now().toISOString();
+    db.exec("CREATE TRIGGER refuse_decline BEFORE UPDATE OF request_status ON review_requests WHEN NEW.request_status='request_failed' BEGIN SELECT RAISE(ABORT,'PRIVATE-DECLINE-WRITE'); END");
+    reply.reject(new WalletUserRejectedError());
+    await vi.waitFor(() => expect(f.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    f.advance(5_000);
+    const refused = await attemptReaders(h, ready.session.id, ready.card);
+    // Not an open approval, a completed request or chain work: the answer is known and only its record is unsaved.
+    for (const read of [refused.status, refused.result, refused.wait]) {
+      expect(read).toMatchObject({ requestStatus: "awaiting_signature", requestProgress: "settlement_pending", progress: { status: "idle" }, statusCategory: "final" });
+      expect(read).not.toHaveProperty("executionResult");
+      expect(read.userAnswerUse.answerFields).toContain("requestProgress");
+      // Every reader permits the request fields it returns, and none infers a wallet answer from progress.
+      expect(read.userAnswerUse.answerFields).toEqual(expect.arrayContaining(["attemptId", "requestStatus", "request"]));
+      expect(read.userAnswerUse.cannotAnswer).toContain("wallet_answer_or_request_delivery_from_requestProgress");
+    }
+    expect(refused.wait.waitOutcome).toBe("status_reached");
+    // Ending the wait does not hide the unsaved record: it stays a pending local interaction.
+    expect(refused.interaction).toEqual([expect.objectContaining({ requestProgress: "settlement_pending", statusCategory: "final" })]);
+    expect(refused.card.data).toMatchObject({ requestProgress: "settlement_pending", progress: { status: "idle" },
+      nextStep: { kind: "check_status", reason: "signature_outcome_unsaved" } });
+    expect(refused.card.data.allowedActions).not.toContain("stop_waiting");
+    expect(refused.card.data).not.toHaveProperty("walletReplyChecking");
+    expect(refused.list).toMatchObject({ requestStatus: "awaiting_signature", requestProgress: "settlement_pending" });
+    expect(refused.detail).toMatchObject({ request: { requestStatus: "awaiting_signature" }, requestProgress: "settlement_pending" });
+    expect(refused.funnel.waitingRequestProgress).toMatchObject({ settlement_pending: 1, in_progress: 0 });
+    expect(JSON.stringify(refused)).not.toContain("PRIVATE-DECLINE-WRITE");
+    expect(f.run(() => f.records.request(attemptId)?.requestStatus)).toBe("awaiting_signature");
+    // Writing works again: the first status read saves the observed cause once, at the time it occurred.
+    db.exec("DROP TRIGGER refuse_decline");
+    const saved = await attemptReaders(h, ready.session.id, ready.card);
+    expect(saved.status).toMatchObject({ requestStatus: "request_failed", statusCategory: "final", request: { reason: declined, updatedAt: declinedAt } });
+    for (const read of [saved.status, saved.result, saved.wait, saved.list, saved.detail]) expect(read).not.toHaveProperty("requestProgress");
+    expect(saved.interaction).toEqual([]);
+    expect(saved.card.data).not.toHaveProperty("requestProgress");
+    const events = saved.detail.transitions.filter((event: { attemptId?: string; toStatus: string }) => event.attemptId === attemptId && event.toStatus === "request_failed");
+    expect(events).toEqual([expect.objectContaining({ fromStatus: "awaiting_signature", reason: declined, transitionedAt: declinedAt })]);
+    expect(saved.funnel.waitingRequestProgress).toMatchObject({ settlement_pending: 0, in_progress: 0 });
+    expect(f.run(() => f.records.authority(attemptId))).toMatchObject({ sdk_pending: 0, can_submit: 0 });
+    expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).not.toHaveBeenCalled(); expect(f.chainRead).not.toHaveBeenCalled();
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_decline"); db.close(); }
+});
+
+it("keeps an unsaved wallet decline as the cause when the wallet service is lost while writes are refused, without authority or another effect", async () => {
+  const h = await harness(), { f, call } = h, { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const db = new Database(join(f.directory, "activity.sqlite")), ids = { reviewSessionId: ready.session.id };
+  const declined = "The wallet approval request was declined. Nothing was submitted.";
+  try {
+    const reply = deferred<{ transactionBytes: string; signature: string }>(); f.sign.mockImplementationOnce(() => reply.promise);
+    await f.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(f.sign).toHaveBeenCalledOnce());
+    const attemptId = f.run(() => f.records.currentRequest(ready.session.id)!.attemptId);
+    f.advance(1_000); const declinedAt = f.now().toISOString();
+    db.exec("CREATE TRIGGER refuse_decline BEFORE UPDATE OF request_status ON review_requests WHEN NEW.request_status='request_failed' BEGIN SELECT RAISE(ABORT,'PRIVATE-DECLINE-WRITE'); END");
+    reply.reject(new WalletUserRejectedError());
+    await vi.waitFor(() => expect(f.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    // The wallet service is then lost. Its revocation of the run keeps the observed decline as
+    // the cause: it only revokes, and that revocation commits although the decline is still refused.
+    f.advance(1_000); f.runtime.fail("wallet_state_unavailable");
+    // Readers report the unsaved local settlement with the unavailable service, not an error,
+    // an open approval or a stale connection.
+    const readers = [await call(TOOL_NAMES.sessionGetReviewStatus, ids), await call(TOOL_NAMES.sessionGetExecutionResult, ids),
+      await call(TOOL_NAMES.sessionWaitExecutionResult, { ...ids, timeoutMs: 1 })];
+    for (const result of readers) {
+      expect(result.isError).toBeFalsy();
+      expect(data(result)).toMatchObject({ requestStatus: "awaiting_signature", requestProgress: "settlement_pending",
+        progress: { status: "idle" }, walletAvailability: { status: "unavailable" } });
+    }
+    expect(data(await call(TOOL_NAMES.sessionGetInteractionStatus)).pendingReviewSessions.items)
+      .toEqual([expect.objectContaining({ reviewSessionId: ready.session.id, requestProgress: "settlement_pending" })]);
+    const card = data(await call(CARD_TOOLS.read, { cardId: ready.card.snapshot.cardId, permission: ready.card.permission }));
+    expect(card.data).toMatchObject({ requestProgress: "settlement_pending" }); expect(card.data.allowedActions).not.toContain("stop_waiting");
+    expect(JSON.stringify(readers)).not.toContain("PRIVATE-DECLINE-WRITE");
+    // Stored history, which applies nothing, reports the same local settlement.
+    const listed = data(await call(TOOL_NAMES.readListReviewActivity, { account: f.account })).activities[0];
+    expect(listed).toMatchObject({ requestStatus: "awaiting_signature", requestProgress: "settlement_pending" });
+    // No signing or submission permission remains usable: the SDK call ended with its run.
+    expect(f.run(() => f.records.authority(attemptId))).toMatchObject({ sdk_pending: 0, can_submit: 0 });
+    // Writing works again: one status read saves the revocation with the observed decline, at its own time.
+    db.exec("DROP TRIGGER refuse_decline");
+    const saved = data(await call(TOOL_NAMES.sessionGetReviewStatus, ids));
+    expect(saved).toMatchObject({ requestStatus: "request_failed", statusCategory: "final", walletAvailability: { status: "unavailable" },
+      request: { reason: declined, updatedAt: declinedAt } });
+    expect(saved).not.toHaveProperty("requestProgress");
+    expect(f.run(() => f.records.authority(attemptId))).toMatchObject({ sdk_pending: 0, can_submit: 0 });
+    const detail = data(await call(TOOL_NAMES.readGetReviewSessionDetail, { ...ids, account: f.account }));
+    expect(detail.transitions.filter((event: { attemptId?: string; toStatus: string }) => event.attemptId === attemptId && event.toStatus === "request_failed"))
+      .toEqual([expect.objectContaining({ reason: declined, transitionedAt: declinedAt })]);
+    expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).not.toHaveBeenCalled(); expect(f.chainRead).not.toHaveBeenCalled();
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_decline"); db.close(); }
+});
+
+it("keeps the original cause, a saved later observation and a deferred lookup failure as separate facts through readers, repair, backup and restore", async () => {
+  const h = await harness(), { f, call } = h, { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const db = new Database(join(f.directory, "activity.sqlite")), ids = { reviewSessionId: ready.session.id };
+  const accessDenied = "The node denied access. Restore endpoint access, then check the same digest.";
+  const notSaved = "The observed result could not be saved. Check the same digest again.";
+  try {
+    // The automatic observation after submission is denied: that is the request's own cause.
+    f.chainRead.mockRejectedValueOnce(Object.assign(new Error("PRIVATE-NODE-DENIED"), { code: "PERMISSION_DENIED" }));
+    await f.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(f.run(() => f.records.currentRequest(ready.session.id)?.requestStatus)).toBe("outcome_unknown"));
+    const attemptId = f.run(() => f.records.currentRequest(ready.session.id)!.attemptId);
+    await vi.waitFor(() => expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0));
+    expect(f.run(() => f.records.request(attemptId))).toMatchObject({ reason: accessDenied, lastObservation: { kind: "access_denied" } });
+    // A later same-digest check is saved: the node has not returned the transaction.
+    f.advance(1_000);
+    f.chainRead.mockRejectedValueOnce(Object.assign(new Error("PRIVATE-NODE-MISSING"), { code: "NOT_FOUND" }));
+    const observed = data(await call(TOOL_NAMES.sessionGetExecutionResult, ids));
+    const notFound = { kind: "not_found", observedAt: f.now().toISOString() };
+    // The later node text never replaces the earlier cause on read.
+    expect(observed).toMatchObject({ requestStatus: "outcome_unknown", request: { reason: accessDenied, lastObservation: notFound } });
+    expect(observed.request).not.toHaveProperty("lookupFailure"); expect(observed).not.toHaveProperty("requestProgress");
+    expect(data(await call(TOOL_NAMES.readGetReviewSessionDetail, { ...ids, account: f.account })).request)
+      .toMatchObject({ reason: accessDenied, lastObservation: notFound });
+    const manageRef = cardReferenceSchema.parse((await call(TOOL_NAMES.sessionOpenReviewManagement, { ...ids, attemptId }))._meta?.[CARD_METADATA_KEY]);
+    const manageCard = { snapshot: { cardId: manageRef.cardId }, permission: manageRef.permission };
+    // The next check's outcome and its failure record are both refused; the failure occurs at a marked time.
+    f.advance(1_000); const failedAt = f.now().toISOString(), reads = f.chainRead.mock.calls.length;
+    f.chainRead.mockRejectedValueOnce(Object.assign(new Error("PRIVATE-NODE-MISSING"), { code: "NOT_FOUND" }));
+    db.exec("CREATE TRIGGER refuse_observation BEFORE UPDATE OF observation_json ON review_requests BEGIN SELECT RAISE(ABORT,'PRIVATE-OBSERVATION-WRITE'); END");
+    const failed = data(await call(TOOL_NAMES.sessionGetExecutionResult, ids));
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 1);
+    expect(failed).toMatchObject({ requestStatus: "outcome_unknown", requestProgress: "settlement_pending", lookupIssue: notSaved,
+      request: { reason: accessDenied, lastObservation: notFound } });
+    expect(failed.request).not.toHaveProperty("lookupFailure");
+    f.advance(5_000);
+    const refused = await attemptReaders(h, ready.session.id, manageCard);
+    for (const read of [refused.status, refused.result, refused.wait, ...refused.interaction]) {
+      expect(read).toMatchObject({ requestStatus: "outcome_unknown", requestProgress: "settlement_pending", progress: { status: "idle" },
+        lookupIssue: notSaved, request: { reason: accessDenied, lastObservation: notFound } });
+      expect(read).not.toHaveProperty("executionResult"); expect(read.request).not.toHaveProperty("lookupFailure");
+    }
+    expect(refused.interaction).toHaveLength(1);
+    expect(refused.card.data).toMatchObject({ requestProgress: "settlement_pending", lookupIssue: notSaved });
+    expect(refused.card.data.allowedActions).not.toContain("read_result");
+    expect(refused.list.requestProgress).toBe("settlement_pending"); expect(refused.detail.requestProgress).toBe("settlement_pending");
+    // An unknown outcome is not a waiting request: it is not added to the waiting split.
+    expect(Object.values(refused.funnel.waitingRequestProgress).every((count) => count === 0)).toBe(true);
+    // Settlement-only and status reads, the result read and the wait start no chain read while the record is unsaved.
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 1);
+    expect(JSON.stringify(refused)).not.toMatch(/PRIVATE-/);
+    // Writing works again: one status read saves the failure at the time it occurred, beside the earlier facts.
+    db.exec("DROP TRIGGER refuse_observation");
+    const repaired = data(await call(TOOL_NAMES.sessionGetReviewStatus, ids));
+    const stored = { reason: accessDenied, lastObservation: notFound, lookupFailure: { reason: "result_not_saved", failedAt } };
+    expect(repaired).toMatchObject({ requestStatus: "outcome_unknown", lookupIssue: notSaved, request: stored });
+    expect(repaired).not.toHaveProperty("requestProgress");
+    expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0);
+    expect(data(await call(TOOL_NAMES.readGetReviewSessionDetail, { ...ids, account: f.account })).request).toMatchObject(stored);
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 1);
+    // The backup carries the same separate facts.
+    const backup = await f.run(() => f.localData.exportLocalData(f.now()));
+    expect(backup.data.reviewRequests.map((row) => ({ reason: row.reason, observation: row.observation_json && JSON.parse(row.observation_json) })))
+      .toEqual([{ reason: accessDenied, observation: { ...notFound, lookupFailure: stored.lookupFailure } }]);
+    expect(JSON.stringify(backup)).not.toMatch(/PRIVATE-/);
+    // A later explicit retry makes one new lookup; its saved result replaces the failure.
+    const retried = data(await call(TOOL_NAMES.sessionGetExecutionResult, ids));
+    expect(retried).toMatchObject({ requestStatus: "completed", executionResult: { status: "success" } });
+    expect(retried.request).not.toHaveProperty("lookupFailure"); expect(f.chainRead).toHaveBeenCalledTimes(reads + 2);
+    // Restoring the earlier backup brings back the same history without live authority or another external call.
+    await f.run(() => confirmLocalRecords(f, f.localData, backup));
+    const restored = data(await call(TOOL_NAMES.readGetReviewSessionDetail, { ...ids, account: f.account }));
+    expect(restored.request).toMatchObject({ requestStatus: "outcome_unknown", ...stored });
+    expect(restored).not.toHaveProperty("requestProgress");
+    // The restored history has no live session to read or check again.
+    expect((await call(TOOL_NAMES.sessionGetExecutionResult, ids)).isError).toBe(true);
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 2);
+    expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce();
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_observation"); db.close(); }
+});
+
+// A regular reader that repairs a pending lookup release ends there for that attempt: it neither
+// starts nor joins a chain lookup in the same invocation, including the interaction overview, whose
+// connection reconciliation repairs first. A later eligible regular read is not suppressed, and an
+// explicit lookup checks once after its own repair. Each case starts from a fresh state. Both kinds of
+// outstanding lookup records go through the same handoff: only the release ("release"), or the
+// failure record and then the release ("failure", when the lookup's outcome itself was not saved).
+it.each((["status", "interaction", "card", "wait", "explicit"] as const).flatMap((first) => (["release", "failure"] as const).map((writes) => ({ first, writes }))))(
+  "ends a $first read that repaired an outstanding lookup $writes record before any new chain lookup of that attempt", async ({ first, writes }) => {
+  const h = await harness(), { f, call } = h, { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const db = new Database(join(f.directory, "activity.sqlite")), ids = { reviewSessionId: ready.session.id };
+  const notSaved = "The observed result could not be saved. Check the same digest again.";
+  try {
+    // The automatic lookup after submission observes "not found"; then its release is refused, or its
+    // observation and failure record are refused (which also keeps the release outstanding).
+    f.chainRead.mockRejectedValueOnce(Object.assign(new Error("PRIVATE-NODE-MISSING"), { code: "NOT_FOUND" }));
+    db.exec(writes === "release"
+      ? "CREATE TRIGGER refuse_lookup_write BEFORE UPDATE OF lookup_pending ON live_request_authority WHEN NEW.lookup_pending=0 BEGIN SELECT RAISE(ABORT,'PRIVATE-RELEASE'); END"
+      : "CREATE TRIGGER refuse_lookup_write BEFORE UPDATE OF observation_json ON review_requests BEGIN SELECT RAISE(ABORT,'PRIVATE-OBSERVATION'); END");
+    await f.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(f.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    const attemptId = f.run(() => f.records.currentRequest(ready.session.id)!.attemptId);
+    expect(f.run(() => f.records.request(attemptId))).toMatchObject({ requestStatus: "awaiting_chain_result",
+      ...(writes === "release" ? { lastObservation: { kind: "not_found" } } : {}) });
+    if (writes === "failure") expect(f.run(() => f.records.request(attemptId))).not.toHaveProperty("lookupFailure");
+    expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(1);
+    const reads = f.chainRead.mock.calls.length;
+    // While the record is still refused, no reader starts another lookup.
+    data(await call(TOOL_NAMES.sessionGetReviewStatus, ids));
+    expect(f.chainRead).toHaveBeenCalledTimes(reads);
+    db.exec("DROP TRIGGER refuse_lookup_write");
+    // The wait uses its default limit: only its own decision can end it at once.
+    const repaired = first === "status" ? data(await call(TOOL_NAMES.sessionGetReviewStatus, ids))
+      : first === "interaction" ? data(await call(TOOL_NAMES.sessionGetInteractionStatus)).pendingReviewSessions.items
+        .find((item: { reviewSessionId: string }) => item.reviewSessionId === ready.session.id)
+      : first === "card" ? data(await call(CARD_TOOLS.read, { cardId: ready.card.snapshot.cardId, permission: ready.card.permission })).data
+      : first === "wait" ? data(await call(TOOL_NAMES.sessionWaitExecutionResult, ids))
+      : data(await call(TOOL_NAMES.sessionGetExecutionResult, ids));
+    if (first === "explicit") {
+      // An explicit lookup repaired first, then checked the same digest once after a fresh admission.
+      await vi.waitFor(() => expect(f.chainRead).toHaveBeenCalledTimes(reads + 1));
+      expect(repaired).toMatchObject({ requestStatus: "completed" });
+    } else {
+      // The repairing read reports the saved record and pending state, with no new chain effect.
+      expect(repaired.request).toMatchObject(writes === "release"
+        ? { requestStatus: "awaiting_chain_result", lastObservation: { kind: "not_found" } }
+        : { requestStatus: "awaiting_chain_result", lookupFailure: { reason: "result_not_saved" } });
+      if (writes === "failure") { expect(repaired.request).not.toHaveProperty("lastObservation"); expect(repaired.lookupIssue).toBe(notSaved); }
+      expect(repaired.requestProgress).toBe("in_progress");
+      if (first === "wait") expect(repaired).toMatchObject({ waitOutcome: "local_record_saved", statusCategory: "awaiting_chain_result" });
+      expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0);
+      expect(f.chainRead).toHaveBeenCalledTimes(reads);
+      expect(f.run(() => f.records.request(attemptId)?.requestStatus)).toBe("awaiting_chain_result");
+      // Paired control: a later regular read is a new invocation and may start the eligible automatic check.
+      data(await call(TOOL_NAMES.sessionGetReviewStatus, ids));
+      await vi.waitFor(() => expect(f.chainRead).toHaveBeenCalledTimes(reads + 1));
+      await vi.waitFor(() => expect(f.run(() => f.records.request(attemptId)?.requestStatus)).toBe("completed"));
+    }
+    expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce();
+    expect(JSON.stringify(repaired)).not.toMatch(/PRIVATE-/);
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_lookup_write"); db.close(); }
+});
+
+// The automatic lookup verified a chain result whose execution write and failure record were both
+// refused. The wait that actually saves that record moves the request to outcome_unknown, a final
+// status; the wait still reports its own effect first. A read that repaired nothing reports the status.
+it("reports local_record_saved from a wait whose repair made the request final, with the resulting status", async () => {
+  const h = await harness(), { f, call } = h, { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const db = new Database(join(f.directory, "activity.sqlite")), ids = { reviewSessionId: ready.session.id };
+  try {
+    db.exec("CREATE TRIGGER refuse_execution BEFORE INSERT ON review_executions BEGIN SELECT RAISE(ABORT,'PRIVATE-EXECUTION'); END");
+    db.exec("CREATE TRIGGER refuse_lookup_write BEFORE UPDATE OF observation_json ON review_requests BEGIN SELECT RAISE(ABORT,'PRIVATE-OBSERVATION'); END");
+    await f.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(f.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    const attemptId = f.run(() => f.records.currentRequest(ready.session.id)!.attemptId);
+    expect(f.run(() => f.records.request(attemptId)?.requestStatus)).toBe("awaiting_chain_result");
+    expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(1);
+    const reads = f.chainRead.mock.calls.length;
+    db.exec("DROP TRIGGER refuse_execution"); db.exec("DROP TRIGGER refuse_lookup_write");
+    const repaired = data(await call(TOOL_NAMES.sessionWaitExecutionResult, ids));
+    expect(repaired).toMatchObject({ waitOutcome: "local_record_saved", requestStatus: "outcome_unknown", statusCategory: "final",
+      request: { lookupFailure: { reason: "result_not_saved" } } });
+    expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0);
+    // No new lookup in that invocation.
+    expect(f.chainRead).toHaveBeenCalledTimes(reads);
+    // Control: an ordinary wait of the same final request repaired nothing and reports the status.
+    expect(data(await call(TOOL_NAMES.sessionWaitExecutionResult, ids))).toMatchObject({ waitOutcome: "status_reached", requestStatus: "outcome_unknown" });
+    expect(f.chainRead).toHaveBeenCalledTimes(reads);
+    expect(f.submit).toHaveBeenCalledOnce();
+    expect(JSON.stringify(repaired)).not.toMatch(/PRIVATE-/);
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_execution"); db.exec("DROP TRIGGER IF EXISTS refuse_lookup_write"); db.close(); }
+});
+
+// The same outstanding record, saved in two separate commits. The first wait commits the failure record
+// (the request becomes final) while the reservation's release is still refused: it reports its own saved
+// record with the settlement still pending. The wait that later commits the release reports that repair
+// itself; a wait that commits nothing never reports one.
+it("reports each wait's own committed part of an outstanding lookup record, and nothing for a wait that committed none", async () => {
+  const h = await harness(), { f, call } = h, { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const db = new Database(join(f.directory, "activity.sqlite")), ids = { reviewSessionId: ready.session.id };
+  try {
+    db.exec("CREATE TRIGGER refuse_execution BEFORE INSERT ON review_executions BEGIN SELECT RAISE(ABORT,'PRIVATE-EXECUTION'); END");
+    db.exec("CREATE TRIGGER refuse_lookup_write BEFORE UPDATE OF observation_json ON review_requests BEGIN SELECT RAISE(ABORT,'PRIVATE-OBSERVATION'); END");
+    db.exec("CREATE TRIGGER refuse_release BEFORE UPDATE OF lookup_pending ON live_request_authority WHEN NEW.lookup_pending=0 BEGIN SELECT RAISE(ABORT,'PRIVATE-RELEASE'); END");
+    await f.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(f.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    const attemptId = f.run(() => f.records.currentRequest(ready.session.id)!.attemptId);
+    expect(f.run(() => f.records.request(attemptId)?.requestStatus)).toBe("awaiting_chain_result");
+    const reads = f.chainRead.mock.calls.length;
+    // Storage accepts the failure record again, but still refuses the release.
+    db.exec("DROP TRIGGER refuse_execution"); db.exec("DROP TRIGGER refuse_lookup_write");
+    const recorded = data(await call(TOOL_NAMES.sessionWaitExecutionResult, ids));
+    expect(recorded).toMatchObject({ waitOutcome: "local_record_saved", requestStatus: "outcome_unknown", statusCategory: "final",
+      requestProgress: "settlement_pending", request: { lookupFailure: { reason: "result_not_saved" } } });
+    expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(1);
+    // An independent status read in between commits nothing and starts no lookup.
+    expect(data(await call(TOOL_NAMES.sessionGetReviewStatus, ids))).toMatchObject({ requestProgress: "settlement_pending" });
+    expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(1);
+    // A wait that cannot commit the release either reports the unchanged status, not a repair.
+    expect(data(await call(TOOL_NAMES.sessionWaitExecutionResult, ids))).toMatchObject({ waitOutcome: "status_reached", requestProgress: "settlement_pending" });
+    db.exec("DROP TRIGGER refuse_release");
+    const released = data(await call(TOOL_NAMES.sessionWaitExecutionResult, ids));
+    expect(released).toMatchObject({ waitOutcome: "local_record_saved", requestStatus: "outcome_unknown", statusCategory: "final" });
+    expect(released.requestProgress).not.toBe("settlement_pending");
+    expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0);
+    // Nothing is left to commit: the next wait reports the status only.
+    expect(data(await call(TOOL_NAMES.sessionWaitExecutionResult, ids))).toMatchObject({ waitOutcome: "status_reached", requestStatus: "outcome_unknown" });
+    expect(f.chainRead).toHaveBeenCalledTimes(reads);
+    expect(f.submit).toHaveBeenCalledOnce();
+    expect(JSON.stringify([recorded, released])).not.toMatch(/PRIVATE-/);
+  } finally {
+    for (const name of ["refuse_execution", "refuse_lookup_write", "refuse_release"]) db.exec(`DROP TRIGGER IF EXISTS ${name}`);
+    db.close();
+  }
+});
+
+// The wait's own lookup leaves its record outstanding; storage accepts writes again at the reported
+// refusal (an explicit event, not elapsed time). The lookup-end wake then repairs within the same wait,
+// which ends at once without another lookup; the next independent read may check again.
+it.each(["release", "failure"] as const)("ends a wait whose later wake repaired its own lookup's outstanding %s record, without another lookup", async (writes) => {
+  const h = await harness(), { f, call } = h, { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const db = new Database(join(f.directory, "activity.sqlite")), ids = { reviewSessionId: ready.session.id };
+  try {
+    // The automatic lookup after submission saves "not found" and is released normally.
+    f.chainRead.mockRejectedValueOnce(Object.assign(new Error("PRIVATE-NODE-MISSING"), { code: "NOT_FOUND" }));
+    await f.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(f.run(() => f.records.currentRequest(ready.session.id)?.lastObservation?.kind)).toBe("not_found"));
+    const attemptId = f.run(() => f.records.currentRequest(ready.session.id)!.attemptId);
+    await vi.waitFor(() => expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0));
+    const reads = f.chainRead.mock.calls.length;
+    // The wait's first regular read starts one lookup, held by the test.
+    const entered = deferred<void>(), answer = deferred<never>();
+    f.chainRead.mockImplementationOnce(() => { entered.resolve(); return answer.promise; });
+    // The wait's wake signal, recorded as delivered: the wait must be woken by its own lookup's end
+    // (true: read again at once), not by its periodic timer.
+    const wakes: boolean[] = [], lookupEnded = f.workflow.lookupEnded.bind(f.workflow);
+    const wakeSpy = vi.spyOn(f.workflow, "lookupEnded").mockImplementation((id: string) => {
+      const ended = lookupEnded(id); return ended?.then((ready) => { wakes.push(ready); return ready; });
+    });
+    const waiting = call(TOOL_NAMES.sessionWaitExecutionResult, ids);
+    await entered.promise;
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 1);
+    db.exec(writes === "release"
+      ? "CREATE TRIGGER refuse_lookup_write BEFORE UPDATE OF lookup_pending ON live_request_authority WHEN NEW.lookup_pending=0 BEGIN SELECT RAISE(ABORT,'PRIVATE-RELEASE'); END"
+      : "CREATE TRIGGER refuse_lookup_write BEFORE UPDATE OF observation_json ON review_requests BEGIN SELECT RAISE(ABORT,'PRIVATE-OBSERVATION'); END");
+    // Writes work again from the moment the refusal is reported.
+    f.logger.error.mockImplementation((_message: string, meta?: { stage?: string }) => {
+      if (meta?.stage === "callback_record") db.exec("DROP TRIGGER IF EXISTS refuse_lookup_write");
+    });
+    answer.reject(Object.assign(new Error("PRIVATE-NODE-MISSING"), { code: "NOT_FOUND" }));
+    const result = data(await waiting);
+    wakeSpy.mockRestore();
+    expect(f.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" });
+    // Exactly one wake, from the lookup's end with its record still outstanding.
+    expect(wakes).toEqual([true]);
+    expect(result).toMatchObject({ waitOutcome: "local_record_saved", requestStatus: "awaiting_chain_result", requestProgress: "in_progress",
+      statusCategory: "awaiting_chain_result" });
+    expect(result.request).toMatchObject(writes === "release" ? { lastObservation: { kind: "not_found" } } : { lookupFailure: { reason: "result_not_saved" } });
+    expect(f.run(() => f.records.authority(attemptId)?.lookup_pending)).toBe(0);
+    // No lookup other than the wait's own first one.
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 1);
+    expect(JSON.stringify(result)).not.toMatch(/PRIVATE-/);
+    // Paired control: the next independent read may start the eligible automatic check.
+    f.logger.error.mockReset();
+    data(await call(TOOL_NAMES.sessionGetReviewStatus, ids));
+    await vi.waitFor(() => expect(f.run(() => f.records.request(attemptId)?.requestStatus)).toBe("completed"));
+    expect(f.chainRead).toHaveBeenCalledTimes(reads + 2);
+    expect(f.sign).toHaveBeenCalledOnce(); expect(f.submit).toHaveBeenCalledOnce();
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_lookup_write"); db.close(); }
 });
 
 it.each([TOOL_NAMES.sessionGetReviewStatus, TOOL_NAMES.sessionGetExecutionResult,
@@ -722,7 +1181,9 @@ it("lists live input and work, excluding cancelled and independently expired inp
     const overview = data(await call(TOOL_NAMES.sessionGetInteractionStatus)).pendingReviewSessions;
     expect(overview.truncated).toBe(false); expect(overview.items.map((r: any) => r.reviewSessionId)).toEqual([live.id]);
     expect(inspections.mock.calls.map(([id]) => id)).not.toContain(closedProposal.reviewSessionId);
-    expect(f.run(() => f.sessions.readReviewSession(expiring.id)?.status)).toBe("proposed");
+    // The confirmed fixed account is bound at creation; that binding grants no
+    // preparation and the expired input stays unprepared.
+    expect(f.run(() => f.sessions.readReviewSession(expiring.id))).toMatchObject({ status: "wallet_connected", account: f.account, reviewRevision: 0 });
     for (const id of cancelled) expect(f.run(() => f.sessions.readReviewSession(id))).toBeDefined();
     data(await live.act({ action: "prepare_review", connectionId: connection.connectionId, account: f.account, reviewRevision: 0 }));
     await vi.waitFor(() => expect(f.run(() => f.sessions.readReviewSession(live.id)?.reviewRevision)).toBe(1));
@@ -802,8 +1263,15 @@ it.each(["network", "signature_record", "submission_admission"] as const)("repor
   const review = await prepareProductReview(h, connection.connectionId);
   const db = new Database(join(f.directory, "activity.sqlite"));
   try {
-    if (stage === "network") f.verifyNetwork.mockRejectedValueOnce(new Error("PRIVATE-RPC-DETAIL"));
-    else db.exec(stage === "signature_record"
+    // The network check advances the fixture clock, so a verification time and
+    // a later submission-admission time are distinguishable.
+    f.advance(3000);
+    const verifiedAt = f.now().toISOString();
+    f.verifyNetwork.mockImplementationOnce(async () => {
+      f.advance(2000);
+      if (stage === "network") throw new Error("PRIVATE-RPC-DETAIL");
+    });
+    if (stage !== "network") db.exec(stage === "signature_record"
       ? "CREATE TRIGGER reject_verification BEFORE INSERT ON review_status_transitions WHEN NEW.event='signature_verified' BEGIN SELECT RAISE(ABORT,'PRIVATE-SQLITE-DETAIL'); END"
       : "CREATE TRIGGER reject_verification BEFORE UPDATE ON review_requests WHEN NEW.request_status='submitting' BEGIN SELECT RAISE(ABORT,'PRIVATE-SQLITE-DETAIL'); END");
     data(await review.act({ action: "request_signature", connectionId: connection.connectionId, account: f.account, reviewRevision: 1 }));
@@ -813,12 +1281,16 @@ it.each(["network", "signature_record", "submission_admission"] as const)("repor
       expect(f.run(() => f.records.authority(request.attemptId))).toMatchObject({ can_submit: 0, sdk_pending: 0, submit_pending: 0 });
     });
     const reason = "Submission checks could not be completed. Nothing was submitted.";
-    const expectedVerificationTime = stage === "submission_admission" ? f.now().toISOString() : undefined;
+    // Verification is stored before the network check, so a later network or
+    // admission failure keeps it. A failed verification write stores neither
+    // event nor time and starts no network check.
+    const recorded = stage !== "signature_record";
+    const expectedVerificationTime = recorded ? verifiedAt : undefined;
     const request = f.run(() => f.records.currentRequest(review.id))!;
     expect(request.reason).toBe(reason);
     expect(request.signatureVerifiedAt).toBe(expectedVerificationTime);
     expect(request.submissionAdmittedAt).toBeUndefined(); expect(request.execution).toBeUndefined();
-    expect(f.verifyNetwork).toHaveBeenCalledOnce(); expect(f.sign).toHaveBeenCalledOnce();
+    expect(f.verifyNetwork).toHaveBeenCalledTimes(recorded ? 1 : 0); expect(f.sign).toHaveBeenCalledOnce();
     expect(f.submit).not.toHaveBeenCalled(); expect(f.chainRead).not.toHaveBeenCalled();
 
     const result = data(await call(TOOL_NAMES.sessionGetExecutionResult, { reviewSessionId: review.id }));
@@ -827,7 +1299,7 @@ it.each(["network", "signature_record", "submission_admission"] as const)("repor
     expect(result.request.reason).toBe(reason); expect(detail.request.reason).toBe(reason);
     expect(card.data).toMatchObject({ request: { attemptId: request.attemptId, reason } });
     expect(detail.transitions.filter((t: { event: string }) => t.event === "signature_verified"))
-      .toHaveLength(stage === "submission_admission" ? 1 : 0);
+      .toHaveLength(recorded ? 1 : 0);
     expect(backup.data.reviewRequests.find((r) => r.attempt_id === request.attemptId))
       .toMatchObject({ reason, request_status: "request_failed", signature_verified_at: expectedVerificationTime ?? null, submission_admitted_at: null });
     expect(backup.data.reviewStatusTransitions.find((t) => t.attempt_id === request.attemptId && t.to_status === "request_failed")?.reason).toBe(reason);
@@ -962,6 +1434,7 @@ it.each(["sdk_pending", "submit_pending", "lookup_pending", "request_deadline", 
     const original = f.run(() => f.records.currentRequest(target.session.id))!;
     const db = new Database(join(f.directory, "activity.sqlite"));
     let otherId: string | undefined, pendingConnectionId: string | undefined;
+    let third: Awaited<ReturnType<typeof f.prepare>> | undefined;
     try {
       if (failure === "connection_expiry") {
         const stop = await f.createDisconnection();
@@ -976,6 +1449,7 @@ it.each(["sdk_pending", "submit_pending", "lookup_pending", "request_deadline", 
         db.exec(`CREATE TRIGGER refuse_other BEFORE UPDATE ON live_wallet_connections WHEN OLD.id='${operation.connectionId}' BEGIN SELECT RAISE(ABORT,'unrelated write refused'); END`);
       } else {
         const other = await f.prepare(connection.connectionId);
+        if (failure === "lookup_pending") third = await f.prepare(connection.connectionId);
         if (failure === "request_deadline") f.sign.mockImplementationOnce(() => deferred<{ transactionBytes: string; signature: string }>().promise);
         else db.exec(`CREATE TRIGGER refuse_other BEFORE UPDATE OF ${failure} ON live_request_authority
           WHEN OLD.${failure}=1 AND NEW.${failure}=0 BEGIN SELECT RAISE(ABORT,'unrelated write refused'); END`);
@@ -983,7 +1457,10 @@ it.each(["sdk_pending", "submit_pending", "lookup_pending", "request_deadline", 
         await vi.waitFor(() => expect(f.run(() => f.records.currentRequest(other.session.id)?.requestStatus)).toBe(failure === "request_deadline" ? "awaiting_signature" : "completed"));
         otherId = f.run(() => f.records.currentRequest(other.session.id))!.attemptId;
         if (failure === "request_deadline") {
-          db.prepare("UPDATE live_request_authority SET signature_deadline=? WHERE attempt_id=?").run(new Date(f.now().getTime() - 1).toISOString(), otherId);
+          // Due even for a command already with the wallet run, whose deadline
+          // write waits for the child's own dispatch decision.
+          db.prepare("UPDATE live_request_authority SET signature_deadline=? WHERE attempt_id=?")
+            .run(new Date(f.now().getTime() - SIGN_DISPATCH_DECISION_GRACE_MS - 1).toISOString(), otherId);
           db.exec(`CREATE TRIGGER refuse_other BEFORE UPDATE OF request_status ON review_requests WHEN OLD.attempt_id='${otherId}' BEGIN SELECT RAISE(ABORT,'unrelated write refused'); END`);
         } else await vi.waitFor(() => expect(f.logger.error).toHaveBeenCalled());
       }
@@ -999,10 +1476,21 @@ it.each(["sdk_pending", "submit_pending", "lookup_pending", "request_deadline", 
         expect(JSON.parse(String("text" in saved.contents[0]! ? saved.contents[0].text : "")).data.request).toEqual(original);
       }
       expect((await f.read(target.card)).snapshot.data).toMatchObject({ request: original });
-      expect(() => f.run(() => f.workflow.reconcileConnectionContext())).toThrow("unrelated write refused");
+      // Releasing a finished lookup whose outcome is saved is bookkeeping for
+      // every reader. Other pending writes still have to commit first.
+      if (failure === "lookup_pending") expect(f.run(() => f.workflow.reconcileConnectionContext()).walletAvailability.status).toBe("available");
+      else expect(() => f.run(() => f.workflow.reconcileConnectionContext())).toThrow("unrelated write refused");
       if (otherId && failure !== "request_deadline" && failure !== "connection_expiry") {
         expect(f.run(() => f.records.authority(otherId!))?.[failure]).toBe(1);
         await expect(f.run(() => confirmLocalRecords(f, f.localData))).rejects.toThrow();
+      }
+      if (third) {
+        // The kept reservation still blocks a new request for the same account.
+        const signs = f.sign.mock.calls.length, ready = await f.read(third.card);
+        expect((await f.act(ready, { action: "request_signature", connectionId: connection.connectionId, account: f.account,
+          reviewRevision: third.session.reviewRevision })).error).toBeDefined();
+        expect(f.run(() => f.records.currentRequest(third!.session.id))).toBeUndefined();
+        expect(f.sign).toHaveBeenCalledTimes(signs);
       }
       expect(f.submit).toHaveBeenCalledTimes(dispatches);
       db.exec("DROP TRIGGER refuse_other");

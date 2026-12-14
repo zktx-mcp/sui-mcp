@@ -13,6 +13,8 @@ import type { AdapterPromptSurface } from "../adapters/adapterPromptSurfaces.js"
 import { MCP_RESOURCES, registerMcpResources } from "./resources.js";
 import { SERVER_INSTRUCTIONS, SERVER_NAME, SERVER_VERSION } from "./serverInfo.js";
 import { assertAllToolNamesValid } from "./toolNames.js";
+import { errorToolResult } from "./result.js";
+import { safeErrorDiagnostic } from "../core/errorDiagnostic.js";
 import { registerActionTools } from "./tools/action/prepareSuiActionReview.js";
 import { registerAccountTools } from "./tools/account/index.js";
 import { registerReadTools } from "./tools/read/index.js";
@@ -48,7 +50,12 @@ export function createMcpServer(deps: McpServerDeps): McpServer {
   const registeredTools = new Set<string>();
   // Observe successful calls to the public registration API, including MCP App
   // tools. The proxy preserves both SDK overloads and their schema inference.
+  // It also installs one public-failure boundary on every handler: the SDK
+  // would otherwise return a thrown exception's own message as the result
+  // text. Input validation happens before the handler and is unchanged.
   server.registerTool = new Proxy(server.registerTool, { apply(register, receiver, args) {
+    const last = args.length - 1, handler = args[last];
+    if (typeof handler === "function") args[last] = publicFailureBoundary(String(args[0]), handler as ToolHandler, deps.logger);
     const result = Reflect.apply(register, receiver, args);
     registeredTools.add(args[0] as string);
     return result;
@@ -63,6 +70,22 @@ export function createMcpServer(deps: McpServerDeps): McpServer {
   registerSessionTools(server, deps);
 
   return server;
+}
+
+type ToolHandler = (...args: unknown[]) => unknown;
+export const TOOL_HANDLER_FAILURE_MESSAGE = "The tool could not complete this request. No details of the failure are returned.";
+
+// Handlers already map their known domain errors to typed results. Anything
+// they throw instead becomes one fixed internal_error; the log keeps only the
+// tool name and the error's class and symbolic code.
+export function publicFailureBoundary(tool: string, handler: ToolHandler, logger: McpServerDeps["logger"]): ToolHandler {
+  return async (...args: unknown[]) => {
+    try { return await handler(...args); }
+    catch (error) {
+      try { logger.error("tool handler failed", { tool, ...safeErrorDiagnostic(error) }); } catch { /* The result must not depend on stderr. */ }
+      return errorToolResult({ kind: "internal_error", details: { message: TOOL_HANDLER_FAILURE_MESSAGE } });
+    }
+  };
 }
 
 export async function startMcp(server: McpServer, transport: Transport): Promise<void> {

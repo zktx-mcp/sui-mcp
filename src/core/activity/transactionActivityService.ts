@@ -38,6 +38,7 @@ import {
 } from "./transactionActivityScanPolicy.js";
 import { parseSuiFunctionTarget } from "./suiFunctionTarget.js";
 import {
+  publicSourceErrorDetails,
   TransactionActivityError,
   TransactionActivitySourceError,
   type InspectSuiTransactionInput,
@@ -548,18 +549,16 @@ export class TransactionActivityService {
       return error;
     }
     if (error instanceof TransactionActivitySourceError) {
-      return new TransactionActivityError("internal_error", "Sui GraphQL activity source failed", {
-        reason: error.reason,
-        ...error.details
-      });
+      return new TransactionActivityError("internal_error", "Sui GraphQL activity source failed", publicSourceErrorDetails(error));
     }
     if (error instanceof SuiEndpointError && error.kind === "chain_identifier_mismatch") {
       return new TransactionActivityError("network_mismatch", "Sui GraphQL endpoint is not mainnet", {
         reason: "chain_identifier_mismatch"
       });
     }
+    // Exception text from the SDK, transport or provider is not a public value.
     return new TransactionActivityError("internal_error", "Sui GraphQL activity source failed", {
-      message: error instanceof Error ? error.message : String(error)
+      reason: error instanceof SuiEndpointError ? error.kind : "source_call_failed"
     });
   }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { LocalSettingsError } from "../src/core/preferences/preferencesStore.js";
 import { RuntimeLocalSettingsService } from "../src/runtime/localSettingsService.js";
-import { SuiEndpointError } from "../src/runtime/suiEndpoint.js";
+import { SUI_MAINNET_CHAIN_IDENTIFIER, SuiEndpointError } from "../src/runtime/suiEndpoint.js";
 import { InMemoryPreferencesRepository } from "./fixtures/inMemoryLocalSettings.js";
 
 const defaults = {
@@ -161,19 +161,20 @@ describe("runtime local settings service", () => {
       preferencesRepository: new InMemoryPreferencesRepository(),
       verifyGrpcEndpoint: async () => {
         throw new SuiEndpointError("chain_identifier_mismatch", "wrong chain", {
-          chainIdentifier: "wrong-chain",
-          expectedChainIdentifier: "mainnet-chain",
+          chainIdentifier: "1".repeat(32),
+          expectedChainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
           url: "https://example.sui.provider:9000"
         });
       }
     });
 
+    // A returned identifier with the digest form is published with the expected one.
     await expect(service.setSuiGrpcUrl("https://example.sui.provider:9000")).rejects.toMatchObject({
       kind: "input_invalid",
       details: {
         reason: "chain_identifier_mismatch",
-        chainIdentifier: "wrong-chain",
-        expectedChainIdentifier: "mainnet-chain"
+        chainIdentifier: "1".repeat(32),
+        expectedChainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER
       }
     } satisfies Partial<LocalSettingsError>);
   });
@@ -276,21 +277,23 @@ describe("runtime local settings service", () => {
       preferencesRepository: new InMemoryPreferencesRepository(),
       verifyGraphqlEndpoint: async () => {
         throw new SuiEndpointError("chain_identifier_mismatch", "wrong chain", {
-          chainIdentifier: "wrong-chain",
-          expectedChainIdentifier: "mainnet-chain",
+          // Arbitrary endpoint-returned text under a known key.
+          chainIdentifier: "SYNTHETIC-PRIVATE-91c2 https://user:pass@private.example/",
+          expectedChainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
           url: "https://example.graphql.provider/graphql"
         });
       }
     });
 
-    await expect(service.setSuiGraphqlUrl("https://example.graphql.provider/graphql")).rejects.toMatchObject({
+    const rejected = await service.setSuiGraphqlUrl("https://example.graphql.provider/graphql").catch((error: unknown) => error);
+    expect(rejected).toMatchObject({
       kind: "input_invalid",
-      details: {
-        reason: "chain_identifier_mismatch",
-        chainIdentifier: "wrong-chain",
-        expectedChainIdentifier: "mainnet-chain"
-      }
+      details: { reason: "chain_identifier_mismatch", expectedChainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER }
     } satisfies Partial<LocalSettingsError>);
+    // The key name alone does not publish the value.
+    expect((rejected as LocalSettingsError).details).not.toHaveProperty("chainIdentifier");
+    expect(JSON.stringify(rejected)).not.toContain("SYNTHETIC-PRIVATE-91c2");
+    expect((rejected as Error).message).not.toContain("SYNTHETIC-PRIVATE-91c2");
   });
 
   it("resets the stored GraphQL endpoint to the default idempotently", async () => {

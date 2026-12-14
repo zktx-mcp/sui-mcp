@@ -40,7 +40,7 @@
     "inputs": "Inputs",
     "noInputs": "No inputs were recorded.",
     "inputKinds": {
-      "object": "Owned object",
+      "object": "Owned or immutable object",
       "shared_object": "Shared object",
       "receiving": "Receiving object",
       "pure": "Pure value",

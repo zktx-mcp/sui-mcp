@@ -59,6 +59,24 @@ export function effectsStatusFromSdk(status: SuiClientTypes.ExecutionStatus): Su
   };
 }
 
+// The one public form of an effects status, used by every exit (live and
+// stored reads, closed and saved cards, receipt cards). The SDK's free-text
+// `errorMessage` is kept in the stored record but never published: raw SDK
+// text is not a public value. Every other captured field is kept as captured,
+// and no description is derived here. Applying it twice changes nothing, and
+// a status with nothing to remove is returned unchanged (same object).
+export function publicEffectsStatus(status: SuiChainReceiptEffectsStatus): SuiChainReceiptEffectsStatus {
+  if (status.success || status.errorMessage === undefined) return status;
+  const { errorMessage: _sourceText, ...facts } = status;
+  return facts;
+}
+
+export function withPublicEffectsStatus<T extends { chainReceipt: { effectsStatus: SuiChainReceiptEffectsStatus } }>(execution: T): T {
+  const effectsStatus = publicEffectsStatus(execution.chainReceipt.effectsStatus);
+  return effectsStatus === execution.chainReceipt.effectsStatus ? execution
+    : { ...execution, chainReceipt: { ...execution.chainReceipt, effectsStatus } };
+}
+
 export function packageCallsFromTransaction(
   transaction: SuiClientTypes.TransactionData
 ): SuiChainReceiptPackageCall[] {

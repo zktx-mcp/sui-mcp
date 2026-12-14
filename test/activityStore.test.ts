@@ -14,7 +14,7 @@ import {
   ActivityStoreReadError,
   REVIEW_ACTIVITY_DETAIL_MAX_ITEMS
 } from "../src/core/activity/activityStore.js";
-import { EXTERNAL_ACTIVITY_TRANSACTION_DETAIL_JSON_MAX_BYTES } from "../src/core/activity/transactionActivityDetails.js";
+import { EXTERNAL_ACTIVITY_TRANSACTION_DETAIL_JSON_MAX_BYTES, PUBLIC_EXECUTION_ERROR_MESSAGE } from "../src/core/activity/transactionActivityDetails.js";
 import type { ExternalActivityTransactionDetail } from "../src/core/activity/transactionActivityDetails.js";
 import {
   ACTIVITY_DATABASE_FILENAME,
@@ -113,6 +113,7 @@ function localDataOptions(
     suiGraphqlUrl,
     // These local-data fixtures contain stored history, not live wallet authority.
     advanceRequestDeadlines: (_now: Date) => {},
+    hasUnsavedWalletOutcome: () => false,
     verifySuiGrpcUrl: async (_url: string) => {},
     verifySuiGraphqlUrl: async (_url: string) => {}
   };
@@ -895,6 +896,31 @@ describe("SqliteActivityStore", () => {
     });
   });
 
+  it("carries unconfirmed-relation exclusions past the returned scan cap and through restore", async () => {
+    await withTempDb(async (source) => {
+      await source.createPreferencesRepository().ensureDefaultLocalSettings(localDataOptions());
+      await seedCurrentReadAccount(source, walletAccount, new Date("2026-05-11T00:00:00.000Z"));
+      const scan = { kind: "account_scan" as const, account: walletAccount, relationship: "affected" as const,
+        fromTimestamp: "2026-05-11T00:00:00.000Z", toTimestamp: "2026-05-11T02:00:00.000Z", limit: 1,
+        endpointHost: "graphql.mainnet.sui.io", chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, hasMore: false,
+        windowComplete: null, transactions: [] };
+      await source.recordExternalActivityScan({ ...scan, scanId: "excluded", unconfirmedRelationCount: 1, fetchedAt: "2026-05-11T02:00:01.000Z" });
+      for (let i = 0; i < 100; i++) {
+        await source.recordExternalActivityScan({ ...scan, scanId: `later-${i}`, fetchedAt: "2026-05-12T00:00:00.000Z" });
+      }
+      const range = { account: walletAccount, from: "2026-05-11T00:30:00.000Z", to: "2026-05-11T01:30:00.000Z" };
+      const coverage = await source.getExternalActivityCoverage(range);
+      expect(coverage).toMatchObject({ scanCount: 101, returnedScanCount: 100, scansTruncated: true });
+      expect(coverage.scans.some(row => row.scanId === "excluded")).toBe(false);
+      expect(coverage.limitations).toContain("unconfirmed_relation_rows_not_stored");
+      const exported = await source.createLocalDataService(localDataOptions()).exportLocalData();
+      await withTempDb(async target => {
+        await confirmLocalRecords(target, target.createLocalDataService(localDataOptions()), exported);
+        expect((await target.getExternalActivityCoverage(range)).limitations).toEqual(coverage.limitations);
+      });
+    });
+  });
+
   it("does not double-count a repeated stored digest when reporting coverage transaction count", async () => {
     await withCoverageStores(async (store) => {
       const active = await seedCurrentReadAccount(store, walletAccount, new Date("2026-05-11T00:00:00.000Z"));
@@ -1217,7 +1243,7 @@ describe("SqliteActivityStore", () => {
   });
 
   it("preserves per-observation byte limits and richer prior detail through backup replacement", async () => {
-    await withTempDb(async source => {
+    await withTempDb(async (source, sourcePath) => {
       await source.createPreferencesRepository().ensureDefaultLocalSettings(localDataOptions());
       await seedCurrentReadAccount(source, walletAccount, new Date(0));
       const limit = EXTERNAL_ACTIVITY_TRANSACTION_DETAIL_JSON_MAX_BYTES;
@@ -1234,11 +1260,56 @@ describe("SqliteActivityStore", () => {
       }
       const exported = await source.createLocalDataService(localDataOptions()).exportLocalData();
       expect(exported.data.externalActivityObservations.map(row => row.detail_status)).toEqual(["size_limit", "available", "available", "size_limit"]);
-      expect(exported.data.externalActivityTransactions.map(row => Buffer.byteLength(row.detail_json!)).sort((a,b) => a-b)).toEqual([limit-1, limit]);
+      // The stored rows keep the provider text at its observed size.
+      const db = new Database(sourcePath, { readonly: true });
+      try {
+        const stored = db.prepare("SELECT detail_json FROM external_activity_transactions").all() as Array<{ detail_json: string }>;
+        expect(stored.map(row => Buffer.byteLength(row.detail_json)).sort((a,b) => a-b)).toEqual([limit-1, limit]);
+      } finally { db.close(); }
+      // The export withholds the provider text without putting product text in its place.
+      expect(exported.data.externalActivityTransactions.map(row => JSON.parse(row.detail_json!).executionError.message))
+        .toEqual(["", ""]);
       await withTempDb(async target => {
         const restored = target.createLocalDataService(localDataOptions());
         await confirmLocalRecords(target, restored, exported);
         expect((await restored.exportLocalData()).data).toEqual(exported.data);
+      });
+    });
+  });
+
+  it("keeps a failed transaction's abort facts through restore, an identical live read and a second restore", async () => {
+    const digest = "9".repeat(44);
+    const detail = (message: string, abortCodeRaw = "7") => ({ moveCalls: [], balanceChanges: [], objectChanges: [], events: [],
+      executionError: { message, abortCodeRaw, package: "0x2", module: "pool", function: "swap" },
+      truncation: { moveCalls: false, balanceChanges: false, objectChanges: false, events: false } });
+    const observe = (store: SqliteActivityStore, scanId: string, message: string, abortCodeRaw?: string) => store.recordExternalActivityScan({
+      scanId, kind: "digest_lookup", inputDigest: digest, account: walletAccount, relationship: "affected", limit: 1,
+      chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, endpointHost: "graphql.mainnet.sui.io", fetchedAt: new Date(Date.parse("2026-05-11T00:00:00.000Z") + scanId.length).toISOString(),
+      hasMore: false, windowComplete: true, transactions: [{ digest, status: "failure", relationship: "affected", details: detail(message, abortCodeRaw) }] });
+    const stored = async (store: SqliteActivityStore) => (await store.summarizeExternalActivity({ account: walletAccount })).transactions[0]?.details;
+    await withTempDb(async (source) => {
+      await source.createPreferencesRepository().ensureDefaultLocalSettings(localDataOptions());
+      await seedCurrentReadAccount(source, walletAccount, new Date(0));
+      await observe(source, "first", "PROVIDER-ABORT-TEXT");
+      const exported = await source.createLocalDataService(localDataOptions()).exportLocalData();
+      expect(JSON.stringify(exported)).not.toContain("PROVIDER-ABORT-TEXT");
+      await withTempDb(async (restored) => {
+        await confirmLocalRecords(restored, restored.createLocalDataService(localDataOptions()), exported);
+        // Restored, the record holds the withheld form, never product text.
+        expect((await stored(restored))?.executionError?.message).not.toBe(PUBLIC_EXECUTION_ERROR_MESSAGE);
+        // The same source text read again neither conflicts with the withheld backup form nor is replaced by it.
+        await observe(restored, "second", "PROVIDER-ABORT-TEXT");
+        expect(await stored(restored)).toMatchObject({ executionError: { message: "PROVIDER-ABORT-TEXT", abortCodeRaw: "7", module: "pool" } });
+        expect((await stored(restored))?.conflictingFields).toBeUndefined();
+        const again = await restored.createLocalDataService(localDataOptions()).exportLocalData();
+        expect(JSON.stringify(again)).not.toContain("PROVIDER-ABORT-TEXT");
+        await withTempDb(async (third) => {
+          await confirmLocalRecords(third, third.createLocalDataService(localDataOptions()), again);
+          expect(await stored(third)).toMatchObject({ executionError: { abortCodeRaw: "7", module: "pool" } });
+          // A different structured fact is still a conflict.
+          await observe(third, "third", "PROVIDER-ABORT-TEXT", "8");
+          expect((await stored(third))?.conflictingFields).toContain("executionError");
+        });
       });
     });
   });

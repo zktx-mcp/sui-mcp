@@ -23,7 +23,11 @@ export const cardInputRequiredSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("receipt"), status: z.literal("input_required"), field: z.literal("digest"), message: z.string().min(1) }).strict()
 ]);
 export const cardReferenceSchema = z.object({ cardId: z.string().min(1), permission: z.string().min(1) }).strict();
-export const cardReadReferenceSchema = cardReferenceSchema;
+// App-only. `status_only` reads current card state and may settle local
+// records, but never starts a lookup, preparation, signature or submission.
+// Any other mode is rejected instead of falling back to an ordinary read.
+export const cardReadReferenceSchema = cardReferenceSchema.extend({ mode: z.literal("status_only").optional() }).strict();
+export type CardReadReference = z.infer<typeof cardReadReferenceSchema>;
 export const cardSubmissionSchema = cardReferenceSchema.extend({
   revision: z.number().int().nonnegative(), input: z.record(z.string(), z.unknown())
 }).strict();

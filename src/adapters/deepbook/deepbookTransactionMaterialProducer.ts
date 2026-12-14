@@ -12,6 +12,7 @@ import {
   type LocalTransactionMaterialStore
 } from "../../core/session/transactionMaterialStore.js";
 import { suiTransactionDigestSchema } from "../../core/suiAddress.js";
+import { simulationCallFailedInTransport, simulationCallFailure, simulationTransportFailureText } from "../../core/action/reviewTimeSimulationEvidence.js";
 import type { DeepbookSwapQuotePolicyOk } from "./deepbookQuotePolicy.js";
 import type {
   DeepbookSwapActionPlanIdentity,
@@ -312,18 +313,7 @@ export function createDeepbookSwapTransactionMaterialProducer(
         ]
       };
     } catch (error) {
-      return {
-        status: "blocked",
-        blockedReason: "object_resolution_failed",
-        checks: [
-          failReviewCheck(
-            "deepbook_transaction_material_build_failed",
-            "Transaction material build",
-            buildFailureMessage(error),
-            "adapter"
-          )
-        ]
-      };
+      return buildFailureOutcome(error);
     }
   };
 }
@@ -451,11 +441,62 @@ export function createDeepbookSwapTransactionMaterialDigestProducer(
   };
 }
 
-function buildFailureMessage(error: unknown): string {
-  // The pinned SDK discards some gRPC error kinds when building a transaction.
-  // Its error text cannot establish an account-balance or gas shortfall.
+// With SuiGrpcClient the pinned SDK asks the node to select gas payment and
+// resolve objects in one checks-enabled simulation (doGasSelection when the
+// payment is unset). The SDK's common-resolver 256-coin selection limit is a
+// different path and is not an account holding limit here. Three build
+// failures stay distinct, and none is read from message text:
+// - the node rejected the transaction: `SimulationError.executionError` holds
+//   its structured kind and command, reported as given;
+// - that simulation call failed in transport: the SDK rethrows it as a
+//   `SimulationError` without `executionError`, keeping the transport error as
+//   `cause`, or as the transport error itself when it has no text (see
+//   buildSimulationCallError). The resolver sends no per-call abort signal, so
+//   only an explicit SDK code on that error can establish the transport failure;
+// - anything else (other SDK reads, invalid material, adapter checks) is not
+//   classified.
+function buildFailureOutcome(error: unknown): Extract<DeepbookSwapTransactionMaterialProducerOutcome, { status: "blocked" | "refresh_required" }> {
+  const check = (message: string) => [failReviewCheck("deepbook_transaction_material_build_failed",
+    "Transaction material build", message, "adapter")] as [ReviewCheck];
   if (error instanceof SimulationError && error.executionError) {
-    return "DeepBook transaction was rejected during build-time simulation. Refresh the review or inspect its selected constraints. Nothing was signed or submitted.";
+    return { status: "blocked", blockedReason: "object_resolution_failed", checks: check(
+      `DeepBook transaction was rejected during build-time simulation.${buildRejectionLocation(error.executionError)} Refresh the review or inspect its selected constraints. Nothing was signed or submitted.`) };
   }
-  return "DeepBook transaction material could not be built and verified. Nothing was signed or submitted.";
+  const simulationCallError = buildSimulationCallError(error);
+  // No per-call transport fact exists here, so the established fact is the
+  // call's own code; the text names that code and not a connection failure.
+  const transport = simulationCallError.found
+    ? simulationCallFailedInTransport(simulationCallFailure("build_simulation", simulationCallError.error)) : undefined;
+  if (transport) {
+    return { status: "refresh_required", refreshReason: "simulation_transient_failure", checks: check(
+      `The build-time Sui simulation did not return a result. ${simulationTransportFailureText(transport)} This may clear on a later attempt. Nothing was signed or submitted.`) };
+  }
+  return { status: "blocked", blockedReason: "object_resolution_failed", checks: check(
+    "DeepBook transaction material could not be built and verified. Nothing was signed or submitted.") };
+}
+
+// The error of the build-time simulation call itself. The pinned SDK wraps it
+// in `SimulationError` (as `cause`) only when it has message text; an error
+// without text (for example a request that failed with an empty error message,
+// which the transport reports as INTERNAL) is rethrown as is. Such an error still names its own call through the
+// transport's service and method fields, so it reaches the same judge. An
+// error from any other method is not that call and stays unclassified.
+const SIMULATE_TRANSACTION_SERVICE = "sui.rpc.v2.TransactionExecutionService";
+function buildSimulationCallError(error: unknown): { found: true; error: unknown } | { found: false } {
+  if (error instanceof SimulationError) return error.executionError ? { found: false } : { found: true, error: error.cause };
+  const identity = typeof error === "object" && error !== null
+    ? error as { serviceName?: unknown; methodName?: unknown } : undefined;
+  return identity?.serviceName === SIMULATE_TRANSACTION_SERVICE && identity.methodName === "SimulateTransaction"
+    ? { found: true, error } : { found: false };
+}
+
+function buildRejectionLocation(executionError: NonNullable<SimulationError["executionError"]>): string {
+  const kind = executionError.$kind, command = executionError.command;
+  // `Unknown` is the SDK's replacement for kinds it does not decode (for
+  // example insufficient gas or coin balance); it is not the node's cause.
+  // The failed command index is still the node's structured fact.
+  const safeKind = typeof kind === "string" && kind !== "Unknown" && /^[A-Za-z]{1,64}$/.test(kind) ? kind : undefined;
+  const at = Number.isSafeInteger(command) && command! >= 0 ? ` at command ${command}` : "";
+  if (safeKind) return ` The node reported ${safeKind}${at}.`;
+  return at ? ` The node reported a failure${at}; the SDK did not decode its kind.` : "";
 }

@@ -203,6 +203,14 @@ const requestedAccountTransactionContextSchema = externalActivityTransactionComp
   balanceChanges: true
 });
 
+// The digest and the account the row was read for travel together into the
+// inspect tool's `{ digest, account }` input.
+const transactionDetailLookupSchema = z.object({
+  tool: z.literal("read_inspect_sui_transaction"),
+  digest: z.string(),
+  account: z.string()
+});
+
 const suiTransactionAuditFactSchema = z.object({
   digest: z.string(),
   checkpoint: z.string().optional(),
@@ -211,10 +219,7 @@ const suiTransactionAuditFactSchema = z.object({
   sender: z.string().optional(),
   requestedAccountEffect: transactionAccountEffectsSchema.optional(),
   transactionContext: requestedAccountTransactionContextSchema.optional(),
-  detailLookup: z.object({
-    tool: z.literal("read_inspect_sui_transaction"),
-    digest: z.string()
-  })
+  detailLookup: transactionDetailLookupSchema
 });
 
 const requestedAccountTransactionFactSchema = z.object({
@@ -235,10 +240,7 @@ const requestedAccountTransactionFactSchema = z.object({
   accountEffectLimitations: z.array(transactionAccountEffectLimitationSchema),
   requestedAccountEffect: transactionAccountEffectsSchema,
   transactionContext: requestedAccountTransactionContextSchema.optional(),
-  detailLookup: z.object({
-    tool: z.literal("read_inspect_sui_transaction"),
-    digest: z.string()
-  })
+  detailLookup: transactionDetailLookupSchema
 });
 
 const suiActivityAnalysisSchema = z.object({
@@ -291,13 +293,8 @@ const suiActivityAnalysisSchema = z.object({
     netGasCostRaw: z.string().regex(/^-?\d+$/),
     netGasCost: externalActivityGasCostFactSchema
   }).strict().optional(),
-  failures: z.array(z.object({
-    message: z.string(),
-    count: z.number().int().positive(),
-    abortCodeRaw: z.string().regex(/^\d+$/).optional(),
-    package: z.string().optional(),
-    module: z.string().optional(),
-    function: z.string().optional()
+  failures: z.array(externalActivityTransactionCompactFactsSchema.shape.executionError.unwrap().extend({
+    count: z.number().int().positive()
   }).strict()),
   limitations: z.array(z.enum(suiActivityAnalysisLimitations))
 }).strict();
@@ -336,7 +333,8 @@ const externalActivityCoverageLimitationSchema = z.enum([
   "sent_only_scan_not_full_account_coverage",
   "scan_window_incomplete",
   "scan_window_unbounded",
-  "scan_records_truncated"
+  "scan_records_truncated",
+  "unconfirmed_relation_rows_not_stored"
 ]);
 
 const externalActivityCoverageSchema = z.object({
@@ -386,10 +384,7 @@ const externalActivityTransactionRecordSchema = z.object({
   lastObservationDetail: z.enum(["available","missing","size_limit"]).optional(), observationCount: z.number().int().positive().optional(),
   compact: externalActivityTransactionCompactFactsSchema.optional(),
   details: externalActivityTransactionDetailSchema.optional(),
-  detailLookup: z.object({
-    tool: z.literal("read_inspect_sui_transaction"),
-    digest: z.string()
-  }).optional()
+  detailLookup: transactionDetailLookupSchema.optional()
 });
 
 const transactionDetailAvailabilitySchema = z.object({
@@ -434,6 +429,7 @@ const accountAssetTimelineLimitationSchema = z.enum([
   "scan_window_incomplete",
   "scan_window_unbounded",
   "scan_records_truncated",
+  "unconfirmed_relation_rows_not_stored",
   "source_transactions_truncated",
   "transaction_timestamp_unavailable",
   "transaction_details_unavailable",
@@ -874,7 +870,7 @@ type LiveActivityScanToolResult =
 
 function liveActivityScanToolOutput<TTransactionOutput>(
   result: LiveActivityScanToolResult,
-  transactionOutput: (transaction: SuiTransactionActivityFact) => TTransactionOutput
+  transactionOutput: (transaction: SuiTransactionActivityFact, account: string) => TTransactionOutput
 ) {
   const detailAvailability = transactionDetailAvailability(result.transactions);
   return {
@@ -895,7 +891,7 @@ function liveActivityScanToolOutput<TTransactionOutput>(
     quantitySemantics: suiActivityQuantitySemantics("analysis" in result ? "analysis" : "scan"),
     source: result.source,
     ...("analysis" in result ? { analysis: result.analysis } : {}),
-    transactions: result.transactions.map(transactionOutput),
+    transactions: result.transactions.map((transaction) => transactionOutput(transaction, result.account)),
     hasMore: result.hasMore,
     ...(result.continuationCursor === undefined ? {} : { continuationCursor: result.continuationCursor }),
     windowComplete: result.windowComplete,

@@ -6,6 +6,7 @@ import type {
   ReviewState
 } from "../action/types.js";
 import type { SqliteDatabase } from "../activity/sqliteActivityStoreTypes.js";
+import { publicReviewState } from "../action/reviewStateValidation.js";
 import {
   clonePrivateReviewArtifacts,
   type PrivateReviewArtifactStore,
@@ -202,7 +203,9 @@ export function sessionFromLiveReviewSessionRow(row: LiveReviewSessionRow): Revi
     ...(row.account === null ? {} : { account: row.account }),
     ...(row.review_state_json === null
       ? {}
-      : { reviewState: JSON.parse(row.review_state_json) as ReviewState }),
+      // A ready state has no failed source check, so the public form only changes
+      // blocked or refresh states, which cannot be admitted.
+      : { reviewState: publicReviewState(JSON.parse(row.review_state_json) as ReviewState) }),
     ownerId: row.owner_id,
     reviewRevision: row.review_revision,
     ...(row.wallet_connection_id === null ? {} : { walletConnectionId: row.wallet_connection_id }),

@@ -5,7 +5,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { cardMetadata, createWorkflowCard } from "../../../mcp-ui/tools.js";
 import { cardSnapshotSchema } from "../../../mcp-ui/contracts.js";
-import { waitForWalletConnection, WAIT_OUTCOMES } from "../../../core/session/wait.js";
+import { waitForWalletConnection, CONNECTION_WAIT_OUTCOMES } from "../../../core/session/wait.js";
 import type { McpServerDeps } from "../../server.js";
 import { okToolResult } from "../../result.js";
 import { successOutputSchema } from "../../schemas.js";
@@ -41,7 +41,7 @@ export function registerWalletConnectionTools(server: McpServer, deps: McpServer
   server.registerTool(TOOL_NAMES.sessionWaitWalletConnectionCard, {
     title: "Wait for wallet connection card", description: "Wait briefly for one wallet card's exact operation and cleanup.",
     inputSchema: z.object({ cardId: z.string().min(1), timeoutMs: timeoutInputSchema }).strict(),
-    outputSchema: successOutputSchema({ ...operationState, waitOutcome: z.enum(WAIT_OUTCOMES) }),
+    outputSchema: successOutputSchema({ ...operationState, waitOutcome: z.enum(CONNECTION_WAIT_OUTCOMES) }),
     annotations: { readOnlyHint: false, openWorldHint: false }
   }, async ({ cardId, timeoutMs }, extra) => {
     try {

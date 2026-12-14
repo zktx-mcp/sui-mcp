@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { WalletTransport, WalletUnavailableReason } from "../core/session/walletConnection.js";
 import { WalletUserRejectedError } from "../core/session/walletConnection.js";
-import type { WalletSessionObservation, WalletSessionInspection } from "../core/session/walletRuntime.js";
+import type { WalletSessionObservation, WalletSessionInspection, WalletSignNotDispatchedReason } from "../core/session/walletRuntime.js";
 import { acquireDataDirectoryOwner } from "./shared/ownerLease.js";
 import { walletCommandSchema, walletEventSchema, type WalletCommand, type WalletEvent, type WalletInit } from "./walletSdkIpc.js";
 import { WALLET_CHAINS, comparableGrantScope, initialGrantRevisions, walletGrantAccount, type WalletChainId } from "../core/session/chainAccounts.js";
@@ -16,7 +16,9 @@ export function runWalletSdkChild(createTransport: (input: WalletInit) => Promis
   let stage: WalletUnavailableReason = "initialization_failed";
   let ownership: ReturnType<typeof acquireDataDirectoryOwner> | undefined;
   const sessions = new Map<string, WalletSessionObservation>();
-  const send = (message: WalletEvent) => {
+  // Sign commands received but not yet past their dispatch point.
+  const signs = new Map<number, { operationId: string; cancelled: boolean }>();
+  const send =(message: WalletEvent) => {
     if (!process.connected || !process.send) { exit(); return; }
     process.send(walletEventSchema.parse(message), (error) => { if (error) exit(); });
   };
@@ -78,7 +80,7 @@ export function runWalletSdkChild(createTransport: (input: WalletInit) => Promis
     stage = "wallet_state_unavailable";
     snapshot(true); ready = true;
   };
-  const command = async (input: Exclude<WalletCommand, WalletInit>) => {
+  const command = async (input: Exclude<WalletCommand, WalletInit | { type: "cancel_sign" }>) => {
     const reply = { ...envelope(), requestId: input.requestId, operationId: input.operationId };
     try {
       if (!ready || !transport) throw new Error("Wallet service is not ready.");
@@ -98,14 +100,39 @@ export function runWalletSdkChild(createTransport: (input: WalletInit) => Promis
           send({ ...reply, type: "checked", sequence: value.sequence, observation: sessions.get(input.topic)! }); return;
         }
         case "sign": {
-          snapshot(false, undefined, input.topic);
-          const current = sessions.get(input.topic)!;
-          if (current.status !== "present" || current.lifecycleRevision !== input.lifecycleRevision ||
-              current.grantRevisions[input.chainId] !== input.grantRevision ||
-              !walletGrantAccount(current.session.grants, input.chainId, input.account)?.methods.includes("sui_signTransaction")) {
-            send({ ...reply, type: "error", code: "session_changed" }); return;
-          }
-          const result = await transport.sign(input);
+          const pending = { operationId: input.operationId, cancelled: false };
+          signs.set(input.requestId, pending);
+          let refused: WalletSignNotDispatchedReason | undefined;
+          // Cancellation and the deadline are decided here, at the dispatch point.
+          // The parent's original deadline is used; no new deadline starts here.
+          const refusal = (): WalletSignNotDispatchedReason | undefined =>
+            pending.cancelled ? "cancelled" : Date.now() >= Date.parse(input.deadlineAt) ? "deadline_passed" : undefined;
+          let result: Awaited<ReturnType<WalletTransport["sign"]>>;
+          try {
+            // Let commands already delivered, including this attempt's cancel,
+            // run first. Everything after this point up to the wallet request is synchronous.
+            // A cancel handled after this yield finds the wallet request already
+            // called; it changes nothing, and the sign reply reports what happened.
+            // The parent never infers non-dispatch from having sent a cancel.
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            refused = refusal();
+            if (refused) { send({ ...reply, type: "not_dispatched", reason: refused }); return; }
+            snapshot(false, undefined, input.topic);
+            const current = sessions.get(input.topic)!;
+            if (current.status !== "present" || current.lifecycleRevision !== input.lifecycleRevision ||
+                current.grantRevisions[input.chainId] !== input.grantRevision ||
+                !walletGrantAccount(current.session.grants, input.chainId, input.account)?.methods.includes("sui_signTransaction")) {
+              send({ ...reply, type: "error", code: "session_changed" }); return;
+            }
+            result = await transport.sign({ topic: input.topic, account: input.account, transactionBytesBase64: input.transactionBytesBase64,
+              beforeDispatch: () => {
+                refused = refusal();
+                if (refused) throw new Error("The wallet request was not dispatched.");
+              } });
+          } catch (error) {
+            if (refused) { send({ ...reply, type: "not_dispatched", reason: refused }); return; }
+            throw error;
+          } finally { signs.delete(input.requestId); }
           snapshot(false, undefined, input.topic);
           const after = sessions.get(input.topic)!;
           if (after.status !== "present" || after.lifecycleRevision !== input.lifecycleRevision ||
@@ -131,6 +158,12 @@ export function runWalletSdkChild(createTransport: (input: WalletInit) => Promis
     if (!init || input.runId !== init.runId || input.requestId <= lastRequest) return;
     // Reserve before awaiting anything, including a connect approval.
     lastRequest = input.requestId;
+    if (input.type === "cancel_sign") {
+      // A cancel after the dispatch point changes nothing; the sign reply reports the outcome.
+      const target = signs.get(input.targetRequestId);
+      if (target?.operationId === input.operationId) target.cancelled = true;
+      return;
+    }
     void command(input).catch(() => fail("wallet_state_unavailable"));
   });
 }

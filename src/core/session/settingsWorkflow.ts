@@ -17,6 +17,7 @@ import { SettingsFileStore, SettingsDownloadPathExists, settingsFileDigest, deco
 import { SqliteSettingsWorkflowStore, settingsIdentity } from "./sqliteSettingsWorkflowStore.js";
 import { SettingsConflict, settingsCardInputSchema, settingsDownload, isSettingsDownloadFileAction, type SettingsDownloadFileAction, settingsViewSchema, endpointPreparationSchema, storedRestoreCheckSchema, retainedBackupRejection, permitsBackupRecheck, type RestoreCheck, type SettingsAction, type SettingsDraft, type SettingsFile, type SettingsOperation, type SettingsResult, type SettingsView } from "./settingsOperation.js";
 import type { WalletWorkflow } from "./walletWorkflow.js";
+import { WorkflowConflict } from "./sqliteWalletWorkflowStore.js";
 import type { WalletRuntimeEvent } from "./walletRuntime.js";
 import type { SettingsLocalSaveOutcome } from "./settingsOperation.js";
 
@@ -24,7 +25,15 @@ import type { SettingsLocalSaveOutcome } from "./settingsOperation.js";
 export const DOWNLOAD_RETRY_WINDOW_MS = DEFAULT_SESSION_TTL_MS;
 type EndpointChange = { key: "suiGrpcUrl" | "suiGraphqlUrl"; value: string; status: "saved" | "reset" };
 export class SettingsWorkflow {
-  private readonly pendingResults = new Map<string, { result: SettingsResult; ready: boolean; file?: SettingsFile; downloadReadyAt?: string }>();
+  // `startupRunId`: a restart's startup result for the run its reservation
+  // started (see startupBindings); it is saved only for that run.
+  private readonly pendingResults = new Map<string, { result: SettingsResult; ready: boolean; file?: SettingsFile; downloadReadyAt?: string; startupRunId?: string }>();
+  // The SDK run each admitted restart reserved, bound in memory once its
+  // `starting` reservation committed and before that run is spawned, so the
+  // run's first ready state or loss is retained for that restart without
+  // first reading Settings rows. It grants nothing: SQLite still decides
+  // whether that restart is current when the result is saved.
+  private readonly startupBindings = new Map<string, { operationId: string; priorRunId: string }>();
   private readonly finishedFileIO = new Set<string>();
   // This tracks actual pending I/O only; SQLite owns check results and permission.
   private readonly checkingFiles = new Set<string>();
@@ -176,6 +185,7 @@ export class SettingsWorkflow {
     if (failure) throw failure;
   }
   dataReplaced(): void {
+    this.startupBindings.clear();
     this.records.clearDownloadIndex();
     // The replacement action owns and awaits its transferred cleanup journal.
     // Starting another cleanup here would race its I/O reservation and return
@@ -318,12 +328,14 @@ export class SettingsWorkflow {
   private validateUpload(bytes: Buffer): Promise<LocalDataEnvelope> {
     return this.options.validateUpload?.(bytes) ?? Promise.resolve(this.options.localData.validateBackupBytes(bytes));
   }
-  private fingerprint(operation: SettingsOperation): string {
+  // `recovery`: restart facts the caller already sampled for the same decision
+  // (a preparation records its impact and fingerprint from one sample).
+  private fingerprint(operation: SettingsOperation, recovery?: ReturnType<WalletWorkflow["currentRecoveryFacts"]>): string {
     const control = this.records.control(), draft = operation.draft;
     if (!draft) throw new SettingsConflict("Choose what you want to change in Settings first.");
     const common = { draft, epoch: control.data_epoch };
     if (draft.kind === "restart_wallet_service") {
-      const context = this.options.wallet.currentRecoveryFacts();
+      const context = recovery ?? this.options.wallet.currentRecoveryFacts();
       const active = control.active_operation_id && this.records.get(control.active_operation_id);
       return settingsIdentity({ ...common, runId: context.availability.walletRunId, impact: context.impact,
         activeId: active ? active.operationId : null, activePhase: active ? active.phase : null });
@@ -336,6 +348,19 @@ export class SettingsWorkflow {
       userDataRevision: control.user_data_revision, file: operation.fileId ? this.records.file(operation.fileId) : null });
     return settingsIdentity(common);
   }
+  // The wallet owner saves owed local records before a restart decision. A
+  // Connect response it still cannot record refuses the restart.
+  private recoveryContext(): void {
+    try { this.options.wallet.recoveryContext(); }
+    catch (error) {
+      if (error instanceof WorkflowConflict && error.reason === "connection_response_unsaved") throw new SettingsConflict(error.message);
+      throw error;
+    }
+  }
+  // Whether a restart may be prepared from these facts. An unrecorded Connect
+  // response is not decided here: preparation itself first retries its local
+  // save (recoveryContext) and refuses while it still fails, so the offered
+  // check is also the path to recover from that temporary block.
   private requireRestartPreparation(context: ReturnType<WalletWorkflow["currentRecoveryFacts"]>): SettingsOperation | undefined {
     const id = this.records.control().active_operation_id, active = id ? this.records.get(id) : undefined;
     if (context.availability.status === "recovering" || active &&
@@ -362,16 +387,49 @@ export class SettingsWorkflow {
     this.records.requireAdmission(record, { action: "settings_confirm", operationId: operation.operationId,
       preparationId: operation.preparationId! }, () => this.fingerprint(operation), replacing);
     if (replacing) this.requireSupersedable(replacing, operation.priorRunId);
+    // A received Connect response that is still unrecorded changes no stored
+    // revision, so the fingerprint cannot see it; the restart is refused (and
+    // not offered) while it would be lost by the run change.
+    if (operation.draft?.kind === "restart_wallet_service") this.requireNoRestartBlocker();
+    // Eligibility changes nothing; the reader applied deadline transitions
+    // first, and final admission applies them again in its own transaction.
     if (operation.draft?.kind === "import_local_data" || operation.draft?.kind === "reset_local_data") {
-      this.options.localData.assertReplacementAllowed(this.now());
+      this.options.localData.assertReplacementEligible(this.now());
     }
   }
-  private canConfirm(record: CardRecord, operation: SettingsOperation): boolean {
-    try { this.requireConfirmation(record, operation); return true; }
+  private requireNoRestartBlocker(): void {
+    const blocker = this.options.wallet.restartBlocker();
+    if (blocker) throw new SettingsConflict(blocker);
+  }
+  // A prepared change whose recorded facts no longer match the current ones
+  // without a stored write resetting it (for example an approval that reached
+  // its signing deadline during the dispatch-decision grace) is checked again.
+  private preparationStale(operation: SettingsOperation): boolean {
+    if (operation.phase !== "prepared" || !operation.draft || operation.draft.kind === "import_local_data") return false;
+    try { return operation.fingerprint !== this.fingerprint(operation); }
+    catch (error) { if (error instanceof SettingsConflict) return true; throw error; }
+  }
+  // The reason final admission would refuse this confirmation now, from the
+  // same checks it applies; undefined when it would be admitted.
+  private confirmationRefusal(record: CardRecord, operation: SettingsOperation): string | undefined {
+    try { this.requireConfirmation(record, operation); return undefined; }
     catch (error) {
-      if (error instanceof SettingsConflict || error instanceof LocalDataError && error.details.reason === "wallet_request_unsettled") return false;
+      if (error instanceof SettingsConflict) return error.message;
+      if (error instanceof LocalDataError && error.details.reason === "wallet_request_unsettled") return SETTINGS_REPLACEMENT_BLOCKED_MESSAGE;
       throw error;
     }
+  }
+  // One side-effect-free decision for a prepared change (other than a restore,
+  // which has its own restoreCheck): `current` when final admission would
+  // accept it now; `outdated` when the facts it showed have changed, so its
+  // counts and impact are no longer current and a new check is needed;
+  // `blocked` when its facts still hold but something temporary prevents
+  // confirmation now (for example a wallet response still being saved).
+  private preparationCheck(record: CardRecord, operation: SettingsOperation): SettingsView["preparationCheck"] {
+    if (operation.phase !== "prepared" || !operation.draft || operation.draft.kind === "import_local_data" || operation.result) return undefined;
+    if (this.preparationStale(operation)) return { status: "outdated" };
+    const refusal = this.confirmationRefusal(record, operation);
+    return refusal === undefined ? { status: "current" } : { status: "blocked", message: refusal };
   }
   private restoreCheck(operation: SettingsOperation, record: CardRecord, file: SettingsFile | undefined): RestoreCheck {
     if (!file || file.invalidated) return { status: "no_file" };
@@ -405,7 +463,7 @@ export class SettingsWorkflow {
         saved.data.dataEpoch === operation.dataEpoch && saved.data.userDataRevision === this.records.control().user_data_revision) {
       if (saved.data.check.status === "cannot_restore") {
         if (saved.data.check.reason === "wallet_request_unsettled") {
-          try { this.options.localData.assertReplacementAllowed(this.now()); }
+          try { this.options.localData.assertReplacementEligible(this.now()); }
           catch (error) { if (error instanceof LocalDataError && error.details.reason === "wallet_request_unsettled") return saved.data.check; throw error; }
           return required("The earlier wallet or transaction wait has ended. Check this backup again.");
         }
@@ -444,6 +502,20 @@ export class SettingsWorkflow {
       try { this.synchronize(operation.operationId); }
       catch { this.options.assertCurrent(); }
     }
+    if (operation.result === undefined && record.state.state === "ready" && !record.state.input.backupDelivery &&
+        ["reset_local_data", "import_local_data", "restart_wallet_service"].includes(operation.draft?.kind ?? "")) {
+      // Local records owed by the wallet owner, then deadline transitions, are
+      // committed first, each by itself and with no wallet or network work. The
+      // counts, impact and confirmation eligibility below are then read from
+      // that one settled state. A commit that changes prepared facts resets the
+      // preparation (see the revision triggers), so this same response offers
+      // a new check instead of a stale confirmation.
+      this.options.wallet.settleLocalWork?.(); this.options.assertCurrent();
+      // A refused transition keeps the request's stored state; final admission
+      // applies the same transition again and refuses with it.
+      try { this.options.localData.advanceRequestDeadlines(this.now()); } catch { this.options.assertCurrent(); }
+      record =this.records.cards.get(record.state.cardId)!; operation = this.records.forCard(record);
+    }
     if (operation.result === undefined) {
       this.synchronize(operation.operationId);
       operation = this.records.get(operation.operationId)!;
@@ -480,7 +552,12 @@ export class SettingsWorkflow {
     const restoreCheck = operation.draft?.kind === "import_local_data" && !operation.result
       ? this.restoreCheck(operation, record, file) : undefined;
     const allowed: SettingsAction["action"][] = [];
-    if (!record.state.input.backupDelivery && record.state.state === "ready" && record.ownerId === this.records.ownerId && operation.dataEpoch === this.records.control().data_epoch && !operation.result) {
+    const inputOpen = !record.state.input.backupDelivery && record.state.state === "ready" && record.ownerId === this.records.ownerId &&
+      operation.dataEpoch === this.records.control().data_epoch && !operation.result;
+    // Computed once from the settled state read above; the offered actions and
+    // the displayed counts or impact follow it, and final admission repeats it.
+    const preparationCheck = inputOpen ? this.preparationCheck(record, operation) : undefined;
+    if (inputOpen) {
       const fileIOAvailable = this.records.fileIOAvailable();
       if (fileIOAvailable) {
         allowed.push("settings_select", "settings_cancel");
@@ -488,7 +565,7 @@ export class SettingsWorkflow {
         if (facts?.readAddress && facts.readConnectionId && this.records.control().active_operation_id === null) allowed.push("settings_clear_read_address");
         if (operation.draft) allowed.push("settings_back");
       }
-      if (operation.phase === "prepared" && (restoreCheck ? restoreCheck.status === "can_restore" : this.canConfirm(record, operation))) {
+      if (operation.phase === "prepared" && (restoreCheck ? restoreCheck.status === "can_restore" : preparationCheck?.status === "current")) {
         allowed.push("settings_confirm");
       }
       if (operation.draft?.kind === "import_local_data") {
@@ -498,7 +575,8 @@ export class SettingsWorkflow {
         // writes still require the shared reservation check at their admission.
         if (fileIOAvailable && ["draft", "uploading"].includes(operation.phase) &&
             (file && !file.invalidated || this.records.canReserveFileIO(operation.operationId))) allowed.push("settings_begin_upload");
-      } else if (operation.phase !== "prepared" && operation.draft && !["set_wallet_networks", "clear_read_address", "download_backup"].includes(operation.draft.kind) &&
+      } else if ((operation.phase !== "prepared" || preparationCheck?.status === "outdated") &&
+          operation.draft && !["set_wallet_networks", "clear_read_address", "download_backup"].includes(operation.draft.kind) &&
           (operation.draft.kind !== "restart_wallet_service" || this.canPrepareRestart())) allowed.push("settings_prepare");
       if (operation.phase === "uploading" && file && !file.invalidated && !file.sealed) {
         if (file.receivedSize > 0 || file.receivedSize < file.totalSize && this.records.canReserveFileIO(operation.operationId)) {
@@ -531,7 +609,11 @@ export class SettingsWorkflow {
             this.records.canReserveFileIO(operation.operationId) ? ["settings_store_backup" as const] : [])] : [])] : []
     } : undefined;
     if (storedDownload && !downloadExpiryPending) this.scheduleDownloadExpiry();
-    const backupPath = localSave?.status === "saved" && file ? this.options.files.localBackupPath(file) : undefined;
+    // The location verified and stored with the save (or, for an earlier
+    // format, with the closed card of the same save), never a recomputed path.
+    const storedClosed = !currentOperation && record.state.state === "closed" && record.state.data !== undefined;
+    const savedLocation = storedDownload && !storedClosed ? this.records.savedBackupLocation(operation, storedDownload) : undefined;
+    const backupLocation = savedLocation?.status === "verified" ? savedLocation.location : undefined;
     const readingDownloadStatus = currentOperation && storedDownload !== undefined;
     const activeDelivery = storedDownload && !currentOperation && record.state.state !== "closed";
     const deliveryPending = storedDownload && (localSave?.status === "saving" || !downloadEnd &&
@@ -543,9 +625,12 @@ export class SettingsWorkflow {
     const data: SettingsView = { kind: "settings", operationId: operation.operationId,
       phase: readingDownloadStatus ? recordedResult ? "terminal" : "executing"
         : activeDelivery ? record.state.state === "ready" ? "draft" : "executing" : operation.phase, allowedActions: readingDownloadStatus ? [] : allowed,
+      // A temporarily blocked preparation is not observed: the card offers
+      // Check status, and that read saves owed local records first; a save that
+      // changes its facts resets it for a new check.
       observe: !readingDownloadStatus && (activeDelivery ? !storedDownload.readyAt || localSave?.status === "saving" : !operation.result && (["executing", "stopping", "starting"].includes(operation.phase) || restoreCheck?.status === "checking")),
-      ...(restoreCheck ? { restoreCheck } : {}), ...(download ? { download } : {}),
-      ...(typeof backupPath === "string" ? { backupLocation: { directory: dirname(backupPath), filename: basename(backupPath) } } : {}),
+      ...(restoreCheck ? { restoreCheck } : {}), ...(preparationCheck ? { preparationCheck } : {}), ...(download ? { download } : {}),
+      ...(backupLocation ? { backupLocation } : {}),
       ...(operation.draft ? { draft: operation.draft } : {}), ...(operation.preparationId ? { preparationId: operation.preparationId } : {}),
       ...(operation.preparation && !storedDownload ? { preparation: operation.preparation } : {}), ...(recordedResult && !activeDelivery ? { result: recordedResult } : {}),
       ...(cleanup && !activeDelivery ? { temporaryFileCleanup: cleanup } : {}),
@@ -555,12 +640,15 @@ export class SettingsWorkflow {
       ...(operation.supersedesOperationId ? { supersedesOperationId: operation.supersedesOperationId } : {}),
       ...(operation.supersededByOperationId ? { supersededByOperationId: operation.supersededByOperationId } : {}) };
     assertNoForbiddenMcpFields(data);
-    if (!currentOperation && record.state.state === "closed" && record.state.data !== undefined) return { record, data: settingsViewSchema.parse(record.state.data) };
+    if (storedClosed) return { record, data: settingsViewSchema.parse(record.state.data) };
     if (!currentOperation && record.state.input.backupDelivery && downloadEnd) {
       this.records.transaction(() => this.records.finishDownloadCard(operation.operationId, record.state.cardId));
       record = this.records.cards.get(record.state.cardId)!;
       return { record, data: settingsViewSchema.parse(record.state.data) };
     }
+    // A status read of a past save whose location cannot be shown describes
+    // only that recorded save; its read time stays separate from backupSavedAt.
+    if (savedLocation?.status === "unverified") return { record, data: this.records.limitedSaveView(operation, savedLocation) };
     return { record, data: settingsViewSchema.parse(data) };
   }
   async act(expected: CardRecord, action: SettingsAction): Promise<void> {
@@ -647,11 +735,10 @@ export class SettingsWorkflow {
       await this.checkImport(expected, id);
       return;
     } else if (draft.kind === "restart_wallet_service") {
-      const context = this.options.wallet.recoveryContext();
+      this.recoveryContext();
       this.assertRecoveryRecorded();
-      const active = this.requireRestartPreparation(context);
-      preparation = { walletRunId: context.availability.walletRunId, impact: context.impact,
-        ...(active ? { supersedesOperationId: active.operationId } : {}) };
+      // Its facts are sampled once, in the transaction below.
+      preparation = {};
     } else if (draft.kind === "set_endpoint" || draft.kind === "restore_endpoint") {
       if (draft.kind === "set_endpoint") (draft.endpoint === "grpc" ? parseGrpcUrl : parseGraphqlUrl)(draft.value);
       const collected = this.fingerprint(initial.operation);
@@ -661,6 +748,9 @@ export class SettingsWorkflow {
         storedValue: current.storedValue, effectiveValue: current.effectiveValue, source: current.source } };
       if (collected !== this.fingerprint(initial.operation)) throw new SettingsConflict("The network setting changed while it was being checked. Review the change again.");
     } else preparation = {};
+    // Local records owed by the wallet owner are saved before the reset's
+    // impact is read, each in its own commit (see WalletWorkflow.settleLocalWork).
+    if (draft.kind === "reset_local_data") this.options.wallet.settleLocalWork?.();
     this.options.assertCurrent();
     let refused: SettingsConflict | undefined;
     this.records.transaction(() => {
@@ -670,7 +760,17 @@ export class SettingsWorkflow {
       try { current = this.records.requireInput(expected, id, decisionTime); }
       catch (error) { if (!(error instanceof SettingsConflict)) throw error; refused = error; return; }
       const { card, operation } = current;
-      const fingerprint = this.fingerprint(operation);
+      // A restart records the impact it shows and its fingerprint from one sample.
+      let recovery: ReturnType<WalletWorkflow["currentRecoveryFacts"]> | undefined;
+      if (draft.kind === "restart_wallet_service") {
+        recovery = this.options.wallet.currentRecoveryFacts();
+        let active: SettingsOperation | undefined;
+        try { active = this.requireRestartPreparation(recovery); }
+        catch (error) { if (!(error instanceof SettingsConflict)) throw error; refused = error; return; }
+        preparation = { walletRunId: recovery.availability.walletRunId, impact: recovery.impact,
+          ...(active ? { supersedesOperationId: active.operationId } : {}) };
+      }
+      const fingerprint = this.fingerprint(operation, recovery);
       this.records.write(operation, { ...operation, phase: "prepared", preparationId: randomUUID(), fingerprint,
         preparedUserDataRevision: this.records.control().user_data_revision, preparation,
         ...(draft.kind === "restart_wallet_service" ? { priorRunId: String(preparation.walletRunId) } : {}) }, card);
@@ -748,6 +848,8 @@ export class SettingsWorkflow {
     const rejection = retainedBackupRejection(initial.operation, file);
     if (rejection) throw new SettingsConflict(rejection.check.status === "cannot_restore" ? rejection.check.message : "Choose another backup file.");
     if (this.checkingFiles.has(file.fileId)) throw new SettingsConflict("This backup is already being checked.");
+    // Owed local records are saved before the check binds the user data revision.
+    this.options.wallet.settleLocalWork?.(); this.options.assertCurrent();
     const control = this.records.control();
     const binding = { fileId: file.fileId, sha256: file.sha256, totalSize: file.totalSize, dataEpoch: control.data_epoch, userDataRevision: control.user_data_revision };
     let checking!: CardRecord;
@@ -867,6 +969,12 @@ export class SettingsWorkflow {
     }
     this.options.assertCurrent();
     const replacement = draft.kind === "reset_local_data" || draft.kind === "import_local_data";
+    // Owed local records are saved first, in their own commits. A saved record
+    // changes the user data revision, so the prepared fingerprint no longer
+    // matches and this confirmation is refused for a fresh check; one that
+    // still cannot be saved keeps the replacement blocked inside the
+    // transaction below.
+    if (replacement) { this.options.wallet.settleLocalWork?.(); this.options.assertCurrent(); }
     let refused: SettingsConflict | undefined;
     this.records.transaction(() => {
       const decisionTime = this.now();
@@ -898,15 +1006,18 @@ export class SettingsWorkflow {
     await this.cleanupTemporaryFiles(action.operationId);
   }
   private restart(expected: CardRecord, action: Extract<SettingsAction, { action: "settings_confirm" }>): void {
-    this.options.wallet.recoveryContext();
+    this.recoveryContext();
     this.assertRecoveryRecorded();
     let admitted!: SettingsOperation;
+    let supersedes: string | undefined;
     try {
       this.records.transaction(() => {
         const preparation = this.records.get(action.operationId)?.preparation;
-        const supersedes = typeof preparation?.supersedesOperationId === "string" ? preparation.supersedesOperationId : undefined;
+        supersedes = typeof preparation?.supersedesOperationId === "string" ? preparation.supersedesOperationId : undefined;
         admitted = this.records.admit(expected, action, () => this.fingerprint(this.records.get(action.operationId)!), supersedes);
         if (!admitted.priorRunId) throw new SettingsConflict("The wallet connection service changed. Check status before continuing.");
+        // Decided again inside admission, before any effect.
+        this.requireNoRestartBlocker();
         if (supersedes) {
           const previous = this.requireSupersedable(supersedes, admitted.priorRunId);
           const previousCard = this.records.cards.get(previous.cardId)!;
@@ -920,9 +1031,16 @@ export class SettingsWorkflow {
         this.records.db.prepare("UPDATE settings_control SET wallet_input_blocked=1,wallet_block_operation_id=? WHERE id=1").run(admitted.operationId);
       });
     } catch (error) {
+      // A rolled-back supersession leaves the earlier startup and its run
+      // binding as they were. Storage that refused the admission leaves the
+      // current run locally unavailable: that run's loss reaches its consumers
+      // (an earlier startup bound to it records its failure there).
       if (!(error instanceof SettingsConflict)) this.options.wallet.blockSettingsAdmissionFailure();
       throw error;
     }
+    // Only a committed supersession ends the earlier startup's binding: its
+    // run no longer reports to it.
+    if (supersedes !== undefined) this.unbindStartup(supersedes);
     this.options.wallet.fenceForSettings(admitted.priorRunId!);
     void this.options.wallet.replaceForSettings(admitted.priorRunId!, (nextRunId) => {
       this.records.transaction(() => {
@@ -931,24 +1049,50 @@ export class SettingsWorkflow {
         const card = this.records.cards.get(operation.cardId)!;
         this.records.write(operation, { ...operation, phase: "starting", nextRunId }, card);
       });
+      // Committed: the run spawned next reports its startup to this restart.
+      this.startupBindings.set(nextRunId, { operationId: admitted.operationId, priorRunId: admitted.priorRunId! });
     }).catch(() => {
       this.options.assertCurrent();
+      // Failed before a run was reserved for it. A reserved run reports its
+      // own startup result (a spawn failure is that run's loss), never this one.
+      for (const binding of this.startupBindings.values()) if (binding.operationId === admitted.operationId) return;
       this.retainResult(admitted.operationId, { outcome: "failed", recordedAt: this.now().toISOString(), message: "The wallet connection service restart could not be confirmed. Open a new Settings card if you want to try restarting again." }, false);
     }).catch(() => {});
   }
+  private unbindStartup(operationId: string): void {
+    for (const [runId, binding] of this.startupBindings) if (binding.operationId === operationId) this.startupBindings.delete(runId);
+  }
+  // A reserved run's first ready state or loss is retained for its restart
+  // before any Settings row is read; then it is saved for that run only.
   private runtimeEvent(event: WalletRuntimeEvent): void {
-    const id = this.records.control().active_operation_id, operation = id && this.records.get(id);
-    if (!operation || operation.phase !== "starting" || operation.nextRunId !== event.runId) return;
     if (event.type !== "lost" && !(event.type === "snapshot" && event.ready)) return;
-    const ready = event.type === "snapshot";
-    if (!ready && this.pendingResults.get(operation.operationId)?.ready) this.pendingResults.delete(operation.operationId);
-    const existing = this.pendingResults.get(operation.operationId);
-    const result = existing?.result ?? { outcome: ready ? "completed" : "failed", recordedAt: this.now().toISOString(),
-      message: ready ? "The connection service restarted. Check the original request's result separately."
-        : "The wallet connection service could not start. Open a new Settings card if you want to try restarting again.",
-      details: { priorRunId: operation.priorRunId, nextRunId: operation.nextRunId } } as SettingsResult;
+    const binding = this.startupBindings.get(event.runId);
+    if (!binding) return;
+    const ready = event.type === "snapshot", id = binding.operationId;
+    // A ready result not yet published gives way to the run's loss; a ready
+    // result that already committed stays recorded (see finishRestart).
+    if (!ready && this.pendingResults.get(id)?.ready) this.pendingResults.delete(id);
+    const existing = this.pendingResults.get(id);
     if (existing && !existing.ready && ready) throw new SettingsConflict("The startup failure could not yet be saved. Check status before continuing.");
-    this.retainResult(operation.operationId, result, ready);
+    if (!existing) this.pendingResults.set(id, { ready, startupRunId: event.runId, result: { outcome: ready ? "completed" : "failed", recordedAt: this.now().toISOString(),
+      message: ready ? "The connection service restarted. Check the original request's result separately."
+        : "The restarted wallet connection service did not become available. Open a new Settings card if you want to try restarting again.",
+      details: { priorRunId: binding.priorRunId, nextRunId: event.runId } } as SettingsResult });
+    this.saveStartupResult(id);
+  }
+  // Saves a retained startup result for its reserved run. A storage failure
+  // throws and keeps it (a ready state inside its snapshot transaction, which
+  // then rolls back and is replayed; a loss for the next read). A loss is
+  // released only on proof outside any enclosing transaction: the result
+  // committed, was already committed, the restart already ended otherwise, or
+  // it was positively superseded. A ready result is released only by its
+  // committed publication (readyPublished).
+  private saveStartupResult(id: string): void {
+    const retained = this.pendingResults.get(id), runId = retained?.startupRunId;
+    if (!retained || runId === undefined) return;
+    this.records.finishRestart(id, runId, retained.result);
+    if (retained.ready || this.records.db.inTransaction) return;
+    this.pendingResults.delete(id); this.startupBindings.delete(runId);
   }
   private retainResult(id: string, result: SettingsResult, ready: boolean, file?: SettingsFile, downloadReadyAt?: string): void {
     if (!this.pendingResults.has(id)) this.pendingResults.set(id, { result, ready, ...(file ? { file } : {}), ...(downloadReadyAt ? { downloadReadyAt } : {}) });
@@ -976,14 +1120,16 @@ export class SettingsWorkflow {
     if (applied && !ready) this.pendingResults.delete(id);
   }
   private readyPublished(runId: string): void {
+    // Published only after the snapshot transaction that saved (or found
+    // already saved, or superseded) this run's ready result committed.
     for (const [id, pending] of this.pendingResults) {
-      if (pending.ready && this.records.get(id)?.nextRunId === runId &&
-          this.records.get(id)?.result?.outcome === "completed") this.pendingResults.delete(id);
+      if (pending.ready && pending.startupRunId === runId) this.pendingResults.delete(id);
     }
+    this.startupBindings.delete(runId);
   }
   private assertRecoveryRecorded(): void {
-    for (const id of this.pendingResults.keys()) {
-      if (this.records.get(id)?.draft?.kind === "restart_wallet_service") throw new Error("The connection-service result could not be saved. Use Check status to save that result before trying another restart.");
+    for (const [id, pending] of this.pendingResults) {
+      if (pending.startupRunId !== undefined || this.records.get(id)?.draft?.kind === "restart_wallet_service") throw new Error("The connection-service result could not be saved. Use Check status to save that result before trying another restart.");
     }
   }
   private finishFileIO(fileId: string): void {
@@ -998,10 +1144,14 @@ export class SettingsWorkflow {
       this.records.releaseFileIO(id); this.finishedFileIO.delete(id);
     }
     for (const [id, pending] of this.pendingResults) {
-      if (operationId !== undefined && id !== operationId || recoveryOnly && this.records.get(id)?.draft?.kind !== "restart_wallet_service") continue;
+      if (operationId !== undefined && id !== operationId) continue;
       // Ready is replayed only inside the SDK snapshot transaction; a previous
       // failed transaction did not prove that its observation was committed.
-      if (!pending.ready) this.retainResult(id, pending.result, false, pending.file);
+      if (pending.ready) continue;
+      // A retained startup failure is saved for its reserved run only.
+      if (pending.startupRunId !== undefined) { this.saveStartupResult(id); continue; }
+      if (recoveryOnly && this.records.get(id)?.draft?.kind !== "restart_wallet_service") continue;
+      this.retainResult(id, pending.result, false, pending.file);
     }
   }
   private async cleanupFile(file: SettingsFile, waitForIO = true): Promise<void> {

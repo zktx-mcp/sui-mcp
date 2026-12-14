@@ -448,10 +448,33 @@ extending a confirmed deadline. Permission, operation, file, attempt and current
 state are checked before delivery. The elapsed time of the authenticated
 pre-delivery read, including a coalesced read, reduces the remaining period; a
 delayed reply cannot grant a fresh transfer period. A corrupt or unavailable snapshot sends no
-bytes to the Host. A local save admitted before the deadline finishes its file work and result
+bytes to the Host. Report either stop as `not_sent` with its reason: a file
+that could not be read back or verified is `backup_unverified`; a verified
+file stopped by the final status read, visibility or deadline check before the
+Host call is `pre_dispatch_check_failed`. A stop never sends anything. When a
+hidden frame is visible again, it reads the current card, verifies the same
+operation, file, card and attempt and that the server still accepts a report,
+then records only the `not_sent` report; it never starts the download again.
+After the Host call starts, a lost response stays `unconfirmed`. Only the
+server's acceptance of the exact report, including its reason, settles it; a
+matching recorded status alone does not. A lost reply retries only that same
+report, and a refused report is dropped in favor of the recorded state. The one
+exception is a refusal marked `retrySameReport`: another Settings change or
+file transfer held the shared slot and nothing was recorded, so the frame keeps
+the same report and offers Check status to send it again; it never repeats the
+Host call. That Check status reads the card first and drops the kept report if
+another attempt is current or the download has ended or settled. A local save admitted before the deadline finishes its file work and result
 settlement; the verified final backup is not subject to the private-file TTL.
 Saved local-backup results retain their recorded facts;
 their files are not removed by temporary cleanup.
+A saved result shows the location recorded with that save. An earlier saved
+result whose location cannot be verified (the server returns
+`result.details.backupLocationStatus: "unverified"`) is shown as a limited
+past result: the title "Backup saved", the message "A local save was
+recorded. Its location could not be verified.", the original save time, the
+reason (not recorded with the save, or the recorded location does not match
+this save) and the read time. It shows no folder, file name, file size, retry
+wording, button or progress. Already closed cards keep what they showed.
 
 Incomplete cleanup is recorded as of the card result. A new read-only Settings
 status card (`operationStatus`) checks the same operation without repeating it. Cleanup includes
@@ -547,7 +570,7 @@ interchangeable:
 | Check status / Retry review / Check transaction result | `ui_read_card` or public saved resource / `prepare_review` / `read_result` | Read this card, recompute permitted review details, or observe the existing transaction; none requests a signature |
 | Connect wallet / Request wallet approval | `connect` / `request_signature` | One permitted connection request or a permitted request for wallet approval; actual wallet approval is still required |
 | Continue review | `prepare_review` after the View's local pause and a fresh target check | Explicitly continue review updates; it does not authorize signing |
-| Stop connecting / Stop approval request / Stop checking result | `stop_connection` / `stop_waiting` in `awaiting_signature` / `stop_waiting` once submission has started | End pairing, remove this approval request's submission permission, or stop result observation; the last cannot cancel a submitted transaction |
+| Stop connecting / Stop approval request / Stop checking result / Stop waiting on this card | `stop_connection` / `stop_waiting` with `stopEffect: "approval_wait"` / `"result_observation"` / `"card_wait"` | End pairing, remove this approval request's submission permission, stop automatic result observation, or end only this management card's wait for its accepted check while automatic checks are already stopped; none can cancel a submitted transaction or an issued check. The label, its confirmation, re-selection and the closed result use the card's `stopEffect`, never the request status alone. The approval stop is offered and accepted only while the approval is still revocable; a refused stop keeps the card and its earlier outcome |
 | Cancel review | `cancel` | End this unsubmitted Review card without changing a submitted transaction |
 | Estimated network fee / Network fee | Review `netGasMist` / receipt `gas.totalMist` | Simulated versus independently observed net gas after the storage rebate |
 | Network fee limit (gas budget) | `transactionReviewData.gas.gasBudgetRaw` / receipt `gas.budgetMist` | Transaction network-fee spending limit, distinct from an estimated or observed charge |
@@ -708,10 +731,41 @@ and later explicit recovery. Once a read-card selection has been admitted, retir
 its input controls and show read progress until the result arrives. Unconfirmed
 commands and failed reads preserve their prior information and explicit recovery.
 
+When an open Review or management card reports `nextStep.kind: "check_status"`
+with a local settlement reason (a lookup settlement reason, or
+`signature_outcome_unsaved` for an ended approval request whose outcome is not
+saved yet), show Check status on that card. While the card's `requestProgress`
+is `settlement_pending`, its status says that the approval request ended here
+(or the last result check ended) and that saving its outcome here has not
+finished. It never says that the wallet answered or that the wallet window was
+cancelled, because settlement does not prove either. It is not shown as
+awaiting approval or as checking the chain, and an approval stop is not
+offered because that wait already ended. A closed Review or management card
+shows the request's saved reason as a separate row when it differs from the
+latest saved observation or check, so a later node answer never hides the
+original cause. The Settings restart count of wallet approval requests to stop
+uses each request's `approval_revocable`. A preparation recorded before that
+field shows only "Transaction requests" and a note to check the restart again;
+it never derives a stop count from request status, and its confirmation is
+refused as stale. A prepared change follows the server's `preparationCheck`:
+`outdated` renders its counts and impact only under "Earlier check (no longer
+current)" with no confirmation and a "Check again" control (`settings_prepare`)
+when offered; `blocked` renders the server's reason with no confirmation and
+keeps Check status as the way to read it again; only `current` with `settings_confirm` offered renders
+the confirmation. The Review card's Check status read uses
+`ui_read_card` with `mode: "status_only"`, which may finish saving local records
+but never starts a lookup, preparation, signature or submission. A status read
+that fails in transport keeps its purpose: the retry is the same `status_only`
+read, never an ordinary read that could start a lookup. Stopped result checking
+is not revived.
+
 Explicit cancellation ends that card's business input, including Stop connecting
 and Stop approval request/result checking. Completion of already-admitted I/O
 may record facts but cannot overwrite the cancelled card state or admit another
-action. Exact duplicate stops only return saved facts. Read-only status recovery
+action. Exact duplicate stops (the same stop with the card revision it consumed)
+only return saved facts; an older selection or another action on the cancelled
+card is a conflict. The response to a stop or any other action starts no
+removal, SDK check or lookup by itself. Read-only status recovery
 and disclosure controls remain distinct from a new wallet or transaction action.
 
 Purpose-specific live data contains only that card's operation. Connect has its

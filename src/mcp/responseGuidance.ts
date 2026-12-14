@@ -46,7 +46,7 @@ export function interactionStatusUserAnswerUse(hasWalletObservation = false, rec
 }
 
 export function executionResultUserAnswerUse(
-  fields: { hasExecutionResult?: boolean; hasWaitOutcome?: boolean; hasRequest?: boolean; reconciliationRequired?: boolean } = {}
+  fields: { hasExecutionResult?: boolean; hasWaitOutcome?: boolean; hasRequest?: boolean; hasRequestProgress?: boolean; hasLookupIssue?: boolean; reconciliationRequired?: boolean; proposalReview?: boolean } = {}
 ): UserAnswerUse {
   const hasExecutionResult = fields.hasExecutionResult ?? false;
   const hasWaitOutcome = fields.hasWaitOutcome ?? false;
@@ -56,10 +56,13 @@ export function executionResultUserAnswerUse(
       "current_local_execution_polling_status",
       "whether_user_action_or_chain_polling_is_still_pending",
       "wallet_operation_availability_separate_from_stored_transaction_facts",
-      ...(hasExecutionResult ? ["recorded_review_execution_result"] : [])
+      ...(hasExecutionResult ? ["recorded_review_execution_result"] : []),
+      ...(fields.proposalReview ? ["non_signable_proposal_review_has_no_remaining_wallet_step"] : [])
     ],
     cannotAnswer: [
       ...(hasExecutionResult ? [] : ["recorded_review_execution_result_without_executionResult_field"]),
+      ...(fields.proposalReview ? ["wallet_approval_or_execution_for_a_non_signable_proposal_review"] : []),
+      ...(fields.hasRequest && fields.hasRequestProgress ? ["wallet_answer_or_request_delivery_from_requestProgress"] : []),
       "transaction_execution_guarantee",
       "chain_receipt_as_execution_guarantee",
       "chain_receipt_as_route_quality",
@@ -77,16 +80,22 @@ export function executionResultUserAnswerUse(
       "walletAvailability", "progress",
       ...(fields.reconciliationRequired ? ["connectionReconciliationRequired"] : []), ...(hasWaitOutcome ? ["waitOutcome"] : []),
       "reviewSessionId",
+      "reviewKind",
       "status",
       "pollingStatus",
       "statusCategory",
       "lastActivityAt",
       "pollingHint",
+      ...(fields.hasLookupIssue ? ["lookupIssue"] : []),
       ...(fields.hasRequest ? ["attemptId", "requestStatus", "request"] : []),
+      // requestStatus is the recorded status; requestProgress says whether its
+      // work still runs here or only a local record remains to be saved.
+      ...(fields.hasRequest && fields.hasRequestProgress ? ["requestProgress"] : []),
       ...(hasExecutionResult ? ["executionResult"] : [])
     ],
     conclusionRuleFields: [
       "walletAvailability.status", "progress.status",      "statusCategory",
+      ...(fields.hasRequest && fields.hasRequestProgress ? ["requestProgress"] : []),
       "pollingHint.finalStatuses",
       "pollingHint.userActionRequiredStatuses",
       "pollingHint.nonTerminalStatuses"
@@ -106,7 +115,11 @@ export function reviewStatusUserAnswerUse(
   hasAdapterLifecycle = false,
   hasHumanReadableReview = false,
   hasSimulation = false,
-  reconciliationRequired = false
+  reconciliationRequired = false,
+  hasLookupIssue = false,
+  proposalReview = false,
+  hasRequestProgress = false,
+  hasRequest = false
 ): UserAnswerUse {
   return {
     canAnswer: [
@@ -116,9 +129,12 @@ export function reviewStatusUserAnswerUse(
       ...(hasHumanReadableReview ? ["current_human_readable_review_facts_projected_from_verified_review_evidence"] : []),
       ...(hasSimulation ? ["current_review_time_simulation_summary_projected_from_private_review_evidence"] : []),
       "whether_user_action_or_chain_polling_is_still_pending",
-      "wallet_operation_availability_separate_from_stored_transaction_facts"
+      "wallet_operation_availability_separate_from_stored_transaction_facts",
+      ...(proposalReview ? ["non_signable_proposal_review_has_no_remaining_wallet_step"] : [])
     ],
     cannotAnswer: [
+      ...(proposalReview ? ["wallet_approval_or_execution_for_a_non_signable_proposal_review"] : []),
+      ...(hasRequestProgress ? ["wallet_answer_or_request_delivery_from_requestProgress"] : []),
       "transaction_execution_guarantee",
       "absolute_safety_verdict",
       "route_quality",
@@ -132,7 +148,13 @@ export function reviewStatusUserAnswerUse(
     ],
     answerFields: [
       "walletAvailability", "progress",
+      ...(hasLookupIssue ? ["lookupIssue"] : []),
+      // The admitted request's stored facts: its own reason, the latest saved
+      // node observation and the latest lookup failure stay separate fields.
+      ...(hasRequest ? ["attemptId", "requestStatus", "request"] : []),
+      ...(hasRequestProgress ? ["requestProgress"] : []),
       ...(reconciliationRequired ? ["connectionReconciliationRequired"] : []), "reviewSessionId",
+      "reviewKind",
       "status",
       "pollingStatus",
       "statusCategory",
@@ -203,13 +225,21 @@ export function reviewActivityListUserAnswerUse(): UserAnswerUse {
       "execution_result_detail",
       "transaction_building",
       "signing_data_or_readiness",
-      "profit_or_pnl"
+      "profit_or_pnl",
+      // requestStatus is the recorded status; requestProgress says whether it still runs here.
+      // Only `in_progress` is current work; no value extends a wait or grants authority.
+      "resuming_a_not_resumable_request",
+      "observation_stopped_or_settlement_pending_request_as_running_work",
+      "deadline_elapsed_or_work_unconfirmed_request_as_running_work",
+      "approval_or_submission_authority_from_request_progress"
     ],
-    answerFields: ["activities", "activities[].reviewSessionId", "activities[].reviewStatus", "activities[].updatedAt"],
+    answerFields: ["activities", "activities[].reviewSessionId", "activities[].reviewStatus", "activities[].updatedAt",
+      "activities[].requestStatus", "activities[].requestProgress"],
     diagnosticOnlyFields: ["dataScope", "accountSource", "lowSampleWarning", "lowSampleThreshold", "truncated"],
     followUp: {
       tool: TOOL_NAMES.readGetReviewSessionDetail,
-      inputFields: ["activities[].reviewSessionId"],
+      // The row's account travels with its id so the detail read keeps the same account scope.
+      inputFields: ["activities[].reviewSessionId", "activities[].account"],
       answerFields: ["session", "planJson", "intentJson", "stateSnapshots", "transitions", "requests"],
       reason: "Use for stored plan, state snapshot, transition, and execution detail for one review session."
     }
@@ -225,7 +255,9 @@ export function reviewFunnelUserAnswerUse(): UserAnswerUse {
       "execution_success_rate_for_all_wallet_activity",
       "transaction_building",
       "signing_data_or_readiness",
-      "profit_or_pnl"
+      "profit_or_pnl",
+      // summary.waitingRequestProgress.in_progress is the only current-work count.
+      "deadline_elapsed_or_work_unconfirmed_request_as_running_work"
     ],
     answerFields: ["summary"],
     diagnosticOnlyFields: ["dataScope", "accountSource", "lowSampleWarning", "lowSampleThreshold", "truncated"]
@@ -333,8 +365,13 @@ export function prepareExternalProposalReviewUserAnswerUse(): UserAnswerUse {
   };
 }
 
+// The status follow-up is offered only when the same snapshot showed a live
+// review for this history's account and plan; restored or imported history
+// never hands off to a current status read on its own.
 export function reviewSessionDetailUserAnswerUse(options: {
-  hasCurrentRequest: boolean; hasCurrentExecution: boolean; hasHistoricalExecution: boolean;
+  hasCurrentRequest: boolean; hasCurrentExecution: boolean; hasHistoricalExecution: boolean; liveReviewForAccount?: boolean;
+  // requestProgress is present only while the current request still waits or settles.
+  hasRequestProgress?: boolean;
 } = { hasCurrentRequest: false, hasCurrentExecution: false, hasHistoricalExecution: false }): UserAnswerUse {
   const hasExecution = options.hasCurrentExecution || options.hasHistoricalExecution;
   return {
@@ -344,10 +381,13 @@ export function reviewSessionDetailUserAnswerUse(options: {
       "route_quality", "wallet_custody_or_authorization", "transaction_building", "signing_data_or_readiness", "profit_or_pnl",
       ...(hasExecution ? [] : ["chain_execution_result_without_execution_field"])],
     answerFields: ["session", "planJson", "intentJson", "stateSnapshots", "transitions", "requests",
-      ...(options.hasCurrentRequest ? ["request"] : []), ...(options.hasCurrentExecution ? ["request.execution"] : [])],
+      ...(options.hasCurrentRequest ? ["request"] : []), ...(options.hasCurrentRequest && options.hasRequestProgress ? ["requestProgress"] : []),
+      ...(options.hasCurrentExecution ? ["request.execution"] : [])],
     diagnosticOnlyFields: ["dataScope", "accountSource", "lowSampleWarning", "lowSampleThreshold", "truncated", "requestCount"],
-    followUp: { tool: TOOL_NAMES.sessionGetReviewStatus, inputFields: ["session.reviewSessionId"],
-      answerFields: ["status", "pollingStatus", "reviewState"],
-      reason: "Read the current DB review and request status. Stored history, including imported history, is not an active approval." }
+    ...(options.liveReviewForAccount ? {
+      followUp: { tool: TOOL_NAMES.sessionGetReviewStatus, inputFields: ["session.reviewSessionId"],
+        answerFields: ["status", "pollingStatus", "reviewState"],
+        reason: "Read the current DB review and request status for this live review. Stored history, including imported history, is not an active approval." }
+    } : {})
   };
 }

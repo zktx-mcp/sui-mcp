@@ -21,6 +21,7 @@ const RAW_SECRET_HEX_PATTERN = /(^|[^0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}($|[^0-9a-
 const RAW_SECRET_BASE64_PATTERN = /(^|[^A-Za-z0-9+/_=-])(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{44}|[A-Za-z0-9_-]{43,44})($|[^A-Za-z0-9+/_=-])/;
 const POSITIVE_DECIMAL_DISPLAY_AMOUNT_PATTERN = /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/;
 const BIP39_WORD_COUNTS = [12, 15, 18, 21, 24] as const;
+const ENGLISH_BIP39_WORDS: ReadonlySet<string> = new Set(englishBip39Wordlist);
 
 type ProposalTextSchemaOptions = {
   allowRawSecretLikeText?: boolean;
@@ -73,11 +74,22 @@ function containsValidEnglishBip39Mnemonic(value: string): boolean {
     .split(/\s+/)
     .filter(Boolean);
 
+  // validateMnemonic rejects every window that contains a word outside the
+  // list, so only runs of consecutive list words can hold a mnemonic. Checking
+  // those runs alone gives the same answer without re-validating every window
+  // of ordinary prose.
+  let start = 0;
+  for (let end = 0; end <= words.length; end += 1) {
+    if (end < words.length && ENGLISH_BIP39_WORDS.has(words[end]!)) continue;
+    if (wordRunContainsMnemonic(words, start, end)) return true;
+    start = end + 1;
+  }
+  return false;
+}
+
+function wordRunContainsMnemonic(words: readonly string[], start: number, end: number): boolean {
   for (const wordCount of BIP39_WORD_COUNTS) {
-    if (words.length < wordCount) {
-      continue;
-    }
-    for (let index = 0; index <= words.length - wordCount; index += 1) {
+    for (let index = start; index + wordCount <= end; index += 1) {
       if (validateMnemonic(words.slice(index, index + wordCount).join(" "), englishBip39Wordlist)) {
         return true;
       }

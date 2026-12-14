@@ -18,7 +18,7 @@ import { startSharedStdio } from "../src/runtime/shared/stdio.js";
 import { registerMcpPrompts } from "../src/mcp/prompts.js";
 import { ADAPTER_PROMPT_SURFACES } from "../src/adapters/adapterPromptSurfaces.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createAuthenticatedFetch } from "../src/runtime/shared/authenticatedFetch.js";
+import { createAuthenticatedFetch, probeAuthenticatedServer } from "../src/runtime/shared/authenticatedFetch.js";
 import { INTERNAL_MCP_PATH } from "../src/runtime/shared/control.js";
 import type { Transport } from "@modelcontextprotocol/client";
 
@@ -35,7 +35,7 @@ it("enforces the complete SDK request-body bound before dispatch and preserves t
       admitted.push(text); return { content: [{ type: "text", text: "accepted" }] };
     });
     return server;
-  });
+  }, (work) => work()); // No data access or wallet workflow in this transport fixture.
   const runtime = await startSharedServer({ port: 0, control, onError() {}, createApplication: async () => ({
     handleMcp: handler.handle, handleHttp: async (_request, response) => { response.writeHead(404).end(); }, close: handler.close
   }) });
@@ -101,7 +101,7 @@ it("preserves a valid external proposal larger than the card/HTTP body limit ove
     const server = new McpServer({ name: "proposal-transport-fixture", version: "1" });
     registerActionTools(server, { sessions, activityStore, cards: { store: cards }, logger });
     return server;
-  });
+  }, (work) => f.access.invocation(work));
   const runtime = await startSharedServer({ port: 0, control, onError: () => {}, createApplication: async () => ({
     handleMcp: (request, response) => f.run(() => handler.handle(request, response)), handleHttp: async (_request, response) => { response.writeHead(404).end(); }, close: handler.close
   }) });
@@ -124,6 +124,95 @@ it("preserves a valid external proposal larger than the card/HTTP body limit ove
   } finally { await client.close(); await proxy.close(); await runtime.close(); f.close(); }
 });
 
+// English prose reaches the real word-list scan. Two-letter words (never in
+// the BIP39 list) keep every run of list words short, so no valid mnemonic can
+// occur and each text is accepted by the unchanged schema.
+function englishText(label: string, index: number): string {
+  const sentence = `${label} ${index + 1} of 20: confirm that the recipient is the vendor named in the invoice, that the amount is in SUI, and that it is paid on time to us. `;
+  let text = "";
+  while (text.length + sentence.length <= 512) text += sentence;
+  return `${(text + sentence).slice(0, 511)}.`;
+}
+
+it.each(["maximum", "short"] as const)("lets another client finish the owner check and a read while a %s English proposal is processed", async (size) => {
+  const control: ControlIdentity = { key: randomBytes(32).toString("base64url"), databaseId: "1".repeat(64), configurationId: "2".repeat(64) };
+  const f = await walletWorkflowFixture();
+  const { activity: activityStore, sessions, cards } = f;
+  const handler = createInternalMcpHandler(() => {
+    const server = new McpServer({ name: "proposal-concurrency-fixture", version: "1" });
+    registerActionTools(server, { sessions, activityStore, cards: { store: cards }, logger });
+    return server;
+  }, (work) => f.access.invocation(work));
+  const runtime = await startSharedServer({ port: 0, control, onError: () => {}, createApplication: async () => ({
+    handleMcp: (request, response) => f.run(() => handler.handle(request, response)), handleHttp: async (_request, response) => { response.writeHead(404).end(); }, close: handler.close
+  }) });
+  const clients: Client[] = [], bridges: Awaited<ReturnType<typeof startSharedStdio>>[] = [];
+  try {
+    for (const name of ["proposal-client", "reader-client"]) {
+      const [clientTransport, proxyTransport] = InMemoryTransport.createLinkedPair();
+      bridges.push(await startSharedStdio({ stdio: proxyTransport, port: runtime.port, control, onError: () => {} }));
+      const client = new Client({ name, version: "1" }, { capabilities: { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } });
+      clients.push(client); await client.connect(clientTransport);
+    }
+    const [proposer, reader] = clients as [Client, Client];
+    const count = size === "maximum" ? 20 : 1;
+    const assumptions = Array.from({ length: count }, (_, index) => size === "maximum" ? englishText("Assumption", index) : "The vendor is known.");
+    const requiredUserChoices = Array.from({ length: count }, (_, index) => size === "maximum" ? englishText("Choice", index) : "Confirm the vendor.");
+    if (size === "maximum") for (const text of [...assumptions, ...requiredUserChoices]) expect(text.length).toBe(512);
+    const proposal = { type: "payment", id: `english-${size}`, source: { kind: "user", name: "Test input" }, network: "sui:mainnet",
+      createdAt: "2026-09-22T00:00:00.000Z", purpose: "Pay the vendor named on the invoice.", assumptions, requiredUserChoices,
+      payment: { amount: { amountDisplay: "1", symbol: "SUI" }, recipient: { label: "Vendor" } } };
+    // The same unchanged schema accepts the prose before it is sent.
+    expect(externalProposalSchema.safeParse(proposal).success).toBe(true);
+    // Overlap is shown by holding the admitted proposal inside its handler: the
+    // other connection's owner check and read must finish while it is still
+    // open, not merely appear in a completion list afterwards.
+    let entered!: () => void, release!: () => void;
+    const admitted = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const createFirstReview = cards.createFirstReview.bind(cards);
+    const held = vi.spyOn(cards, "createFirstReview").mockImplementation(async (...args: Parameters<typeof cards.createFirstReview>) => {
+      entered(); await gate; return createFirstReview(...args);
+    });
+    const events: string[] = [];
+    let proposalSettled = false;
+    const created = proposer.callTool({ name: TOOL_NAMES.actionCreateProposalReview, arguments: { proposal } })
+      .finally(() => { proposalSettled = true; events.push("proposal:done"); });
+    try {
+      // Started together with the proposal: the owner check keeps its existing
+      // one-second limit, so receiving and scanning the proposal must not starve it.
+      const owner = probeAuthenticatedServer(runtime.port, control).then((identity) => { events.push("owner:done"); return identity; });
+      const listed = reader.listTools().then((tools) => { events.push("read:done"); return tools; });
+      const [identity, tools] = await Promise.all([owner, listed]);
+      expect(identity).toMatchObject({ service: "sui-mcp", role: "shared-server", instanceId: runtime.instanceId });
+      expect(tools.tools.map((tool) => tool.name)).toContain(TOOL_NAMES.actionCreateProposalReview);
+      await admitted;
+      events.push("proposal:held");
+      // Started only after the proposal is inside its handler and still held.
+      const ownerDuring = await probeAuthenticatedServer(runtime.port, control);
+      events.push("owner-during:done");
+      const toolsDuring = await reader.listTools();
+      events.push("read-during:done");
+      expect(ownerDuring).toMatchObject({ service: "sui-mcp", role: "shared-server", instanceId: runtime.instanceId });
+      expect(toolsDuring.tools.map((tool) => tool.name)).toContain(TOOL_NAMES.actionCreateProposalReview);
+      expect(proposalSettled).toBe(false);
+      expect(events.slice(events.indexOf("proposal:held"))).toEqual(["proposal:held", "owner-during:done", "read-during:done"]);
+      expect(events).not.toContain("proposal:done");
+    } finally { release(); }
+    const result = await created;
+    expect(events.at(-1)).toBe("proposal:done");
+    expect(held).toHaveBeenCalledOnce();
+    held.mockRestore();
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ data: { card: { state: "closed", reason: "completed", revision: 0 } } });
+    expect(f.sign).not.toHaveBeenCalled(); expect(f.submit).not.toHaveBeenCalled();
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await Promise.all(bridges.map((bridge) => bridge.close()));
+    await runtime.close(); f.close();
+  }
+});
+
 it("preserves MCP discovery, completions and private results across clients and owner replacement without replay", async () => {
   const control: ControlIdentity = { key: randomBytes(32).toString("base64url"), databaseId: "1".repeat(64), configurationId: "2".repeat(64) };
   const calls: Array<{ owner: string; caller: string | undefined; hold: boolean }> = [];
@@ -142,7 +231,7 @@ it("preserves MCP discovery, completions and private results across clients and 
         return { content: [{ type: "text", text: id }], structuredContent: { owner: id }, _meta: { privateSentinel: "view-only" } };
       });
       return server;
-    });
+    }, (work) => work()); // No data access or wallet workflow in this transport fixture.
     return startSharedServer({ port, control, onError: () => {}, createApplication: async () => ({
       handleMcp: handler.handle, handleHttp: async (_request, response) => { response.writeHead(404).end(); }, close: handler.close
     }) });
@@ -213,7 +302,7 @@ it("compiles the requested backend schema on a cold call and still rejects misma
       return { content: [], structuredContent: { wantedValue: req.params.arguments?.bad ? "wrong type" : true } };
     });
     return fixture;
-  });
+  }, (work) => work()); // No data access or wallet workflow in this transport fixture.
   const runtime = await startSharedServer({
     port: 0,
     control,

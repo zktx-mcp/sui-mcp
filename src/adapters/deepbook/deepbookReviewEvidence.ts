@@ -52,6 +52,7 @@ import {
   type DeepbookDisplayQuoteSummary
 } from "../../core/read/readServiceTypes.js";
 import { DEEPBOOK_SCALAR_UNIT_SOURCE, formatRawAmount } from "../../core/read/coinMetadata.js";
+import { DEEPBOOK_QUOTE_INPUT_REJECTED_CHECK_ID, DEEPBOOK_QUOTE_SOURCE_FAILED_CHECK_ID, QUOTE_SOURCE_UNCONFIRMED_MESSAGE } from "../../core/review/reviewChecks.js";
 import { deepbookQuoteAssets, resolveDeepbookPoolForSymbols } from "../../core/read/deepbookRegistry.js";
 import {
   blockedAdapterLifecycleReviewResult,
@@ -824,15 +825,15 @@ function quotePolicyAmount(
 }
 
 function quoteSourceFailureCheck(error: unknown): ReviewCheck {
-  if (error instanceof ReadServiceInputError) {
-    return failReviewCheck("deepbook_quote_source_failed", "Quote source", error.message, "quote");
+  // Input and registry errors carry this product's own description under
+  // their own check ID. `quote_unavailable` means a valid request whose quote
+  // output the SDK or node did not return; it is a source failure, not an
+  // input rejection. Any other exception's text comes from the SDK or the
+  // network and is not copied into a review, card, backup or log.
+  if (error instanceof ReadServiceInputError && error.kind !== "quote_unavailable") {
+    return failReviewCheck(DEEPBOOK_QUOTE_INPUT_REJECTED_CHECK_ID, "Quote input", error.message, "quote");
   }
-  return failReviewCheck(
-    "deepbook_quote_source_failed",
-    "Quote source",
-    error instanceof Error ? error.message : "DeepBook quote source failed.",
-    "quote"
-  );
+  return failReviewCheck(DEEPBOOK_QUOTE_SOURCE_FAILED_CHECK_ID, "Quote source", QUOTE_SOURCE_UNCONFIRMED_MESSAGE, "quote");
 }
 
 function quoteSourceFailureOutcome(error: unknown): DeepbookStageOutcome<never> {

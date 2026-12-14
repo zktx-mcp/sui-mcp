@@ -1,10 +1,10 @@
-import { workflowActions, workflowNextSteps, type EvaluatedWorkflowState } from "./workflowState.js";
+import { attemptWorkFacts, cardObservationStopped, workflowActions, workflowNextSteps, CARD_STOP_EFFECTS, type EvaluatedWorkflowState } from "./workflowState.js";
 export type { ConnectionView, WorkflowAction } from "./workflowState.js";
 import { z } from "zod";
 import { suiAddressStringSchema } from "../suiAddress.js";
 import { actionPlanSchema, internalSessionStatusSchema, reviewStateOutputSchema } from "../action/schemas.js";
 import { walletConnectionSchema, walletAvailabilitySchema, workflowProgressSchema, WALLET_CONNECTION_POLL_SECONDS, connectionChainStateSchema } from "./walletConnection.js";
-import { transactionRequestSchema } from "./transactionRequest.js";
+import { REQUEST_PROGRESS, requestProgress, transactionRequestSchema } from "./transactionRequest.js";
 import { workflowProgress } from "./walletConnection.js";
 import { reviewProgress, EXECUTION_POLLING_INTERVAL_SECONDS } from "./status.js";
 import { walletRunIdSchema, walletObservationSchema } from "./walletRuntime.js";
@@ -69,11 +69,26 @@ const reviewTargetSchema = z.object({ connectionId: z.string(), account: suiAddr
 const netGasSchema = z.string().regex(/^-?[0-9]+$/).optional();
 export const reviewViewSchema = z.object({ ...liveFields, kind: z.literal("review"), mode: z.enum(["review", "review_manage"]),
   allowedActions: z.array(z.enum(["prepare_review", "request_signature", "read_result", "stop_waiting", "cancel"])),
+  // The one effect `stop_waiting` commits on this card, present only while it
+  // is offered: `approval_wait` ends the approval request, `result_observation`
+  // stops automatic result checks, `card_wait` ends only this card's wait for
+  // its accepted check while automatic checks are already stopped.
+  stopEffect: z.enum(CARD_STOP_EFFECTS).optional(),
   boundary: z.literal(REVIEW_BOUNDARY), reviewTarget: reviewTargetSchema.optional(), review: reviewPayloadSchema,
   walletName: z.string().optional(), acceptedWalletRunId: walletRunIdSchema.optional(),
   automaticAction: reviewAction.extend({ action: z.literal("prepare_review") }).optional(),
   request: transactionRequestSchema.optional(), receipt: z.unknown().optional(), netGasMist: netGasSchema,
-  observationStopped: z.boolean().optional()
+  // The attempt's current work, the same decision as status, wait and history
+  // reads. `settlement_pending`: the wallet's answer or a finished lookup is
+  // known here but its local record is not saved yet.
+  requestProgress: z.enum(REQUEST_PROGRESS).optional(),
+  observationStopped: z.boolean().optional(), lookupIssue: z.string().optional(),
+  // The attempt's original signing deadline has passed while the wallet's
+  // reply is still awaited. A late approval cannot be submitted.
+  approvalWindowClosed: z.literal(true).optional(),
+  // The wallet replied and the reply is being checked before any submission;
+  // the attempt is no longer waiting for wallet approval. Nothing is submitted yet.
+  walletReplyChecking: z.literal(true).optional()
 }).strict().superRefine(checkReviewAccount);
 export const workflowViewSchema = z.discriminatedUnion("kind", [connectViewSchema, disconnectViewSchema, reviewViewSchema]);
 export type WorkflowView = z.infer<typeof workflowViewSchema>;
@@ -89,7 +104,10 @@ export const closedReviewCardSchema = z.object({ ...closedFields, kind: z.litera
   mode: z.enum(["review", "review_manage"]), review: reviewPayloadSchema.optional(),
   reviewTarget: reviewTargetSchema.optional(), request: transactionRequestSchema.optional(),
   receipt: z.unknown().optional(), netGasMist: netGasSchema,
-  observationStopped: z.boolean().optional(), boundary: z.literal(REVIEW_BOUNDARY) }).strict().superRefine(checkReviewAccount);
+  observationStopped: z.boolean().optional(),
+  // The effect this card's own admitted stop committed when it closed the card.
+  stopEffect: z.enum(CARD_STOP_EFFECTS).optional(),
+  boundary: z.literal(REVIEW_BOUNDARY) }).strict().superRefine(checkReviewAccount);
 export type ClosedReviewCard = z.infer<typeof closedReviewCardSchema>;
 
 // Automatic preparation uses the same fixed target and typed admission as
@@ -137,15 +155,19 @@ export function projectConnectionView(input: EvaluatedWorkflowState): WalletView
 export function projectReviewView(input: EvaluatedWorkflowState): ReviewView {
   const { record, session, request, authority, walletAvailability, boundReview } = input;
   if (!record || !session) throw new Error("Review projection requires an evaluated card and session.");
-  const progress = reviewProgress(!boundReview && !!session.preparationId, request, walletAvailability, {
-    stopped: authority?.observation_stopped === 1, pending: authority?.lookup_pending === 1
-  });
+  const stopped = cardObservationStopped(record, authority?.observation_stopped === 1);
+  // The same attempt progress as status, wait and activity reads. A held
+  // reservation or stopped observation is not current work on any card.
+  const attemptProgress = request ? requestProgress(request.requestStatus, attemptWorkFacts(authority, input.ownerId, input.lookupWork),
+    new Date(input.evaluatedAt)) : undefined;
+  const progress = reviewProgress(!boundReview && !!session.preparationId, request, walletAvailability, attemptProgress);
   const displayedReview = boundReview ?? session.reviewState;
   const gas = displayedReview?.simulation?.gasCostSummary;
   const automaticAction = automaticReviewAction(input);
   const readAfter = nextStateRead(input);
   return reviewViewSchema.parse({ kind: "review", mode: record.scope === "review_manage" ? "review_manage" : "review",
     allowedActions: input.allowedActions, actionRemainingMs: input.actionRemainingMs, observe: progress.status === "waiting", progress, walletAvailability,
+    ...(input.stopEffect && input.allowedActions.includes("stop_waiting") ? { stopEffect: input.stopEffect } : {}),
     reviewTarget: input.reviewTarget, nextStep: input.nextStep,
     walletName: input.connection?.connectionId === input.reviewTarget?.connectionId ? input.connection?.walletName : undefined,
     boundary: REVIEW_BOUNDARY, receipt: input.receipt,
@@ -155,11 +177,23 @@ export function projectReviewView(input: EvaluatedWorkflowState): ReviewView {
     ...(automaticAction ? { automaticAction } : {}),
     netGasMist: gas ? (BigInt(gas.computationCostRaw) + BigInt(gas.storageCostRaw) - BigInt(gas.storageRebateRaw)).toString() : undefined,
     review: { reviewSessionId: session.id, plan: session.plans[0], reviewRevision: boundReview && request ? request.reviewRevision : session.reviewRevision,
-      status: boundReview?.status ?? session.status, account: boundReview?.account ?? session.account,
+      status: session.status, account: boundReview?.account ?? session.account,
       ...(!request && !session.plans[0]?.reviewModel && input.busyForAccount ? { accountRequestPending: true } : {}),
       preparing: !boundReview && !!session.preparationId,
       error: !boundReview ? [input.preparationIssue && `Review target: ${input.preparationIssue}`,
         session.preparationError && `Earlier review message: “${session.preparationError}”`].filter(Boolean).join("\n\n") || undefined : undefined,
       state: displayedReview },
-    request, observationStopped: authority ? authority.observation_stopped === 1 : undefined });
+    request, ...(attemptProgress ? { requestProgress: attemptProgress } : {}),
+    lookupIssue: input.lookupIssue, observationStopped: authority ? stopped : undefined,
+    // The 5-second wait for the wallet service's dispatch decision does not
+    // extend approval; the view says so from the original deadline on.
+    ...(request?.requestStatus === "awaiting_signature" && authority &&
+      Date.parse(authority.signature_deadline) <= Date.parse(input.evaluatedAt) ? { approvalWindowClosed: true as const } : {}),
+    // A stored verification or the running owner's received reply means the
+    // wallet has answered; the card does not present it as awaiting approval.
+    // A terminal answer whose record is unsaved is not being checked; it is
+    // reported only as `requestProgress: "settlement_pending"`.
+    ...(request?.requestStatus === "awaiting_signature" && attemptProgress !== "settlement_pending" &&
+      (request.signatureVerifiedAt !== undefined || input.walletReplyReceived)
+      ? { walletReplyChecking: true as const } : {}) });
 }

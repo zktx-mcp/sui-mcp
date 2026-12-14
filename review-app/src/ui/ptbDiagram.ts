@@ -9,6 +9,7 @@
 import mermaid from "mermaid";
 import { section, element, iconButton, info } from "./ui.js";
 import { t } from "../i18n/i18n.js";
+import { presentedPtbMermaid } from "../../../src/core/action/ptbDiagramDisplay.js";
 
 // Mermaid is themed from the app's own design tokens (read live from the document),
 // so the graph's nodes, edges, edge-label backgrounds, and text follow light/dark
@@ -327,7 +328,8 @@ export function createTransactionGraph(opts: { source: "review" | "receipt"; mer
   title.append(" ", info(opts.source === "review" ? t.receipt.graphReviewTip : t.receipt.graphTip));
   head.append(title);
   panel.append(head);
-  let { text, namedText } = opts.mermaid;
+  // Generated and stored/restored diagrams pass through the same display rule.
+  let { text, namedText } = presentedPtbMermaid(opts.mermaid);
   let showingNames = true;
 
   // One graph surface serves both the review and observed result cards.
@@ -361,7 +363,7 @@ export function createTransactionGraph(opts: { source: "review" | "receipt"; mer
   panel.append(slot);
   const ready = render();
   return { node: panel, ready, update: (mermaid: typeof opts.mermaid) => {
-    text = mermaid.text; namedText = mermaid.namedText;
+    ({ text, namedText } = presentedPtbMermaid(mermaid));
     actions.replaceChildren(...(namedText !== text ? [eyeButton] : []));
     return render();
   }, dispose: () => { disposed = true; view?.dispose(); } };

@@ -47,7 +47,15 @@ export async function createWalletConnectTransport(options: {
       for (const listener of listeners) listener(event.topic, chain ? [chain] : WALLET_CHAINS);
     }
   };
-  client.on("session_update", changed); client.on("session_delete", changed);
+  // Pinned SignClient events used here: session_update, session_extend,
+  // session_delete, session_expire and session_event. Each only triggers a new
+  // inspection of the stored session; session_extend re-observes the new expiry
+  // of the same session and never approves another address or method.
+  // Not used: session_proposal/session_request/session_authenticate are
+  // wallet-side; session_ping, session_request_sent, session_request_expire,
+  // proposal_expire and session_connect carry no session-state change this
+  // client relies on (pairing expiry and request outcomes come from their own calls).
+  client.on("session_update", changed); client.on("session_extend", changed); client.on("session_delete", changed);
   client.on("session_expire", changed); client.on("session_event", selectionChanged);
   const inspectValue = (session: SessionTypes.Struct): WalletSessionInspection => {
     try { return { topic: session.topic, status: "present", session: sessionValue(session) }; }
@@ -99,6 +107,8 @@ export async function createWalletConnectTransport(options: {
       if (!session || !walletGrantAccount(session.grants, SUI_MAINNET_WALLET_CHAIN, input.account)?.methods.includes(SUI_SIGN_TRANSACTION_METHOD)) {
         throw new Error("This wallet session cannot sign for the selected Sui account.");
       }
+      // The dispatch point: no await separates this check from the request call.
+      input.beforeDispatch?.();
       const response = await client.request({ topic: input.topic, chainId: SUI_MAINNET_WALLET_CHAIN,
         request: { method: SUI_SIGN_TRANSACTION_METHOD, params: { transaction: input.transactionBytesBase64, address: input.account } } })
         .catch((error: unknown) => { throw transportError(error); });
@@ -110,7 +120,7 @@ export async function createWalletConnectTransport(options: {
     onSessionChanged(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     stop() {
       stopped = true; listeners.clear();
-      client.off("session_update", changed); client.off("session_delete", changed);
+      client.off("session_update", changed); client.off("session_extend", changed); client.off("session_delete", changed);
       client.off("session_expire", changed); client.off("session_event", selectionChanged);
       // SignClient has no supported complete in-process disposal. The runtime
       // ends the owner process; it must not close injected storage under timers.

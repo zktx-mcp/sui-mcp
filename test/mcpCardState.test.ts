@@ -16,6 +16,7 @@ const now = new Date("2026-09-22T00:00:00.000Z");
 const choice = { account };
 const dataOptions = { suiGrpcUrl: DEFAULT_SUI_GRPC_URL, suiGraphqlUrl: DEFAULT_SUI_GRAPHQL_URL,
   advanceRequestDeadlines: (_now: Date) => {}, // Read-card fixtures have no wallet requests.
+  hasUnsavedWalletOutcome: () => false,
   verifySuiGrpcUrl: async (url: string) => { expect(url).toBe(DEFAULT_SUI_GRPC_URL); },
   verifySuiGraphqlUrl: async (url: string) => { expect(url).toBe(DEFAULT_SUI_GRAPHQL_URL); } };
 async function database(access?: RuntimeDataAccess) {

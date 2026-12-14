@@ -53,10 +53,11 @@ export async function producePtbVisualizationArtifact(
     const data = transaction.getData();
     const ir = rawTransactionToIR({ inputs: data.inputs, commands: data.commands });
     mermaidText = transactionIRToMermaid(ir, { direction: "LR" });
-  } catch (error) {
+  } catch {
+    // SDK and renderer exception text is not a public review value.
     return {
       status: "declined",
-      reason: `ptb renderer failed: ${error instanceof Error ? error.message : String(error)}`
+      reason: "ptb renderer failed: the stored transaction could not be rendered"
     };
   }
 

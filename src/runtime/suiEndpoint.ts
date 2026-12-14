@@ -5,7 +5,7 @@ import {
   MAX_SUI_GRAPHQL_URL_LENGTH,
   MAX_SUI_GRPC_URL_LENGTH,
   SuiEndpointError,
-  withRpcDeadline, isEndpointAccessDenied,
+  withRpcDeadline, isEndpointAccessDenied, transportObservingFetch,
   parseGraphqlUrl,
   parseGrpcUrl
 } from "../core/suiEndpoint.js";
@@ -51,7 +51,9 @@ export async function verifyMainnetGrpcEndpoint(
   const timeoutMs = input.timeoutMs ?? DEFAULT_SUI_GRPC_ENDPOINT_VERIFY_TIMEOUT_MS;
   const client = new SuiGrpcClient({
     baseUrl: url,
-    network: "mainnet"
+    network: "mainnet",
+    // Records confirmed HTTP status and body-receive interruptions per call signal.
+    fetch: transportObservingFetch()
   });
 
   try {
@@ -61,9 +63,11 @@ export async function verifyMainnetGrpcEndpoint(
     }, input.signal);
 
     if (chainIdentifier !== expectedChainIdentifier) {
+      // The returned value stays in details for classification; the message is
+      // product text and never carries endpoint-returned text.
       throw new SuiEndpointError(
         "chain_identifier_mismatch",
-        `Sui chain identifier mismatch: expected mainnet, got ${chainIdentifier}`,
+        "Sui chain identifier mismatch: the endpoint did not report Sui mainnet.",
         { expectedChainIdentifier, chainIdentifier, url }
       );
     }
@@ -141,7 +145,7 @@ export async function verifyMainnetGraphqlEndpoint(
     if (chainIdentifier !== expectedChainIdentifier) {
       throw new SuiEndpointError(
         "chain_identifier_mismatch",
-        `Sui chain identifier mismatch: expected mainnet, got ${chainIdentifier}`,
+        "Sui chain identifier mismatch: the endpoint did not report Sui mainnet.",
         { expectedChainIdentifier, chainIdentifier, url }
       );
     }

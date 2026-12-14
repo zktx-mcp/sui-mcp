@@ -112,7 +112,7 @@ it.each([false, true])("validates real SDK signing across IPC (wrong signer=%s)"
       expect(f.submit.mock.calls[0]![1]).toBe(signatures[0]);
       expect(admitted.execution).toMatchObject({ status: "success", txDigest: admitted.transactionDigest });
     }
-    const result = await f.run(() => f.workflow.readReview(review.session.id, true));
+    const result = await f.run(() => f.workflow.readReview(review.session.id, { kind: "explicit_result" }));
     expect(result?.request).toEqual(admitted); expect(f.submit).toHaveBeenCalledTimes(wrongSigner ? 0 : 1);
     expect(JSON.stringify((await f.read(review.card)).snapshot)).not.toContain(signatures[0]);
     expect(output.join("") + JSON.stringify(f.logger.error.mock.calls)).not.toContain(signatures[0]);

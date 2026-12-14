@@ -278,11 +278,19 @@ function endpointErrorForTool(error: SuiEndpointError, transport: "grpc" | "grap
   });
 }
 
+// A key name does not make a value safe: each published value must also have
+// the form the product expects. A returned chain identifier is published only
+// as a base58 digest; anything else the endpoint returned stays private.
+const ENDPOINT_DETAIL_FORMS: Record<string, (value: unknown) => boolean> = {
+  chainIdentifier: (value) => typeof value === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value),
+  expectedChainIdentifier: (value) => value === SUI_MAINNET_CHAIN_IDENTIFIER,
+  timeoutMs: (value) => typeof value === "number" && Number.isSafeInteger(value) && value > 0
+};
 function endpointErrorDetailsForTool(error: SuiEndpointError, allowedKeys: string[]): Record<string, unknown> {
   const details: Record<string, unknown> = {};
   for (const key of allowedKeys) {
     const value = error.details[key];
-    if (value !== undefined) {
+    if (value !== undefined && ENDPOINT_DETAIL_FORMS[key]?.(value) === true) {
       details[key] = value;
     }
   }

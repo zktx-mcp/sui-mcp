@@ -263,10 +263,12 @@ it("preserves a response still held by the parent after SDK exit ends its pendin
     w.approval.resolve(approved);
     await vi.waitFor(() => expect(w.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
     w.runtime.fail("initialization_failed");
-    expect(w.run(() => w.records.operation(operation.operationId))).toMatchObject({ status: "stopped", settlementPending: false, endReason: "run_ended" });
+    // The child exit ends the operation, but the parent still holds the unrecorded response, so its settlement stays pending.
+    expect(w.run(() => w.records.operation(operation.operationId))).toMatchObject({ status: "stopped", settlementPending: true, endReason: "run_ended" });
     const result = db.prepare("SELECT result_json FROM wallet_connection_operations WHERE operation_id=?").get(operation.operationId);
     db.exec("DROP TRIGGER refuse_topic");
     await w.run(() => w.cards.readWalletOperation(card.snapshot.cardId));
+    expect(w.run(() => w.records.operation(operation.operationId))).toMatchObject({ status: "stopped", settlementPending: false, endReason: "run_ended" });
     expect(w.run(() => w.records.currentConnection())).toMatchObject({ topic: approved.topic, sdkPending: false,
       connection: { status: "failed", chainResults: [] } });
     expect(db.prepare("SELECT result_json FROM wallet_connection_operations WHERE operation_id=?").get(operation.operationId)).toEqual(result);
@@ -286,8 +288,8 @@ it.each(["stored_topic", "unstored_topic"] as const)("recovers %s after response
   const runtime = new FixtureWalletRuntime({ ...w.transport, connect, disconnect });
   const records = w.activity.createWalletWorkflowStore("response-recovery-owner", w.now, () => runtime.snapshot());
   const next = new WalletWorkflow({ records, sessions: w.sessions, ownerId: "response-recovery-owner", runtime,
-    computation: w.computation, verifyReceipt: w.verifyReceipt, verifyNetwork: w.verifyNetwork, submitTransaction: w.submit,
-    assertCurrent: w.access.assertCurrent, bindExternalEvent: (work) => w.access.bind(work), logger: w.logger, now: w.now });
+    computation: w.computation, verifyReceipt: w.verifyReceipt, submitTransaction: w.submit,
+    assertCurrent: w.access.assertCurrent, bindExternalEvent: (work) => w.access.bind(work), invocationMarks: () => w.access.invocationMarks(), logger: w.logger, now: w.now });
   try {
     db.exec(kind === "stored_topic"
       ? "CREATE TRIGGER refuse_response BEFORE UPDATE OF result_json ON wallet_connection_operations BEGIN SELECT RAISE(ABORT,'synthetic result storage failure'); END"

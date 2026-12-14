@@ -4,6 +4,7 @@ import {
   ReadServiceInputError
 } from "../../../core/read/readService.js";
 import { parseSuiAddress } from "../../../core/suiAddress.js";
+import { safeErrorDiagnostic } from "../../../core/errorDiagnostic.js";
 import { errorToolResult } from "../../result.js";
 import { activityStoreToolError } from "../../toolErrors.js";
 import type { McpServerDeps } from "../../server.js";
@@ -88,7 +89,7 @@ export function readServiceError(error: unknown, deps: McpServerDeps) {
   if (error instanceof ReadServiceCacheError) {
     deps.logger.error("read service metadata cache failed", {
       operation: error.details.operation,
-      error: error.cause instanceof Error ? error.cause.message : String(error.cause)
+      ...safeErrorDiagnostic(error.cause)
     });
     return errorToolResult({
       kind: error.kind,
@@ -103,9 +104,7 @@ export function readServiceError(error: unknown, deps: McpServerDeps) {
     });
   }
 
-  deps.logger.error("read service call failed", {
-    error: error instanceof Error ? error.message : String(error)
-  });
+  deps.logger.error("read service call failed", safeErrorDiagnostic(error));
 
   return errorToolResult({
     kind: "internal_error",

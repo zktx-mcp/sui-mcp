@@ -80,9 +80,23 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       bootSuiGrpcUrl: config.suiGrpcUrl,
       bootSuiGraphqlUrl: config.suiGraphqlUrl
     });
-    const workflowRecords = store.createWalletWorkflowStore(ownerId, () => new Date(), () => walletRuntime?.snapshot());
+    // The submission procedure runs these current checks itself: the actual
+    // Sui mainnet identity of the submission endpoint, and the wallet run that
+    // is current when the stored session is looked up.
+    const workflowRecords = store.createWalletWorkflowStore(ownerId, () => new Date(), () => walletRuntime?.snapshot(), {
+      verifyNetwork: async signal => {
+        if (await readChainIdentifier(signal) !== config.expectedChainIdentifier) throw new Error("Sui mainnet verification failed.");
+      },
+      currentRun: () => {
+        if (!walletRuntime) throw new Error("The wallet service is unavailable.");
+        return walletRuntime.bind();
+      }
+    });
     const localData = store.createLocalDataService({
       advanceRequestDeadlines: (now) => workflowRecords.advanceRequestDeadlines(now),
+      // Outcomes and Connect answers or removal results this owner holds but
+      // has not saved yet; reset and restore wait for them.
+      hasUnsavedWalletOutcome: () => workflowRecords.hasUnsavedSignatureOutcome() || !!workflow?.hasHeldConnectionWork(),
       onDataReplaced: () => { access.dataReplaced(); workflow?.dataReplaced(); settings?.dataReplaced(); chart?.clearCache(); marketSource?.reset(); },
       suiGrpcUrl: DEFAULT_SUI_GRPC_URL,
       suiGraphqlUrl: DEFAULT_SUI_GRAPHQL_URL,
@@ -152,9 +166,7 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
     workflow = new WalletWorkflow({ records: workflowRecords, sessions, ownerId,
       runtime: walletRuntime, computation: reviewComputationDeps, verifyReceipt: chainReceiptVerifier, signatureClient: suiClient,
       assertCurrent: access.assertCurrent, bindExternalEvent: (work) => access.bind(work), logger,
-      verifyNetwork: async signal => {
-        if (await readChainIdentifier(signal) !== config.expectedChainIdentifier) throw new Error("Sui mainnet verification failed.");
-      },
+      invocationMarks: () => access.invocationMarks(),
       submitTransaction: (transaction, signature) => suiClient.core.executeTransaction({ transaction, signatures: [signature] })
     });
     const settingsRecords = store.createSettingsWorkflowStore(ownerId);
@@ -197,7 +209,7 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       transactionActivityService,
       localSettings,
       logger
-    }));
+    }), (work) => access.invocation(work));
 
     access.ready();
     void access.run(() => settings!.cleanupAfterOwnerChange()).catch(() => {

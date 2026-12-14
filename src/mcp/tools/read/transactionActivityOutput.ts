@@ -1,6 +1,7 @@
 import type { ExternalActivityTransactionRecord } from "../../../core/activity/activityStore.js";
 import {
   compactExternalActivityTransactionDetails,
+  publicActivityDetail,
   type ExternalActivityTransactionCompactFacts
 } from "../../../core/activity/transactionActivityDetails.js";
 import type {
@@ -237,7 +238,7 @@ export function liveSuiActivityUserAnswerUse(
     ],
     followUp: {
       tool: TOOL_NAMES.readInspectSuiTransaction,
-      inputFields: ["transactions[].detailLookup.digest"],
+      inputFields: ["transactions[].detailLookup.digest", "transactions[].detailLookup.account"],
       answerFields: ["transaction"],
       reason: "Use when the user asks for full normalized details for a returned digest; scan rows intentionally omit full details."
     }
@@ -347,7 +348,8 @@ export function accountAssetTimelineUserAnswerUse(input: {
       ? {
           followUp: {
             tool: TOOL_NAMES.readScanSuiAccountActivity,
-            inputFields: ["account", "requestedRange.from", "requestedRange.to"],
+            // The published scan input carries its own account, relationship and range.
+            inputFields: ["scanNeeded.account", "scanNeeded.relationship", "scanNeeded.fromTimestamp", "scanNeeded.toTimestamp"],
             answerFields: ["requestedAccountTransactionFacts", "persistence.scan"],
             reason: "Run a user-requested bounded account activity scan before using this timeline as activity evidence."
           }
@@ -361,21 +363,27 @@ export type SuiTransactionActivityFactOutput = Omit<SuiTransactionActivityFact, 
   compact?: ExternalActivityTransactionCompactFacts | undefined;
 };
 
+// The inspect handoff carries the account the row was read for together with
+// its digest, so the follow-up lookup keeps the same requested-account scope.
+export type TransactionDetailLookup = {
+  tool: typeof TOOL_NAMES.readInspectSuiTransaction;
+  digest: string;
+  account: string;
+};
+
+function transactionDetailLookup(digest: string, account: string): TransactionDetailLookup {
+  return { tool: TOOL_NAMES.readInspectSuiTransaction, digest, account };
+}
+
 export type SuiTransactionActivityAuditOutput = Omit<SuiTransactionActivityFact, "details" | "accountEffects"> & {
   requestedAccountEffect?: SuiTransactionAccountEffects | undefined;
   transactionContext?: Omit<ExternalActivityTransactionCompactFacts, "balanceChanges"> | undefined;
-  detailLookup: {
-    tool: typeof TOOL_NAMES.readInspectSuiTransaction;
-    digest: string;
-  };
+  detailLookup: TransactionDetailLookup;
 };
 
 export type ExternalActivityTransactionRecordOutput = ExternalActivityTransactionRecord & {
   compact?: ExternalActivityTransactionCompactFacts | undefined;
-  detailLookup: {
-    tool: typeof TOOL_NAMES.readInspectSuiTransaction;
-    digest: string;
-  };
+  detailLookup: TransactionDetailLookup;
 };
 
 export type RequestedAccountTransactionFactOutput = Pick<
@@ -394,10 +402,7 @@ export type RequestedAccountTransactionFactOutput = Pick<
   accountEffectLimitations: SuiTransactionAccountEffects["limitations"];
   requestedAccountEffect: SuiTransactionAccountEffects;
   transactionContext?: Omit<ExternalActivityTransactionCompactFacts, "balanceChanges"> | undefined;
-  detailLookup: {
-    tool: typeof TOOL_NAMES.readInspectSuiTransaction;
-    digest: string;
-  };
+  detailLookup: TransactionDetailLookup;
 };
 
 export function transactionFactOutput(transaction: SuiTransactionActivityFact): SuiTransactionActivityFactOutput {
@@ -412,11 +417,12 @@ export function transactionFactOutput(transaction: SuiTransactionActivityFact): 
     ...(transaction.details === undefined
       ? {}
       : { compact: (transaction.compact ?? compactExternalActivityTransactionDetails(transaction.details, transaction.status)) }),
-    ...(transaction.details === undefined ? {} : { details: transaction.details })
+    ...(transaction.details === undefined ? {} : { details: publicActivityDetail(transaction.details) })
   };
 }
 
-export function transactionFactAuditOutput(transaction: SuiTransactionActivityFact): SuiTransactionActivityAuditOutput {
+// `account` is the account the scan was requested for.
+export function transactionFactAuditOutput(transaction: SuiTransactionActivityFact, account: string): SuiTransactionActivityAuditOutput {
   const { accountEffects } = transaction;
   return {
     digest: transaction.digest,
@@ -428,10 +434,7 @@ export function transactionFactAuditOutput(transaction: SuiTransactionActivityFa
     ...(transaction.details === undefined
       ? {}
       : { transactionContext: transactionContextOutput((transaction.compact ?? compactExternalActivityTransactionDetails(transaction.details, transaction.status))) }),
-    detailLookup: {
-      tool: TOOL_NAMES.readInspectSuiTransaction,
-      digest: transaction.digest
-    }
+    detailLookup: transactionDetailLookup(transaction.digest, accountEffects?.account ?? account)
   };
 }
 
@@ -467,10 +470,7 @@ export function requestedAccountTransactionFactOutput(
     accountEffectLimitations: transaction.accountEffects.limitations,
     requestedAccountEffect: transaction.accountEffects,
     ...(transactionContext === undefined ? {} : { transactionContext }),
-    detailLookup: {
-      tool: TOOL_NAMES.readInspectSuiTransaction,
-      digest: transaction.digest
-    }
+    detailLookup: transactionDetailLookup(transaction.digest, transaction.accountEffects.account)
   };
 }
 
@@ -499,10 +499,8 @@ export function externalActivityTransactionRecordOutput(
     ...transaction,
     ...(transaction.details === undefined
       ? {}
-      : { compact: (transaction.compact ?? compactExternalActivityTransactionDetails(transaction.details, transaction.status)) }),
-    detailLookup: {
-      tool: TOOL_NAMES.readInspectSuiTransaction,
-      digest: transaction.digest
-    }
+      : { details: publicActivityDetail(transaction.details),
+          compact: (transaction.compact ?? compactExternalActivityTransactionDetails(transaction.details, transaction.status)) }),
+    detailLookup: transactionDetailLookup(transaction.digest, transaction.account)
   };
 }

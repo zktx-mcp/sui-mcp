@@ -10,6 +10,28 @@ import { runWalletSdkChild } from "../../src/runtime/walletSdkChildRuntime.js";
 const relayUrl = process.env.SUI_MCP_TEST_WALLET_RELAY;
 if (!relayUrl || !/^ws:\/\/127\.0\.0\.1:[0-9]+$/.test(relayUrl)) throw new Error("Local fixture relay is required");
 globalThis.fetch = async () => { throw new Error("External HTTP is disabled in the wallet SDK fixture"); };
+// Delivery boundary of this child only. A test may send `{ fixtureDelivery: "hold" }`
+// and later `{ fixtureDelivery: "release" }` on the real IPC channel. Commands
+// received in between reach the product handler together, in arrival order,
+// within one task, so an order such as "cancel delivered before the dispatch
+// point" is chosen by the test rather than by how IPC reads are batched. These
+// control messages never reach the product handler; product commands are not changed.
+{
+  const emit = process.emit.bind(process) as (event: string | symbol, ...args: unknown[]) => boolean;
+  let holding = false;
+  const held: unknown[][] = [];
+  process.emit = ((event: string | symbol, ...args: unknown[]) => {
+    if (event !== "message") return emit(event, ...args);
+    const message = args[0];
+    if (message && typeof message === "object" && "fixtureDelivery" in message) {
+      if (message.fixtureDelivery === "hold") holding = true;
+      if (message.fixtureDelivery === "release") { holding = false; for (const item of held.splice(0)) emit("message", ...item); }
+      return true;
+    }
+    if (holding) { held.push(args); return true; }
+    return emit(event, ...args);
+  }) as typeof process.emit;
+}
 runWalletSdkChild(({ projectId, dataDirectory, metadata }) => createWalletConnectTransport({ projectId, dataDirectory, metadata,
   initialize: async (options) => {
     if (process.env.SUI_MCP_TEST_WALLET_SUBSCRIBED_READ !== "1") return SignClient.init({ ...options, relayUrl });

@@ -5,10 +5,11 @@ import { mergeActivityDetails } from "./transactionActivityDetails.js";
 import { readStoredTransactionRequest } from "../session/sqliteTransactionRequest.js";
 import { publicConnectionOperation } from "../session/walletConnectionOperations.js";
 import { decideReviewEvaluation, needsReviewMaterial, type ReviewEvaluationCandidate, type ReviewEvaluation } from "../session/reviewValidity.js";
-import { fixedReviewTarget, workflowEligibility, type WorkflowEvaluationInput, type EvaluatedWorkflowState } from "../session/workflowState.js";
+import { accountBusyConsumed, fixedReviewTarget, workflowEligibility, type WorkflowEvaluationInput, type EvaluatedWorkflowState } from "../session/workflowState.js";
 import { SessionStoreError } from "../session/sessionErrors.js";
 import { z } from "zod";
-import { TRANSACTION_REQUEST_STATUSES, transactionRequestStatusSchema } from "../session/transactionRequest.js";
+import { requestProgress, TRANSACTION_REQUEST_STATUSES, transactionRequestStatusSchema, type RequestWorkFacts, type TransactionRequest,
+  type TransactionRequestStatus } from "../session/transactionRequest.js";
 import { isDeepStrictEqual } from "node:util";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -17,7 +18,7 @@ import Database from "better-sqlite3";
 import { claimFirstReviewOpening, SqliteWalletWorkflowStore } from "../session/sqliteWalletWorkflowStore.js";
 import type { AdapterLifecycleValidator } from "../action/adapterLifecycleValidation.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
-import { parseLifecycleValidatedReviewState } from "../action/reviewStateValidation.js";
+import { parseLifecycleValidatedReviewState, publicReviewState } from "../action/reviewStateValidation.js";
 import { actionPlanSchema } from "../action/schemas.js";
 import type { ActionPlan, ReviewState } from "../action/types.js";
 import { parseSuiAddress } from "../suiAddress.js";
@@ -45,7 +46,7 @@ import type {
   CoinMetadataCacheRecord
 } from "../read/coinMetadata.js";
 import { SqliteLocalDataService, type SqliteLocalDataServiceOptions } from "./localDataService.js";
-import { buildExternalActivityCoverageResult, scanCompletesAffectedAccountRange } from "./externalActivityCoverage.js";
+import { buildExternalActivityCoverageResult, externalActivityScanFacts, scanCompletesAffectedAccountRange } from "./externalActivityCoverage.js";
 import {
   buildExternalActivityTransactionStreamResult
 } from "./externalActivityTransactionStream.js";
@@ -67,6 +68,8 @@ import type {
   ReviewActivityListFilter,
   ReviewActivityListResult,
   ReviewFunnelSummaryResult,
+  ReviewRequestProgress,
+  RequestWorkReader,
   ReviewSessionEvidenceInput,
   ReviewSessionDetailInput,
   ReviewSessionDetailResult,
@@ -126,7 +129,10 @@ import {
   reviewActivityListResult,
   reviewActivityRowFromStorage,
   reviewFunnelResult,
+  reviewRequestProgress,
   reviewSessionWhere,
+  storedRequestWork,
+  WAITING_REQUEST_STATUSES_SQL,
   serializeExternalActivityTransactionDetail,
   serializeJson,
   serializeOptionalJson
@@ -265,9 +271,17 @@ export class SqliteActivityStore implements ActivityStore {
       this.insertReviewTransition({
         reviewSessionId: input.reviewSessionId,
         event: "created",
-        toStatus: input.currentStatus,
+        toStatus: input.boundAccount !== undefined ? "proposed" : input.currentStatus,
         transitionedAt: input.createdAt
       });
+      if (input.boundAccount !== undefined) {
+        // Same transaction as the review record: the account fixed at creation
+        // is the recorded wallet_connected step, not a new kind of history.
+        const account = this.upsertAccountSync(input.boundAccount, "review_record", input.createdAt);
+        this.insertReviewTransition({ reviewSessionId: input.reviewSessionId, event: "wallet_connected",
+          fromStatus: "proposed", toStatus: input.currentStatus, accountId: account.id, transitionedAt: input.createdAt });
+        this.db.prepare("UPDATE review_sessions SET account_id=? WHERE id=?").run(account.id, input.reviewSessionId);
+      }
     });
   }
 
@@ -438,7 +452,13 @@ export class SqliteActivityStore implements ActivityStore {
     });
   }
 
+  // One list, funnel or detail read classifies every request at one server
+  // time inside one SQLite read snapshot. It records, observes and settles nothing.
   async listReviewActivity(filter: ReviewActivityListFilter): Promise<ReviewActivityListResult> {
+    const at = filter.evaluatedAt ?? new Date();
+    return this.db.transaction(() => this.listReviewActivityAt(filter, at)).deferred();
+  }
+  private listReviewActivityAt(filter: ReviewActivityListFilter, at: Date): ReviewActivityListResult {
     const from = parseOptionalIsoTimestamp(filter.from, "from"), to = parseOptionalIsoTimestamp(filter.to, "to");
     assertDateRange(from, to);
     const limit = normalizeListLimit(filter.limit), scope = this.resolveReviewActivityScope(filter);
@@ -459,12 +479,16 @@ export class SqliteActivityStore implements ActivityStore {
       ${joins} ${where} ORDER BY rs.created_at DESC,rs.id DESC LIMIT ?`).all(...params, limit + 1) as ReviewActivityListRow[];
     const activities = rows.slice(0, limit).map((row) => {
       const request = row.current_attempt_id ? this.readRequestEvidence(row.current_attempt_id, row.review_session_id, row.account) : undefined;
-      return reviewActivityRowFromStorage(row, request);
+      return reviewActivityRowFromStorage(row, request, this.requestProgress(request, filter.requestWork, at));
     });
     return reviewActivityListResult(scope, from, to, activities, rows.length > limit, count);
   }
 
   async summarizeReviewFunnel(filter: ReviewActivityFilter): Promise<ReviewFunnelSummaryResult> {
+    const at = filter.evaluatedAt ?? new Date();
+    return this.db.transaction(() => this.summarizeReviewFunnelAt(filter, at)).deferred();
+  }
+  private summarizeReviewFunnelAt(filter: ReviewActivityFilter, at: Date): ReviewFunnelSummaryResult {
     const from = parseOptionalIsoTimestamp(filter.from, "from"), to = parseOptionalIsoTimestamp(filter.to, "to");
     assertDateRange(from, to);
     const scope = this.resolveReviewActivityScope(filter), summary = emptyReviewFunnelSummary();
@@ -491,6 +515,16 @@ export class SqliteActivityStore implements ActivityStore {
     const requestCounts = countMap(TRANSACTION_REQUEST_STATUSES, this.db.prepare(`SELECT r.request_status AS key,COUNT(*) AS count FROM review_sessions rs
       JOIN review_requests r ON r.attempt_id=rs.current_attempt_id AND r.review_session_id=rs.id ${where} GROUP BY r.request_status`).all(...params) as KeyCountRow[]);
     summary.requestStatusCounts = TRANSACTION_REQUEST_STATUSES.map((requestStatus) => ({ requestStatus, count: requestCounts[requestStatus] }));
+    // Recorded waiting statuses stay in requestStatusCounts; this split is the
+    // current fact of whether each still continues, classified per attempt
+    // with the same projection as list, detail and status reads.
+    const waiting = this.db.prepare(`SELECT r.attempt_id,r.request_status FROM review_sessions rs
+      JOIN review_requests r ON r.attempt_id=rs.current_attempt_id AND r.review_session_id=rs.id ${where}
+      AND r.request_status IN ${WAITING_REQUEST_STATUSES_SQL}`).all(...params) as { attempt_id: string; request_status: TransactionRequestStatus }[];
+    for (const row of waiting) {
+      const progress = requestProgress(row.request_status, this.requestWork(row.attempt_id, filter.requestWork), at);
+      if (progress) summary.waitingRequestProgress[progress] += 1;
+    }
     summary.executionStatusCounts = countMap(["success", "failure"] as const, this.db.prepare(`SELECT e.status AS key,COUNT(*) AS count FROM review_sessions rs
       JOIN review_executions e ON e.attempt_id=rs.current_attempt_id AND e.review_session_id=rs.id ${where} GROUP BY e.status`).all(...params) as KeyCountRow[]);
     summary.everReachedReviewStateCounts = countMap(REVIEW_STATE_STATUSES, this.db.prepare(`SELECT t.to_status AS key,COUNT(DISTINCT rs.id) AS count
@@ -520,6 +554,18 @@ export class SqliteActivityStore implements ActivityStore {
     return reviewFunnelResult(scope, from, to, summary, summary.total);
   }
 
+  private requestProgress(request: TransactionRequest | undefined, requestWork: RequestWorkReader | undefined, at: Date): ReviewRequestProgress | undefined {
+    return request ? reviewRequestProgress(request, this.requestWork(request.attemptId, requestWork), at) : undefined;
+  }
+  // The workflow owner's facts when it is supplied; otherwise only the stored
+  // live record, which never proves that a reserved lookup is running or that
+  // an owner still works on the attempt.
+  private requestWork(attemptId: string, requestWork: RequestWorkReader | undefined): RequestWorkFacts {
+    if (requestWork) return requestWork(attemptId);
+    return storedRequestWork(this.db.prepare(`SELECT observation_stopped,lookup_pending,signature_deadline,lookup_deadline
+      FROM live_request_authority WHERE attempt_id=?`).get(attemptId) as Parameters<typeof storedRequestWork>[0]);
+  }
+
   private readRequestEvidence(id: string, reviewSessionId: string, account: string) {
     try {
       const request = readStoredTransactionRequest(this.db, id);
@@ -531,6 +577,13 @@ export class SqliteActivityStore implements ActivityStore {
   }
 
   async getReviewSessionDetail(input: ReviewSessionDetailInput): Promise<ReviewSessionDetailResult> {
+    // One read transaction: the history, its request progress and the
+    // live-review binding come from the same snapshot at one server time.
+    const at = input.evaluatedAt ?? new Date();
+    return this.db.transaction(() => this.readReviewSessionDetail(input, at)).deferred();
+  }
+
+  private readReviewSessionDetail(input: ReviewSessionDetailInput, at: Date): ReviewSessionDetailResult {
     const scope = this.resolveReviewActivityScope({ account: input.account });
     const row = scope.accountId === undefined ? undefined : this.db.prepare(`SELECT rs.*, a.address AS account
       FROM review_sessions rs JOIN accounts a ON a.chain_id='${SUI_MAINNET_WALLET_CHAIN}' AND a.id=rs.account_id WHERE rs.id=? AND rs.account_id=?`)
@@ -549,7 +602,17 @@ export class SqliteActivityStore implements ActivityStore {
       .get(input.reviewSessionId, scope.accountId) as CountRow).count;
     const recordCount = (this.db.prepare("SELECT COUNT(*) AS count FROM review_sessions WHERE account_id=?").get(scope.accountId) as CountRow).count;
     const request = row.current_attempt_id ? this.readRequestEvidence(row.current_attempt_id, row.id, row.account) : undefined;
+    const requestProgress = this.requestProgress(request, input.requestWork, at);
+    const live = this.liveReviewSessionRow(row.id);
+    let liveReviewForAccount = false;
+    if (live && live.account === row.account) {
+      try {
+        const plans = JSON.parse(live.plans_json) as Array<{ id?: unknown }>;
+        liveReviewForAccount = Array.isArray(plans) && plans.some((plan) => plan?.id === row.plan_id);
+      } catch { /* An unreadable live plan is not a binding to this history. */ }
+    }
     return {
+      liveReviewForAccount,
       dataScope: { account: scope.account, recordCount }, accountSource: scope.accountSource,
       lowSampleWarning: recordCount < REVIEW_ACTIVITY_LOW_SAMPLE_THRESHOLD, lowSampleThreshold: REVIEW_ACTIVITY_LOW_SAMPLE_THRESHOLD,
       session: { reviewSessionId: row.id, planId: row.plan_id, actionKind: row.action_kind, adapterId: row.adapter_id,
@@ -567,7 +630,7 @@ export class SqliteActivityStore implements ActivityStore {
         ...(event.attempt_id === null ? {} : { attemptId: event.attempt_id }),
         fromStatus: event.from_status ?? undefined, toStatus: event.to_status, isNoOp: event.from_status === event.to_status,
         account: event.account ?? undefined, reason: event.reason ?? undefined, transitionedAt: event.transitioned_at })),
-      ...(request ? { request } : {}), requestCount,
+      ...(request ? { request } : {}), ...(requestProgress ? { requestProgress } : {}), requestCount,
       requests: requestIds.slice(0, REVIEW_ACTIVITY_DETAIL_MAX_ITEMS).map(({ attempt_id }) => this.readRequestEvidence(attempt_id, row.id, row.account)),
       truncated: { activities: false, snapshots: snapshots.length > REVIEW_ACTIVITY_DETAIL_MAX_ITEMS,
         transitions: transitions.length > REVIEW_ACTIVITY_DETAIL_MAX_ITEMS, requests: requestIds.length > REVIEW_ACTIVITY_DETAIL_MAX_ITEMS }
@@ -768,9 +831,23 @@ export class SqliteActivityStore implements ActivityStore {
         AND (eas.from_timestamp IS NULL OR eas.from_timestamp < ?)
         AND (eas.to_timestamp IS NULL OR eas.to_timestamp >= ?)`;
     const scanParams = [scope.accountId, to, from] as const;
-    const scanCount = (this.db
-      .prepare(`SELECT COUNT(*) AS count FROM external_activity_scans eas ${scanWhereSql}`)
-      .get(...scanParams) as CountRow).count;
+    // Limitations, exclusions and flow lineage describe every relevant stored
+    // scan in this read, not only the returned (possibly truncated) list.
+    const flowRows = this.db
+      .prepare(`SELECT eas.scan_id AS scanId,
+          json_extract(eas.continuity_json, '$.predecessorScanId') AS predecessorScanId,
+          CASE WHEN eas.window_complete = 0 OR eas.incomplete_reason IS NOT NULL THEN 1 ELSE 0 END AS incomplete,
+          CASE WHEN eas.window_complete = 1 AND eas.incomplete_reason IS NULL THEN 1 ELSE 0 END AS complete,
+          CASE WHEN eas.kind = 'account_scan' AND eas.relationship = 'sent' THEN 1 ELSE 0 END AS sentOnly,
+          CASE WHEN eas.from_timestamp IS NULL OR eas.to_timestamp IS NULL THEN 1 ELSE 0 END AS unbounded,
+          CASE WHEN COALESCE(eas.unconfirmed_relation_count, 0) > 0 THEN 1 ELSE 0 END AS unconfirmedRelation
+        FROM external_activity_scans eas ${scanWhereSql}`)
+      .all(...scanParams) as { scanId: string; predecessorScanId: string | null; incomplete: number; complete: number;
+        sentOnly: number; unbounded: number; unconfirmedRelation: number }[];
+    const scanCount = flowRows.length;
+    const allScanFacts = externalActivityScanFacts(flowRows.map((row) => ({ scanId: row.scanId,
+      predecessorScanId: row.predecessorScanId ?? undefined, incomplete: row.incomplete === 1, complete: row.complete === 1,
+      sentOnly: row.sentOnly === 1, unbounded: row.unbounded === 1, unconfirmedRelation: row.unconfirmedRelation === 1 })));
     const scanRows = this.db
       .prepare(
         `SELECT eas.scan_id, eas.kind, eas.account_id, a.address AS account, eas.relationship,
@@ -823,7 +900,8 @@ export class SqliteActivityStore implements ActivityStore {
       scanCount,
       transactionsWithoutTime, storedTransactionCount,
       storedTransactionRange,
-      scansTruncated, proofIds
+      scansTruncated, proofIds,
+      allScanFacts
     });
   }
 
@@ -988,11 +1066,13 @@ export class SqliteActivityStore implements ActivityStore {
   }
 
   createWalletWorkflowStore(ownerId: string, clock: () => Date = () => new Date(),
-    readSdkSnapshot: () => import("../session/walletRuntime.js").WalletSnapshot | undefined = () => undefined): SqliteWalletWorkflowStore {
+    readSdkSnapshot: () => import("../session/walletRuntime.js").WalletSnapshot | undefined = () => undefined,
+    // Without runtime-composed checks this store admits no submission.
+    submissionChecks?: import("../session/sqliteWalletWorkflowStore.js").SubmissionChecks): SqliteWalletWorkflowStore {
     const records: SqliteWalletWorkflowStore = new SqliteWalletWorkflowStore(this.db, ownerId,
       this.chainAccounts, clock, this.createTransactionMaterialStore(),
       (input, at) => this.reconcileWorkflowState(input, records, ownerId, at === undefined ? clock : () => at),
-      readSdkSnapshot);
+      readSdkSnapshot, submissionChecks);
     return records;
   }
 
@@ -1039,7 +1119,7 @@ export class SqliteActivityStore implements ActivityStore {
       if (record && (input.purpose === "review" ? record.state.kind !== "review" || record.state.input.reviewSessionId !== reviewId : !["connect", "disconnect"].includes(record.state.kind))) {
         throw new SessionStoreError("session_mismatch", "The workflow target does not match this card.");
       }
-      const target = reviewId ? records.reviewReadTarget(reviewId, record) : undefined;
+      const target = reviewId ? records.reviewReadTarget(reviewId, record, input.purpose === "review" ? input.fixedAttemptId : undefined) : undefined;
       if (input.purpose === "review" && (!target || input.readTarget.reviewSessionId !== target.reviewSessionId ||
           input.readTarget.attemptId !== target.attemptId || !input.readTarget.walletDependent && target.walletDependent)) {
         throw new SessionStoreError("session_mismatch", "The review target changed while its state was being read. Check this review again.");
@@ -1082,8 +1162,15 @@ export class SqliteActivityStore implements ActivityStore {
         walletAvailability: input.walletAvailability,
         operation,
         walletDependent: !target || target.walletDependent,
-        boundReview: request && (record?.operationId || record?.scope === "review_manage") ? records.requestReview(request.attemptId) : undefined,
-        busyForAccount: !!targetAccount && records.busyForAccount(targetAccount, now),
+        // The approved request shows the review it admitted. A card-less read
+        // binds it while no newer review revision or update has replaced it.
+        boundReview: request && (record?.operationId || record?.scope === "review_manage" || input.purpose === "review" && input.fixedAttemptId ||
+          !record && session?.reviewRevision === request.reviewRevision && !session.preparationId) ? records.requestReview(request.attemptId) : undefined,
+        busyForAccount: !!targetAccount && accountBusyConsumed({ record, session, request }) && records.busyForAccount(targetAccount, now),
+        // The workflow owner's in-process lookup facts for the bound attempt.
+        lookupWork: request ? input.lookupWork?.(request.attemptId) : undefined,
+        // The running owner's in-memory fact that the wallet replied for this attempt.
+        walletReplyReceived: request ? records.walletReplyReceived(request.attemptId) : undefined,
         receipt: details ? details.data : undefined, receiptDisplay: details ? details.receiptDisplay : undefined };
       return { ...facts, ...workflowEligibility(facts), events: evaluated?.events ?? [] };
     }).immediate();
@@ -1143,7 +1230,7 @@ export class SqliteActivityStore implements ActivityStore {
   }
 
   private applyLiveReviewSessionSideEffects(live: LiveReviewSessionMutation): void {
-    this.db.prepare(`UPDATE live_read_cards SET revision=revision+1 WHERE kind='review' AND state='ready'
+    this.db.prepare(`UPDATE live_read_cards SET revision=revision+1 WHERE scope='review' AND state='ready'
       AND json_extract(input_json,'$.reviewSessionId')=?`).run(live.next.id);
     if (live.deleteTransactionMaterials) {
       this.db.prepare(`DELETE FROM live_transaction_materials WHERE review_session_id = ?`).run(live.next.id);
@@ -1188,7 +1275,8 @@ export class SqliteActivityStore implements ActivityStore {
       evidenceField
     );
     try {
-      return parseLifecycleValidatedReviewState(parsed, this.validateAdapterLifecycle);
+      // Validate the stored snapshot first; detail reads return its public form and never rewrite the row.
+      return publicReviewState(parseLifecycleValidatedReviewState(parsed, this.validateAdapterLifecycle));
     } catch {
       throw new ActivityStoreReadError("internal_error", "Malformed activity JSON evidence", {
         reviewSessionId,

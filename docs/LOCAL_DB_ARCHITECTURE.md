@@ -140,7 +140,18 @@ the revision by exactly one and keep the current write-contract marker.
 
 Reset/import are explicitly confirmed Settings operations. They validate the
 current backup shape and imported mainnet endpoints, check current prepared
-impact and reject unsettled wallet/transaction work. One SQLite transaction
+impact and reject unsettled wallet/transaction work. A request still awaiting
+approval before its deadline is unsettled even after the wallet service exited
+and its pending flag cleared, and so is a signing outcome the running owner
+observed but could not save yet. A wallet connection answer the running owner
+received, its owed or in-flight session removal and that removal's unsaved
+result keep their Connect operation's pending flag through the wallet service's
+exit and a later run's ready state until the result is stored, and the guard
+also reads the owner's held copy directly. Before preparing and before confirming,
+Settings saves owed local records in their own commits; no wallet, chain or
+network work is started by that step. A saved record changes the user data
+revision, so a confirmation prepared before it is refused for a fresh check.
+One SQLite transaction
 replaces user data, clears coin metadata and other live authorities, advances
 data epoch and preserves the applying operation's read-only card/result. It
 never recreates that result from a callback after deleting it. Rollback
@@ -237,7 +248,7 @@ Exactly one parent runtime owner per data directory binds the configured loopbac
 
 The private `runtime-control.key` file is separate from UI permissions and wallet credentials and is excluded from product backups. Stdio closure and process signals close the owned server. No client signals a peer backend. The parent may terminate only its own SDK child. A peer can acquire the port after it becomes free. Failed calls are not replayed automatically. MCP framing, cancellation and EOF handling start before backend acquisition; wallet SDK readiness does not block parent service startup.
 
-All state-writing MCP callers use this owner, including reads that save activity, metadata or chain results. An asynchronous operation carries the current data generation. Access after replacement or shutdown is refused, preventing a late response from writing into replacement data. Live review transitions retain revision/CAS and SQLite transactions. No network wait is held inside a database transaction.
+All state-writing MCP callers use this owner, including reads that save activity, metadata or chain results. An asynchronous operation carries the current data generation. Access after replacement or shutdown is refused, preventing a late response from writing into replacement data. Each HTTP dispatch, each JSON-RPC message the shared handler accepts from it (one HTTP request may carry several) and each bound callback holds its own generation; a message starts at its dispatch's generation, never at a newer global one. A reset or import advances only the generation of the message that performed it, so that caller can finish its own response, while a sibling message of the same request, the dispatch itself and work bound before the replacement keep the old generation and are refused even if they started a statement earlier. Per-message marks are separate from this data ownership. Live review transitions retain revision/CAS and SQLite transactions. No network wait is held inside a database transaction.
 
 ### Read cards
 

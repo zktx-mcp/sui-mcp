@@ -38,6 +38,12 @@ export const settingsCardInputSchema = z.object({
   backupDelivery: z.object({ operationId: z.string().uuid(), fileId: z.string().uuid() }).strict().optional()
 }).strict().refine((input) => !(input.operationStatus && input.backupDelivery), "Choose exactly one card purpose.");
 export const settingsDownloadReportSchema = z.enum(["acknowledged", "not_completed", "unconfirmed", "unsupported", "not_sent"]);
+// Why a `not_sent` attempt stopped before the Host request: the read-back file
+// could not be read or did not match its snapshot, or the final check of the
+// attempt's current status and time just before sending could not confirm it.
+// Neither sends anything to the Host.
+export const settingsDownloadNotSentReasonSchema = z.enum(["backup_unverified", "pre_dispatch_check_failed"]);
+export type SettingsDownloadNotSentReason = z.infer<typeof settingsDownloadNotSentReasonSchema>;
 export const settingsDownloadFailureSchema = z.object({ method: z.literal("ui/download-file"), code: z.literal(-32601) }).strict();
 export const settingsDownloadEndSchema = z.enum(["acknowledged", "cancelled", "expired", "server_restarted", "data_replaced", "source_unavailable", "stored_locally", "local_save_failed"]);
 export const settingsFileIdentitySchema = z.object({ device: z.string().regex(/^\d+$/), inode: z.string().regex(/^\d+$/) }).strict();
@@ -49,8 +55,14 @@ const storedLocalSaveSchema = z.object({ status: z.enum(["needs_consent", "savin
   currentSaveAttemptId: identity.optional(),
   attempts: z.array(z.object({ saveAttemptId: identity, cardId: z.string().min(1), previousSaveAttemptId: identity.optional(),
     admittedAt: z.string().datetime(), allowPossibleCopy: z.boolean() }).strict()),
-  sourceIdentity: settingsFileIdentitySchema.optional(), savedAt: z.string().datetime().optional(), failure: localSaveFailure.optional()
+  sourceIdentity: settingsFileIdentitySchema.optional(), savedAt: z.string().datetime().optional(), failure: localSaveFailure.optional(),
+  // The location verified with this save's outcome. Every reader of the saved
+  // result uses it; it is recorded only together with `saved`.
+  location: z.object({ directory: z.string().min(1), filename: z.string().min(1) }).strict().optional()
 }).strict().superRefine((value, context) => {
+  if (value.location && value.status !== "saved") {
+    context.addIssue({ code: "custom", message: "Only a saved backup has a verified location." });
+  }
   if (value.status === "needs_consent" ? value.attempts.length !== 0 || value.currentSaveAttemptId !== undefined :
       !value.currentSaveAttemptId || !value.attempts.some((a) => a.saveAttemptId === value.currentSaveAttemptId)) {
     context.addIssue({ code: "custom", message: "A local save must identify its admitted attempt." });
@@ -65,12 +77,19 @@ export type SettingsLocalSave = z.infer<typeof storedLocalSaveSchema>;
 export const storedSettingsDownloadSchema = z.object({
   currentAttemptId: identity,
   attempts: z.array(z.object({ attemptId: identity, cardId: z.string().min(1), admittedAt: z.string().datetime(), previousAttemptId: identity.optional(),
-    hostReport: settingsDownloadReportSchema.optional(), failure: settingsDownloadFailureSchema.optional() }).strict()).min(1),
+    // Fixed when this attempt was admitted: an earlier attempt of the same
+    // backup could already have delivered a copy then. A later report on an
+    // earlier attempt does not change what this attempt's consent means.
+    // Records written before this field omit it.
+    possibleEarlierDelivery: z.boolean().optional(),
+    hostReport: settingsDownloadReportSchema.optional(), failure: settingsDownloadFailureSchema.optional(),
+    notSentReason: settingsDownloadNotSentReasonSchema.optional() }).strict()).min(1),
   readyAt: z.string().datetime().optional(), expiresAt: z.string().datetime().optional(), endReason: settingsDownloadEndSchema.optional(),
   localSave: storedLocalSaveSchema.optional()
 }).strict().superRefine((value, context) => {
   if (new Set(value.attempts.map((attempt) => attempt.attemptId)).size !== value.attempts.length ||
       !value.attempts.some((attempt) => attempt.attemptId === value.currentAttemptId) ||
+      value.attempts.some((attempt) => attempt.notSentReason !== undefined && attempt.hostReport !== "not_sent") ||
       (value.readyAt === undefined) !== (value.expiresAt === undefined)) {
     context.addIssue({ code: "custom", message: "Download attempts and lifetime must identify one stored snapshot." });
   }
@@ -94,8 +113,10 @@ export const settingsActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("settings_retry_download"), operationId: identity, fileId: identity,
     previousAttemptId: identity, attemptId: identity }).strict(),
   z.object({ action: z.literal("settings_report_download"), operationId: identity, fileId: identity,
-    attemptId: identity, status: settingsDownloadReportSchema, failure: settingsDownloadFailureSchema.optional() }).strict().refine(
-      (value) => (value.status === "unsupported") === (value.failure !== undefined), "Only unsupported downloads require the exact method failure."),
+    attemptId: identity, status: settingsDownloadReportSchema, failure: settingsDownloadFailureSchema.optional(),
+    notSentReason: settingsDownloadNotSentReasonSchema.optional() }).strict().refine(
+      (value) => (value.status === "unsupported") === (value.failure !== undefined), "Only unsupported downloads require the exact method failure.").refine(
+      (value) => value.notSentReason === undefined || value.status === "not_sent", "Only downloads that were not sent can give a reason."),
   z.object({ action: z.literal("settings_store_backup"), operationId: identity, fileId: identity, attemptId: identity,
     saveAttemptId: identity, previousSaveAttemptId: identity.optional(), allowPossibleCopy: z.boolean() }).strict(),
   z.object({ action: z.literal("settings_cancel_download"), operationId: identity, fileId: identity, attemptId: identity }).strict(),
@@ -158,7 +179,23 @@ export function permitsBackupRecheck(check: RestoreCheck): boolean {
     ["wallet_request_unsettled", "operation_busy", "check_failed"].includes(check.reason);
 }
 
-export class SettingsConflict extends Error {}
+export class SettingsConflict extends Error {
+  // Set only when nothing from this input was recorded and the cause is a
+  // transient hold on the shared Settings or file slot. The caller may send
+  // the same input again after a status check; it is never a new attempt.
+  constructor(message: string, readonly retrySameReport = false) { super(message); }
+}
+
+// A legacy local save recorded as successful whose location was stored only
+// with its original closed card (or not at all). The save itself is a checked
+// fact of this operation; the location is not, so the limited result names
+// the save time and the reason, never a directory, filename or download.
+export const SETTINGS_UNVERIFIED_SAVE_LOCATION_MESSAGE = "A local save was recorded. Its location could not be verified.";
+export const unverifiedSaveLocationDetailsSchema = z.object({ backupLocationStatus: z.literal("unverified"),
+  backupLocationReason: z.enum(["legacy_location_missing", "legacy_location_mismatch"]),
+  backupSavedAt: z.string().datetime() }).strict();
+export type UnverifiedSaveLocation = z.infer<typeof unverifiedSaveLocationDetailsSchema>;
+const unverifiedSaveLocationKeys = Object.keys(unverifiedSaveLocationDetailsSchema.shape);
 
 export const settingsResultSchema: z.ZodType<SettingsResult> = z.object({
   outcome: z.enum(["completed", "failed", "interrupted", "superseded"]), recordedAt: z.string().datetime(),
@@ -194,6 +231,12 @@ export const settingsViewSchema = z.object({
       failure: localSaveFailure.optional(), savedAt: z.string().datetime().optional() }).strict().optional(),
     allowedFileActions: z.array(settingsDownloadFileActionSchema) }).strict().optional(),
   restoreCheck: restoreCheckSchema.optional(),
+  // For a prepared change other than a restore: `current` when it can be
+  // confirmed now; `outdated` when the counts or impact it showed are no longer
+  // current and it must be checked again; `blocked` when its facts still hold
+  // but confirmation is prevented for now, with the reason.
+  preparationCheck: z.discriminatedUnion("status", [z.object({ status: z.literal("current") }).strict(),
+    z.object({ status: z.literal("outdated") }).strict(), z.object({ status: z.literal("blocked"), message: z.string().min(1) }).strict()]).optional(),
   backupLocation: z.object({ directory: z.string().min(1), filename: z.string().min(1) }).strict().optional(),
   result: settingsResultSchema.optional(),
   temporaryFileCleanup: z.enum(["pending", "complete", "failed"]).optional(),
@@ -238,6 +281,14 @@ export const settingsViewSchema = z.object({
   }
   if (value.download?.localSave?.status === "saved" && !value.backupLocation) {
     context.addIssue({ code: "custom", message: "A saved backup must identify its verified location." });
+  }
+  const details = value.result?.details;
+  if (details && unverifiedSaveLocationKeys.some((key) => key in details) && !(
+      unverifiedSaveLocationDetailsSchema.safeParse(details).success && value.phase === "terminal" &&
+      value.result?.outcome === "completed" && value.result.completionScope === "backup_delivery" &&
+      value.result.message === SETTINGS_UNVERIFIED_SAVE_LOCATION_MESSAGE && value.draft?.kind === "download_backup" &&
+      !value.backupLocation && !value.download && !value.file && !value.facts && !value.preparation)) {
+    context.addIssue({ code: "custom", message: "An unverified saved location is a limited past save result without location, file or download." });
   }
   if (value.temporaryFileCleanup && !value.result) context.addIssue({ code: "custom", message: "Cleanup of an applied or ended operation requires its recorded result." });
   if ((value.phase === "terminal") !== (value.result !== undefined) || value.phase === "terminal" && (value.observe || value.allowedActions.length || value.download?.allowedFileActions.length)) {

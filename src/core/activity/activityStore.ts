@@ -1,6 +1,6 @@
 import type { PrivateReviewArtifacts } from "../session/privateReviewArtifacts.js";
 import type { ReviewEvaluationCandidate, ReviewEvaluation } from "../session/reviewValidity.js";
-import type { TransactionRequest, TransactionRequestStatus } from "../session/transactionRequest.js";
+import { REQUEST_PROGRESS, type RequestProgress, type RequestWorkFacts, type TransactionRequest, type TransactionRequestStatus } from "../session/transactionRequest.js";
 import type {
   ActionPlan,
   InternalSessionStatus,
@@ -189,7 +189,8 @@ export type ExternalActivityCoverageLimitation =
   | "sent_only_scan_not_full_account_coverage"
   | "scan_window_incomplete"
   | "scan_window_unbounded"
-  | "scan_records_truncated";
+  | "scan_records_truncated"
+  | "unconfirmed_relation_rows_not_stored";
 
 export type ExternalActivityCoverageResult = {
   dataScope: ReviewActivityDataScope;
@@ -262,10 +263,19 @@ export type ReviewActivityTruncation = {
   requests?: boolean;
 };
 
+// Current work facts for one attempt from the live workflow owner. Without
+// this reader only stored live records are used, and a held lookup
+// reservation is never reported as running work.
+export type RequestWorkReader = (attemptId: string) => RequestWorkFacts;
+
 export type ReviewActivityFilter = {
   account?: string | undefined;
   from?: string | undefined;
   to?: string | undefined;
+  requestWork?: RequestWorkReader | undefined;
+  // The one server time at which every request of this read is classified.
+  // Defaults to the time the read starts.
+  evaluatedAt?: Date | undefined;
 };
 
 export type ReviewActivityListFilter = ReviewActivityFilter & {
@@ -275,10 +285,20 @@ export type ReviewActivityListFilter = ReviewActivityFilter & {
   limit?: number | undefined;
 };
 
+// The recorded request status is history. Whether recorded signing,
+// submission or result work continues is a separate, current fact classified
+// by the session domain's `requestProgress` (see transactionRequest.ts). A
+// live record is not signing or submission authority; those are checked
+// again at the store transition.
+export const REVIEW_REQUEST_PROGRESS = REQUEST_PROGRESS;
+export type ReviewRequestProgress = RequestProgress;
+
 export type ReviewActivityRow = {
   reviewSessionId: string; planId: string; actionKind: string; adapterId: string; protocol: string;
   reviewStatus: InternalSessionStatus; account: string; createdAt: string; updatedAt: string;
   currentAttemptId?: string; requestStatus?: TransactionRequestStatus; reviewRevision?: number;
+  /** Present when requestStatus is awaiting_signature, submitting or awaiting_chain_result, or an outcome_unknown lookup is held or running. */
+  requestProgress?: ReviewRequestProgress;
   transactionDigest?: string; executionStatus?: "success" | "failure";
   snapshotCount: number; transitionCount: number;
 };
@@ -296,6 +316,8 @@ export type ReviewFunnelSummary = {
   total: number; opened: number; walletConnected: number; stateComputed: number;
   reviewStatusCounts: Record<InternalSessionStatus, number>;
   requestStatusCounts: Array<{ requestStatus: TransactionRequestStatus; count: number }>;
+  /** Current requests recorded as waiting (awaiting_signature, submitting, awaiting_chain_result), split by their current progress at one read time. Sums to those recorded counts; an outcome_unknown lookup is not counted here. */
+  waitingRequestProgress: Record<ReviewRequestProgress, number>;
   executionStatusCounts: Record<"success" | "failure", number>;
   withoutRequest: number; withoutExecutionResult: number;
   everReachedReviewStateCounts: Record<"ready_for_wallet_review" | "blocked" | "refresh_required", number>;
@@ -316,9 +338,15 @@ export type ReviewFunnelSummaryResult = {
 export type ReviewSessionDetailInput = {
   reviewSessionId: string;
   account?: string | undefined;
+  requestWork?: RequestWorkReader | undefined;
+  evaluatedAt?: Date | undefined;
 };
 
 export type ReviewSessionDetailResult = {
+  // Read in the same snapshot as the history: a live review with this id is
+  // still bound to the same account and plan. Only then may the history hand
+  // off to a current status read; stored history alone never does.
+  liveReviewForAccount: boolean;
   dataScope: ReviewActivityDataScope;
   accountSource: ReviewActivityAccountSource;
   lowSampleWarning: boolean;
@@ -362,6 +390,8 @@ export type ReviewSessionDetailResult = {
     transitionedAt: string;
   }>;
   request?: TransactionRequest;
+  /** Present only when the current request is recorded as waiting; see ReviewRequestProgress. */
+  requestProgress?: ReviewRequestProgress;
   requestCount: number;
   requests: TransactionRequest[];
   truncated: ReviewActivityTruncation;
@@ -382,6 +412,13 @@ export type ReviewSessionEvidenceInput = {
   plan: ActionPlan;
   currentStatus: InternalSessionStatus;
   createdAt: string;
+  /**
+   * A Sui account already confirmed as the review's fixed target when the
+   * review was created. It is recorded as the wallet binding at creation, so a
+   * review cancelled before preparation stays in that account's history. Not
+   * set for reviews without a confirmed account, such as external proposals.
+   */
+  boundAccount?: string;
 };
 
 export type ReviewTransitionInput = {

@@ -10,6 +10,8 @@ import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { settingsWorkflowFixture } from "./fixtures/settingsWorkflow.js";
 import { deferred } from "./fixtures/walletWorkflow.js";
+import { WalletUserRejectedError } from "../src/core/session/walletConnection.js";
+import { SIGN_DISPATCH_DECISION_GRACE_MS, SIGNATURE_WAIT_MS } from "../src/core/session/transactionRequest.js";
 import type { SettingsView } from "../src/core/session/settingsOperation.js";
 import type { LocalDataCounts, LocalDataEnvelope, LocalDataImportPreview } from "../src/core/activity/localDataTypes.js";
 import { SuiReadService } from "../src/core/read/readService.js";
@@ -19,6 +21,8 @@ import { BUILD_CHAIN, createDeepbookBuildClient } from "./fixtures/deepbookBuild
 import { MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
 import { DEFAULT_SUI_GRPC_URL, DEFAULT_SUI_GRAPHQL_URL } from "../src/runtime/config.js";
 import { SuiEndpointError } from "../src/core/suiEndpoint.js";
+import { projectLocalDataExport } from "../src/core/activity/localDataValidation.js";
+import { SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE } from "../src/core/action/suiChainReceiptEvidence.js";
 
 const resources: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of resources.splice(0).reverse()) await close(); });
@@ -228,7 +232,8 @@ it.each(["signature", "lookup"].flatMap((deadline) => ["draft", "selected", "pre
     } else if (phase === "completed") card = { ...await f.confirm(card), permission: card.permission };
     const request = w.run(() => w.records.currentRequest(ready.session.id))!, authority = w.run(() => w.records.authority(request.attemptId))!;
     const storedDeadline = deadline === "signature" ? authority.signature_deadline : authority.lookup_deadline!;
-    w.advance(Date.parse(storedDeadline) - w.now().getTime());
+    // A sign command with the wallet run is decided after the child's own dispatch-decision grace.
+    w.advance(Date.parse(storedDeadline) - w.now().getTime() + (deadline === "signature" ? SIGN_DISPATCH_DECISION_GRACE_MS : 0));
     const snapshot = () => w.run(() => ({ request: w.records.request(request.attemptId), authority: w.records.authority(request.attemptId),
       connections: w.records.connections(), address: w.activity.getActiveAccountSync(), control: f.records.control() }));
     const before = snapshot(), operation = w.run(() => f.records.get(view(card).operationId)), connectCalls = w.connect.mock.calls.length;
@@ -349,6 +354,33 @@ it("accepts valid backups and rejects invalid backups on both sides of the worke
       } else expect(view(result).restoreCheck).toMatchObject({ status: "cannot_restore", reason: "invalid_backup" });
     }
   }
+});
+
+it("exports a stored failed execution in its public form without changing the stored row", async () => {
+  const f = await fixture();
+  const envelope = await f.wallet.run(() => f.localData.exportLocalData());
+  const digest = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi", recordedAt = "2026-06-26T00:00:00.000Z";
+  const result = { reviewSessionId: "session_1", attemptId: "attempt_1", planId: "plan_1", status: "failure", txDigest: digest,
+    failureReason: "chain_execution_failed", recordedAt,
+    chainReceipt: { kind: "sui_chain_receipt_v1", source: { method: "client.core.getTransaction", network: "sui:mainnet",
+      chainIdentifier: "mainnet-chain", fetchedAt: recordedAt, include: [...SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE] },
+      txDigest: digest, sender: `0x${"a".repeat(64)}`,
+      effectsStatus: { success: false, errorKind: "MoveAbort", failedCommand: 1, errorMessage: "MoveAbort(...) in command 1" },
+      packageCalls: [], accountBalanceChanges: [], objectTypes: {} } };
+  const stored = { attempt_id: "attempt_1", review_session_id: "session_1", plan_id: "plan_1", account_id: 1, status: "failure",
+    tx_digest: digest, explorer_url: null, failure_reason: "chain_execution_failed", result_json: JSON.stringify(result),
+    recorded_at: recordedAt, updated_at: recordedAt };
+  const withRow = (row: typeof stored) => ({ ...envelope, data: { ...envelope.data, reviewExecutions: [row] } });
+  const source = withRow({ ...stored });
+  const exported = projectLocalDataExport(source, () => undefined);
+  expect(JSON.parse(exported.data.reviewExecutions[0]!.result_json).chainReceipt.effectsStatus)
+    .toEqual({ success: false, errorKind: "MoveAbort", failedCommand: 1 });
+  // The stored row itself is not rewritten.
+  expect(JSON.parse(source.data.reviewExecutions[0]!.result_json).chainReceipt.effectsStatus.errorMessage).toBe("MoveAbort(...) in command 1");
+  // Control: a stored failure without source text leaves the exported bytes unchanged.
+  const { errorMessage: _text, ...facts } = result.chainReceipt.effectsStatus;
+  const plain = JSON.stringify({ ...result, chainReceipt: { ...result.chainReceipt, effectsStatus: facts } });
+  expect(projectLocalDataExport(withRow({ ...stored, result_json: plain }), () => undefined).data.reviewExecutions[0]!.result_json).toBe(plain);
 });
 
 it("serves an independent Settings card while the worker validates a populated backup", async () => {
@@ -863,7 +895,7 @@ it.each(["file_changed", "endpoint_failed"] as const)("revokes restore availabil
 
 it.each([false, true])("checks the real parent submission guard after verified signing with Settings restart=%s", async (restart) => {
   const f = await fixture(), w = f.wallet, entered = deferred<void>(), release = deferred<void>();
-  const admission = vi.spyOn(w.records, "beginSubmission");
+  const admission = vi.spyOn(w.records, "admitSubmission"), verification = vi.spyOn(w.records, "recordSignatureVerified");
   try {
     const { connection } = await w.approve(), ready = await w.prepare(connection.connectionId);
     w.verifyNetwork.mockImplementationOnce(async () => { entered.resolve(); await release.promise; });
@@ -874,11 +906,19 @@ it.each([false, true])("checks the real parent submission guard after verified s
     const request = w.run(() => w.records.currentRequest(ready.session.id))!;
     expect(w.sign).toHaveBeenCalledOnce(); expect(w.submit).not.toHaveBeenCalled();
     expect(w.run(() => w.records.authority(request.attemptId)?.sdk_pending)).toBe(1);
+    // The verified signature is stored before the network check starts; the
+    // run holds the one proof of that verification.
+    expect(request).toMatchObject({ requestStatus: "awaiting_signature", signatureVerifiedAt: expect.any(String) });
+    const proof = verification.mock.results[0]!.value as NonNullable<ReturnType<typeof w.records.recordSignatureVerified>>;
+    expect(proof).toMatchObject({ attemptId: request.attemptId, transactionDigest: request.transactionDigest, account: w.account });
     if (restart) {
       const recover = await f.prepare({ kind: "restart_wallet_service" }); await f.confirm(recover);
       await vi.waitFor(async () => expect(view(await f.read(recover)).result?.outcome).toBe("completed"));
-      expect(w.run(() => w.records.request(request.attemptId)?.requestStatus)).toBe("stopped");
-      expect(w.run(() => w.records.beginSubmission(request.attemptId))).toBe(false);
+      // The stop keeps the verification and closes submission even for the real proof.
+      expect(w.run(() => w.records.request(request.attemptId))).toMatchObject({ requestStatus: "stopped", signatureVerifiedAt: request.signatureVerifiedAt });
+      expect(await w.run(() => w.records.admitSubmission(proof))).toBe(false);
+      // The closed attempt ran no further network check.
+      expect(w.verifyNetwork).toHaveBeenCalledOnce();
       // The live parent continuation remains protected until its real await ends.
       expect(w.run(() => w.records.authority(request.attemptId)?.sdk_pending)).toBe(1);
       const reset = await f.prepare({ kind: "reset_local_data" });
@@ -893,8 +933,11 @@ it.each([false, true])("checks the real parent submission guard after verified s
         transactionDigest: request.transactionDigest, requestStatus: "stopped", reason: "The wallet service was restarted before submission. Nothing was submitted." });
     } else {
       await vi.waitFor(() => expect(w.submit).toHaveBeenCalledOnce());
-      expect(admission).toHaveBeenCalledExactlyOnceWith(request.attemptId);
-      expect(admission.mock.results[0]).toMatchObject({ type: "return", value: true });
+      expect(admission).toHaveBeenCalledOnce(); expect(admission.mock.calls[0]![0]).toBe(proof);
+      await expect(admission.mock.results[0]!.value).resolves.toBe(true);
+      expect(w.verifyNetwork).toHaveBeenCalledOnce();
+      // The proof admits one submission only.
+      expect(await w.run(() => w.records.admitSubmission(proof))).toBe(false);
       await vi.waitFor(() => expect(w.run(() => w.records.request(request.attemptId)?.requestStatus)).toBe("completed"));
     }
   } finally { release.resolve(); }
@@ -902,6 +945,7 @@ it.each([false, true])("checks the real parent submission guard after verified s
 
 it("preserves a request admitted before Settings restart and observes the same digest after its one dispatched submit ends", async () => {
   const f = await fixture(), w = f.wallet, entered = deferred<void>(), release = deferred<void>(), submit = w.submit.getMockImplementation()!;
+  const verification = vi.spyOn(w.records, "recordSignatureVerified");
   try {
     const { connection } = await w.approve(), ready = await w.prepare(connection.connectionId);
     w.submit.mockImplementationOnce(async (...args) => { entered.resolve(); await release.promise; return submit(...args); });
@@ -913,7 +957,8 @@ it("preserves a request admitted before Settings restart and observes the same d
     const recover = await f.prepare({ kind: "restart_wallet_service" }); await f.confirm(recover);
     await vi.waitFor(async () => expect(view(await f.read(recover)).result?.outcome).toBe("completed"));
     expect(w.run(() => w.records.request(request.attemptId)?.requestStatus)).toBe("submitting");
-    expect(w.run(() => w.records.beginSubmission(request.attemptId))).toBe(false);
+    const proof = verification.mock.results[0]!.value as NonNullable<ReturnType<typeof w.records.recordSignatureVerified>>;
+    expect(await w.run(() => w.records.admitSubmission(proof))).toBe(false);
     release.resolve(); await vi.waitFor(() => expect(w.run(() => w.records.request(request.attemptId)?.requestStatus)).toBe("completed"));
     const result = w.run(() => w.records.request(request.attemptId))!;
     expect(result.transactionDigest).toBe(request.transactionDigest); expect(result.execution?.txDigest).toBe(request.transactionDigest);
@@ -979,6 +1024,78 @@ it.each(["sdk", "parent", "submit", "lookup", "initial_window"].flatMap((boundar
     expect(w.run(() => f.records.control().data_epoch)).toBe(1);
     expect(w.submit).toHaveBeenCalledOnce();
   } finally { release.resolve(); }
+});
+
+// The SDK child's exit was recorded before any status read: its pending flag is cleared and no live
+// sign callback is left. The unfinished request record stays protected in preparation and in the
+// final replacement until its deadline is recorded; then a fresh preparation applies.
+it.each(["reset", "import"] as const)("protects an approval request from scoped %s after its SDK exit cleared the pending flag", async (kind) => {
+  const f = await fixture(), w = f.wallet, entered = deferred<void>();
+  const { connection } = await w.approve(), ready = await w.prepare(connection.connectionId);
+  w.sign.mockImplementationOnce(async () => { entered.resolve(); return new Promise<never>(() => {}); });
+  await w.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: w.account, reviewRevision: ready.session.reviewRevision });
+  await entered.promise;
+  const request = w.run(() => w.records.currentRequest(ready.session.id))!;
+  w.run(() => w.records.recordRunExit(w.runtime.runId));
+  expect(w.run(() => w.records.authority(request.attemptId))).toMatchObject({ sdk_pending: 0, submit_pending: 0, lookup_pending: 0 });
+  const raw = Buffer.from(JSON.stringify(await w.run(() => f.localData.exportLocalData(w.now()))));
+  const blocked = kind === "reset" ? await f.prepare({ kind: "reset_local_data" }) : await uploadBackup(f, raw);
+  if (kind === "import") {
+    expect(view(blocked).restoreCheck).toMatchObject({ status: "cannot_restore", reason: "wallet_request_unsettled" });
+    expect(view(blocked).allowedActions).not.toContain("settings_confirm");
+    const validated = await w.run(() => f.localData.verifyImportEndpoints(f.localData.validateBackupBytes(raw)));
+    expect(() => w.run(() => f.records.transaction(() => f.localData.applyValidatedReplacement(validated, w.now()))))
+      .toThrow("A wallet request is still unsettled");
+  } else {
+    expect((await f.confirm(blocked)).error).toMatchObject({ code: "invalid_card_input" });
+  }
+  expect(w.run(() => f.records.control())).toMatchObject({ data_epoch: 0, active_operation_id: null });
+  expect(w.run(() => w.records.request(request.attemptId)?.requestStatus)).toBe("awaiting_signature");
+  // Paired control: once the request's deadline is recorded, a fresh preparation applies.
+  w.advance(SIGNATURE_WAIT_MS + SIGN_DISPATCH_DECISION_GRACE_MS);
+  let fresh = kind === "reset" ? await f.prepare({ kind: "reset_local_data" }) : await f.read(blocked);
+  if (kind === "import") {
+    fresh = { ...await f.act(fresh, { action: "settings_back", operationId: view(fresh).operationId }), permission: blocked.permission };
+    fresh = { ...await f.act(fresh, { action: "settings_prepare", operationId: view(fresh).operationId }), permission: blocked.permission };
+    expect(fresh.error).toBeUndefined(); expect(view(fresh).restoreCheck).toMatchObject({ status: "can_restore" });
+  }
+  expect(view(await f.confirm(fresh)).result?.outcome).toBe("completed");
+  expect(w.run(() => f.records.control().data_epoch)).toBe(1);
+  expect(w.sign).toHaveBeenCalledOnce(); expect(w.submit).not.toHaveBeenCalled();
+});
+
+it("settles an unsaved decline before a reset confirmation and refuses the confirmation prepared before it", async () => {
+  const f = await fixture(), w = f.wallet, db = new Database(join(w.directory, "activity.sqlite"));
+  const declined = "The wallet approval request was declined. Nothing was submitted.";
+  try {
+    const { connection } = await w.approve(), ready = await w.prepare(connection.connectionId);
+    const reply = deferred<{ transactionBytes: string; signature: string }>(); w.sign.mockImplementationOnce(() => reply.promise);
+    await w.act(ready.card, { action: "request_signature", connectionId: connection.connectionId, account: w.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(() => expect(w.sign).toHaveBeenCalledOnce());
+    const attemptId = w.run(() => w.records.currentRequest(ready.session.id)!.attemptId);
+    db.exec("CREATE TRIGGER refuse_decline BEFORE UPDATE OF request_status ON review_requests WHEN NEW.request_status='request_failed' BEGIN SELECT RAISE(ABORT,'synthetic decline write failure'); END");
+    reply.reject(new WalletUserRejectedError());
+    await vi.waitFor(() => expect(w.logger.error).toHaveBeenCalledWith("Wallet operation failed", { stage: "callback_record" }));
+    const prepared = await f.prepare({ kind: "reset_local_data" });
+    // While the decline is unsaved, the confirmation is refused and nothing is replaced.
+    expect((await f.confirm(prepared)).error).toMatchObject({ code: "invalid_card_input" });
+    expect(w.run(() => f.records.control().data_epoch)).toBe(0);
+    db.exec("DROP TRIGGER refuse_decline");
+    // Writing works again: the next normal read first saves the decline, which makes this preparation stale.
+    const reread = await f.read(prepared);
+    expect(w.run(() => w.records.request(attemptId))).toMatchObject({ requestStatus: "request_failed", reason: declined });
+    expect(reread.error).toBeUndefined();
+    expect(view(reread).allowedActions).toContain("settings_prepare");
+    expect(view(reread).allowedActions).not.toContain("settings_confirm");
+    // Neither the earlier response nor the re-read card can confirm the preparation made before the save.
+    expect((await f.confirm(prepared)).error).toBeDefined();
+    expect((await f.confirm(reread)).error).toBeDefined();
+    expect(w.run(() => f.records.control().data_epoch)).toBe(0);
+    // A fresh preparation applies.
+    expect(view(await f.confirm(await f.prepare({ kind: "reset_local_data" }))).result?.outcome).toBe("completed");
+    expect(w.run(() => f.records.control().data_epoch)).toBe(1);
+    expect(w.sign).toHaveBeenCalledOnce(); expect(w.submit).not.toHaveBeenCalled(); expect(w.chainRead).not.toHaveBeenCalled();
+  } finally { db.exec("DROP TRIGGER IF EXISTS refuse_decline"); db.close(); }
 });
 
 it("preserves exact completed Settings and transaction reads while an unrelated download readiness remains unwritable", async () => {

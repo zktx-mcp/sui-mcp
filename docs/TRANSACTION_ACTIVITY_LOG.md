@@ -87,6 +87,27 @@ Stored transaction rows include:
   - execution error message and structured abort location when available
   - truncation flags for capped detail lists
 
+The stored execution error message is the provider's unscreened text and stays
+in the local record as observed. Live and stored activity reads, scans,
+summaries, `analysis.failures` and local-data backup exports do not publish it.
+In reads, `executionError.message` is the neutral product message "The source
+reported an execution error. Its text is not shown." In a backup export it is
+withheld as an empty string, so a restored record never holds product text as
+if the source had said it. When a restored record is observed again, a withheld
+message neither conflicts with nor replaces the source text; two different
+source texts, or different structured facts, are still recorded as a conflict.
+Backups from earlier releases, which carry the source text as observed in this
+field, remain readable and restorable, and that text is merged as observed text.
+A release before this behavior reads the withheld form as a valid empty
+message, but treats it as different text when merging it with a later
+observation of the same transaction.
+The structured fields beside it (abort code, identifier, location, package,
+module and function) are returned as observed. Failures in `analysis.failures`
+are therefore grouped by those structured fields. Backup import validation and
+restored records are unchanged; restored records are read through the same
+public form. Parity and candidate rows of DeepBook quote reviews carry fixed
+product reasons, not the source's error text.
+
 `function_scan` is internal provenance for sent-function scans.
 
 It is not a stored function-history query, a function index, or authority to filter stored summaries by function.
@@ -195,7 +216,13 @@ When normalized details are missing or capped, use `transactionDetailAvailabilit
 
 Inspect responses can include live GraphQL detail fields for the current response.
 
-Live scan and live-summary rows point to that digest path through `detailLookup` instead of returning full `details`.
+Live scan and live-summary rows point to that digest path through `detailLookup` instead of returning full `details`. The reference carries both the `digest` and the `account` the row was read for, matching the inspect tool's `{ digest, account }` input.
+
+Coverage limitations (`scan_window_incomplete`, `sent_only_scan_not_full_account_coverage`, `scan_window_unbounded`, `unconfirmed_relation_rows_not_stored`) describe every relevant stored scan in the same read, including scans omitted from a truncated `scans` list and scans restored from a backup. The account asset timeline carries the same limitations.
+
+`unconfirmed_relation_rows_not_stored` means a relevant scan counted rows whose relation to the account was not confirmed and did not store them. It does not say how many distinct transactions, amounts or times those rows were.
+
+`scan_window_incomplete` and `coverageEvidence.incompleteScanIds` follow the recorded page lineage (`continuity.predecessorScanId`). An earlier page of a flow whose later page completed the window is not an incomplete query. An independent incomplete query, or a branch that never completed, stays incomplete. Window arithmetic is unchanged.
 
 Stored summaries return sanitized normalized details only, omit non-known party account addresses, and may include `lastScanIncompleteReason` when the last scan that touched a row had incomplete or unverified coverage.
 

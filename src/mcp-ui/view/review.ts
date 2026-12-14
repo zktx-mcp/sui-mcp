@@ -1,4 +1,5 @@
-import { receiptObservationMessages } from "../../core/session/transactionRequest.js";
+import { isInitialChainObservation, lookupFailureMessages, receiptObservationMessages } from "../../core/session/transactionRequest.js";
+import { LOCAL_SETTLEMENT_REASONS } from "../../core/session/workflowState.js";
 import type { TransactionRequest } from "../../core/session/transactionRequest.js";
 import { reviewViewSchema, closedReviewCardSchema, type ReviewView, type ClosedReviewCard } from "../../core/session/workflowView.js";
 import { section, element, row, accordion, button, mono, monoShort, timeValue } from "../../../review-app/src/ui/ui.js";
@@ -281,9 +282,25 @@ function liveReviewView(initial: CardSnapshot, initialData: ReviewView, act: (in
   } catch (error) { dispose(); throw error; }
 }
 
-function transactionFacts(request: TransactionRequest): HTMLElement {
+function transactionFacts(request: TransactionRequest, recordedMessage?: string): HTMLElement {
   const facts = section();
   facts.append(row("Transaction hash", mono(request.transactionDigest)));
+  if (request.lastObservation) {
+    const message = receiptObservationMessages[request.lastObservation.kind];
+    if (message !== recordedMessage) facts.append(row("Last saved observation", message));
+    facts.append(row("Observed at", timeValue(request.lastObservation.observedAt)));
+  }
+  if (request.lookupFailure && !request.execution) {
+    const message = lookupFailureMessages[request.lookupFailure.reason];
+    if (message !== recordedMessage) facts.append(row("Latest check", message));
+    facts.append(row("Check ended at", timeValue(request.lookupFailure.failedAt)));
+  }
+  // The request's own cause stays beside a later observation or check, which
+  // never replaces it.
+  if (request.reason && request.reason !== recordedMessage &&
+      (!request.lastObservation || request.reason !== receiptObservationMessages[request.lastObservation.kind])) {
+    facts.append(row("Request reason", request.reason));
+  }
   if (request.execution) {
     const receipt = request.execution.chainReceipt;
     const outcome = row("Result", request.execution.status === "success" ? "Transaction succeeded on Sui" : "Transaction failed on Sui");
@@ -308,9 +325,11 @@ function reviewView(snapshot: CardSnapshot, display?: CardReceiptDisplay, act?: 
       node.append(reviewedConditions(data));
       const detail = accordion("Details"); detail.body.append(reviewDetails(review, !!data.request)); node.append(detail.details);
     }
-    const label = data.observationStopped ? "Result checking stopped" : data.request ? transactionRequestLabels[data.request.requestStatus] : snapshot.reason === "cancelled" ? "Review cancelled" : snapshot.reason === "expired" ? "Review expired" : "Review ended";
+    const label = data.observationStopped ? "Result checking stopped"
+      : data.mode === "review_manage" && data.request && isInitialChainObservation(data.request.requestStatus) ? "Transaction result not confirmed"
+      : data.request ? transactionRequestLabels[data.request.requestStatus] : snapshot.reason === "cancelled" ? "Review cancelled" : snapshot.reason === "expired" ? "Review expired" : "Review ended";
     node.append(row("Status", label), element("p", "ui-note", data.result.message), row("Recorded at", timeValue(data.result.recordedAt)));
-    if (data.request) node.append(transactionFacts(data.request));
+    if (data.request) node.append(transactionFacts(data.request, data.result.message));
     return { node, dispose: () => disposePtbGraphs(node) };
   }
   const data = reviewViewSchema.parse(snapshot.data), review = data.review;
@@ -358,19 +377,38 @@ function reviewView(snapshot: CardSnapshot, display?: CardReceiptDisplay, act?: 
         : element("p", "ui-note", "The transaction graph appears when reviewed material is available."));
       const primary = proposal ? proposalFacts(proposal, checks) : reviewedConditions(data);
       let decision = element("div", "workflow-decision");
-      const status = row("Status", request ? transactionRequestLabels[request.requestStatus] : review.preparing ? "Updating review…" : reviewSessionLabels[review.status]);
+      // A known outcome whose local record is not saved yet is neither an open
+      // approval nor current chain work; the server's own decision says so.
+      const status = row("Status", request && data.requestProgress === "settlement_pending"
+        // Settlement is progress only: it says nothing about whether the
+        // wallet answered or whether the request reached it.
+        ? request.requestStatus === "awaiting_signature" ? "This approval request has ended here. Saving its outcome has not finished. A later approval will not be submitted. Nothing was submitted."
+          : "The last result check ended. Saving its outcome here has not finished."
+        : data.observationStopped && request && isInitialChainObservation(request.requestStatus)
+        ? "Result checking stopped"
+        : request?.requestStatus === "awaiting_signature" && data.approvalWindowClosed ? "Approval time ended. A later approval will not be submitted."
+        : request?.requestStatus === "awaiting_signature" && data.walletReplyChecking ? "Checking the wallet's reply. Nothing has been submitted yet."
+        : request ? transactionRequestLabels[request.requestStatus]
+          : review.preparing ? "Updating review…" : reviewSessionLabels[review.status]);
       if (!request && !proposal) status.classList.add("review-status");
       status.setAttribute("role", "status"); decision.append(status);
       if (!proposal && (!request || request.requestStatus === "awaiting_signature") && data.walletAvailability.status !== "available") decision.append(element("p", "ui-note", data.walletAvailability.message));
       if (request) {
-        if (request.lastObservation && !request.execution) decision.append(element("p", "ui-note", receiptObservationMessages[request.lastObservation.kind]));
+        if (data.lookupIssue) decision.append(element("p", "ui-error", data.lookupIssue));
+        if (request.lastObservation && !request.execution) decision.append(row("Last saved observation", receiptObservationMessages[request.lastObservation.kind]),
+          row("Observed at", timeValue(request.lastObservation.observedAt)));
         if (request.reason && (!request.lastObservation || request.reason !== receiptObservationMessages[request.lastObservation.kind])) decision.append(element("p", "ui-note", request.reason));
         if (["stopped", "request_failed"].includes(request.requestStatus)) decision.append(element("p", "ui-note", "No chain execution result has been confirmed."));
         if (data.observe && request.requestStatus === "outcome_unknown") decision.append(element("p", "ui-note", "Checking this transaction on Sui…"));
-        if (act && data.allowedActions.includes("stop_waiting")) {
-          decision.append(actionButton(request.requestStatus === "awaiting_signature" ? "Stop approval request" : "Stop checking result", { action: "stop_waiting" }));
-          decision.append(element("p", "ui-note", request.requestStatus === "awaiting_signature"
+        // The label names the one effect the server offers for this card's stop.
+        const stopEffect = data.stopEffect;
+        if (act && stopEffect && data.allowedActions.includes("stop_waiting")) {
+          decision.append(actionButton(stopEffect === "approval_wait" ? "Stop approval request"
+            : stopEffect === "card_wait" ? "Stop waiting on this card" : "Stop checking result", { action: "stop_waiting" }));
+          decision.append(element("p", "ui-note", stopEffect === "approval_wait"
             ? "This ends this approval request here. A late wallet approval will not be submitted."
+            : stopEffect === "card_wait"
+            ? "Automatic result checks are already stopped. This only ends this card's wait; a check already sent may still record its result. It does not cancel the transaction."
             : "Stopping result checks does not cancel the transaction."));
         }
         if (act && !data.observe && data.allowedActions.includes("read_result")) decision.append(actionButton("Check transaction result", { action: "read_result" }));
@@ -445,6 +483,9 @@ export const reviewRenderer = {
         (review.status === "expired")) {
       return "Ask in chat for a new transaction review.";
     }
+    // An unsettled earlier lookup or an unsaved wallet answer: this card's Check status saves it.
+    if ((data.request || snapshot?.input.attemptId) && data.nextStep.kind === "check_status" && data.nextStep.message &&
+        LOCAL_SETTLEMENT_REASONS.includes(data.nextStep.reason ?? "")) return data.nextStep.message;
     if (data.request || snapshot?.input.attemptId) return context.recoveryNeeded
       ? "Ask in chat to check the status of this same transaction request." : undefined;
     if (!review || review.plan.reviewModel) return undefined;
