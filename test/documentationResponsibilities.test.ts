@@ -91,9 +91,9 @@ describe("documentation responsibility boundaries", () => {
     }
   });
 
-  it("keeps development policy Documentation Ownership as one responsibility table", () => {
+  it("assigns separate owners to collaboration, product policy and runtime contracts", () => {
     const ownership = requiredBlock(
-      read("docs/AGENT_DEVELOPMENT_POLICY.md"),
+      read("PRODUCT.md"),
       "## Documentation Ownership",
       "## Instruction Surface Ownership"
     );
@@ -104,12 +104,13 @@ describe("documentation responsibility boundaries", () => {
     for (const documentEntry of [
       "README.md",
       "AGENTS.md",
-      "docs/AGENT_DEVELOPMENT_POLICY.md",
+      "PRODUCT.md",
       "docs/MCP_SETUP.md",
       "docs/MCP_TOOLS.md",
       "docs/AGENT_BEHAVIOR.md",
       "docs/WALLET_CONNECTION.md",
       "docs/TRANSACTION_ACTIVITY_LOG.md",
+      "docs/SIGNABLE_ADAPTER_CONTRACT.md",
       "docs/UTILITY_INDEX.md",
       "docs/LOCAL_DB_ARCHITECTURE.md",
       "docs/SDK_API.md",
@@ -119,6 +120,16 @@ describe("documentation responsibility boundaries", () => {
       ".WORK/"
     ]) {
       expect(countLiteral(ownership, `\`${documentEntry}\``), `${documentEntry} entry count`).toBe(1);
+    }
+
+    const rows = ownership.split("\n").map((line) => line.split("|").map((cell) => cell.trim()));
+    const ownerOf = (file: string) => rows.find(([, name]) => name === "`" + file + "`")?.[2];
+    expect(ownerOf("AGENTS.md")).toContain("independent judgment");
+    expect(ownerOf("PRODUCT.md")).toContain("Sui MCP product requirements");
+    expect(ownerOf("docs/MCP_TOOLS.md")).toContain("MCP API reference");
+    expect(ownerOf("docs/AGENT_BEHAVIOR.md")).toContain("Answer playbook");
+    for (const privatePath of ["AGENTS.md", "PRODUCT.md", ".WORK/"]) {
+      expect(MCP_RESOURCES.some(({path}) => path.startsWith(privatePath))).toBe(false);
     }
 
     expect(ownership).not.toMatch(/is the public first-entry document for humans and AI agents/);

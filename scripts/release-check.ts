@@ -57,6 +57,7 @@ const forbiddenPrefixes = [
   "registry/generated/",
   "submission/",
   "AGENTS.md",
+  "PRODUCT.md",
   "docs/AGENT_DEVELOPMENT_POLICY.md",
   "docs/FRONTEND_POLICY.md",
   "docs/golden-scenarios/",

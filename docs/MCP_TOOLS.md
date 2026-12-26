@@ -2025,7 +2025,7 @@ Protocol resources are not runtime registries, supported-protocol lists, live li
 
 MCP resources are runtime-facing references that connected AI clients can read.
 
-They are different from contributor-only documents such as `AGENTS.md`, `docs/AGENT_DEVELOPMENT_POLICY.md`, implementation architecture notes, utility indexes, and ignored local planning notes.
+They are different from contributor-only documents such as `AGENTS.md`, `PRODUCT.md`, implementation architecture notes, utility indexes, and ignored local planning notes.
 
 If an answer behavior must affect AI clients, it belongs in server instructions, an MCP resource, an MCP prompt, schemas, or returned evidence fields, with tests.
 

@@ -72,7 +72,7 @@ it("accepts the complete current archive and rejects missing notices, backend li
 });
 
 it.each(["submission/ethglobal-tokyo-2026/plan.md", ".WORK/session.sqlite", "dist/review-app/connect.js", "dist/review-app/settings.js", "dist/core/session/settingsSessions.js",
-  "AGENTS.md", "docs/AGENT_DEVELOPMENT_POLICY.md", "docs/FRONTEND_POLICY.md", "docs/golden-scenarios/BEHAVIOR_MATRIX.md"])("rejects the excluded archive path %s", (path) => {
+  "AGENTS.md", "PRODUCT.md", "docs/AGENT_DEVELOPMENT_POLICY.md", "docs/FRONTEND_POLICY.md", "docs/golden-scenarios/BEHAVIOR_MATRIX.md"])("rejects the excluded archive path %s", (path) => {
   expect(() => assertPackContents(pack([...archive, path]))).toThrow(path);
 });
 

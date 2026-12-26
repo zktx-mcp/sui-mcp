@@ -227,8 +227,8 @@ AI client answer behavior must be mirrored in runtime-facing instructions, resou
 Contributor references live in the source repository and are not installed MCP
 resources or product commands:
 
-- [AGENTS.md](https://github.com/zktx-mcp/sui-mcp/blob/main/AGENTS.md): root repository development contract and non-negotiable product boundaries.
-- [docs/AGENT_DEVELOPMENT_POLICY.md](https://github.com/zktx-mcp/sui-mcp/blob/main/docs/AGENT_DEVELOPMENT_POLICY.md): contributor development and review policy.
+- [AGENTS.md](https://github.com/zktx-mcp/sui-mcp/blob/main/AGENTS.md): general development contract and independent review responsibilities.
+- [PRODUCT.md](https://github.com/zktx-mcp/sui-mcp/blob/main/PRODUCT.md): Sui MCP product principles, authority limits and acceptance requirements for contributors.
 - [docs/FRONTEND_POLICY.md](https://github.com/zktx-mcp/sui-mcp/blob/main/docs/FRONTEND_POLICY.md): card frontend implementation policy.
 - [docs/golden-scenarios/INTENT_EVIDENCE_MATRIX.md](https://github.com/zktx-mcp/sui-mcp/blob/main/docs/golden-scenarios/INTENT_EVIDENCE_MATRIX.md) and [docs/golden-scenarios/BEHAVIOR_MATRIX.md](https://github.com/zktx-mcp/sui-mcp/blob/main/docs/golden-scenarios/BEHAVIOR_MATRIX.md): release-review scenarios; current tool responses define supported evidence.
 

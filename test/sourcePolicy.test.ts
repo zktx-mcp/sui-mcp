@@ -202,7 +202,6 @@ describe("source policy", () => {
 
   it("documents chain receipts as server-read execution evidence without expanding authority", () => {
     const publicAndRuntimeSurface = [
-      "AGENTS.md",
       "README.md",
       "docs/AGENT_BEHAVIOR.md",
       "docs/FRONTEND_POLICY.md",
@@ -216,20 +215,23 @@ describe("source policy", () => {
     // negative guards below.
     const publicAndRuntimeSurfaceNormalized = publicAndRuntimeSurface.replace(/\s+/g, " ");
 
-    expect(publicAndRuntimeSurface).toMatch(/checks Sui mainnet[\s\S]{0,140}independently read chain effects/i);
+    const product = readFileSync(join(process.cwd(), "PRODUCT.md"), "utf8").replace(/\s+/g, " ");
+    expect(product).toMatch(/checks Sui mainnet[\s\S]{0,140}independently read chain effects/i);
+    expect(publicAndRuntimeSurfaceNormalized).toMatch(/checks the same transaction on Sui mainnet/i);
     expect(publicAndRuntimeSurface).toMatch(/independently (read|observed|verified)[\s\S]{0,80}chain/i);
     expect(publicAndRuntimeSurface).toMatch(/never receive executable transaction bytes or signatures/i);
     expect(publicAndRuntimeSurface).toMatch(/not (?:establish )?execution guarantees[\s\S]{0,180}route quality[\s\S]{0,180}P&L/i);
-    expect(publicAndRuntimeSurfaceNormalized).not.toMatch(/server-side receipt verification against chain state/i);
-    expect(publicAndRuntimeSurfaceNormalized).not.toMatch(/receipt verification against chain state is not implemented/i);
-    expect(publicAndRuntimeSurfaceNormalized).not.toMatch(/execution receipts happen on the local review page/i);
-    expect(publicAndRuntimeSurfaceNormalized).not.toMatch(/page records the execution receipt/i);
-    expect(publicAndRuntimeSurfaceNormalized).not.toMatch(/Execution result transitions are owned by the local review-server browser flow/i);
+    for (const surface of [publicAndRuntimeSurfaceNormalized, product]) {
+      expect(surface).not.toMatch(/server-side receipt verification against chain state/i);
+      expect(surface).not.toMatch(/receipt verification against chain state is not implemented/i);
+      expect(surface).not.toMatch(/execution receipts happen on the local review page/i);
+      expect(surface).not.toMatch(/page records the execution receipt/i);
+      expect(surface).not.toMatch(/Execution result transitions are owned by the local review-server browser flow/i);
+    }
   });
 
   it("documents the internal receipt card without reviving the removed analysis page", () => {
     const rawSurface = [
-      "AGENTS.md",
       "README.md",
       "docs/AGENT_BEHAVIOR.md",
       "docs/FRONTEND_POLICY.md",
@@ -246,11 +248,14 @@ describe("source policy", () => {
     expect(publicAndRuntimeSurface).toMatch(/receipt facts (for|by)[\s\S]{0,80}digest/i);
     expect(publicAndRuntimeSurface).toMatch(/Account card/i);
     // The per-session review-execution-analysis page and its route were removed.
-    expect(publicAndRuntimeSurface).not.toMatch(/review execution analysis page/i);
-    expect(publicAndRuntimeSurface).not.toMatch(/\/review\/[^\s)]*\/analysis/);
-    expect(publicAndRuntimeSurface).not.toMatch(/all matched/i);
-    expect(publicAndRuntimeSurface).not.toMatch(/safe to sign/i);
-    expect(publicAndRuntimeSurface).not.toMatch(/ready to sign/i);
+    const product = readFileSync(join(process.cwd(), "PRODUCT.md"), "utf8").replace(/\s+/g, " ");
+    for (const surface of [publicAndRuntimeSurface, product]) {
+      expect(surface).not.toMatch(/review execution analysis page/i);
+      expect(surface).not.toMatch(/\/review\/[^\s)]*\/analysis/);
+      expect(surface).not.toMatch(/all matched/i);
+      expect(surface).not.toMatch(/safe to sign/i);
+      expect(surface).not.toMatch(/ready to sign/i);
+    }
   });
 
   it("keeps the initial MCP tool registration wrapper migration narrow", () => {
@@ -398,7 +403,7 @@ describe("source policy", () => {
     expect(source).toMatch(/docs\/LOCAL_DB_ARCHITECTURE\.md/);
     expect(source).toMatch(/docs\/SDK_API\.md/);
     expect(source).toMatch(/docs\/FRONTEND_POLICY\.md/);
-    expect(source).toMatch(/docs\/AGENT_DEVELOPMENT_POLICY\.md/);
+    expect(source).toMatch(/PRODUCT\.md/);
     expect(source).toMatch(/docs\/golden-scenarios\/INTENT_EVIDENCE_MATRIX\.md/);
     expect(source).toMatch(/docs\/golden-scenarios\/BEHAVIOR_MATRIX\.md/);
     expect(source).toMatch(/manual maintainer and developer utilities/i);
@@ -409,33 +414,31 @@ describe("source policy", () => {
 
   it("separates contributor-only rules from MCP runtime-facing agent guidance", () => {
     const agents = readFileSync(join(process.cwd(), "AGENTS.md"), "utf8");
-    const developmentPolicy = readFileSync(join(process.cwd(), "docs/AGENT_DEVELOPMENT_POLICY.md"), "utf8");
+    const productPolicy = readFileSync(join(process.cwd(), "PRODUCT.md"), "utf8");
     const agentBehavior = readFileSync(join(process.cwd(), "docs/AGENT_BEHAVIOR.md"), "utf8");
     const mcpTools = readFileSync(join(process.cwd(), "docs/MCP_TOOLS.md"), "utf8");
 
-    expect(agents).toMatch(/Detailed policy files are binding/);
-    expect(agents).toMatch(/docs\/AGENT_DEVELOPMENT_POLICY\.md/);
-    expect(developmentPolicy).toMatch(/Instruction Surface Ownership/);
-    expect(developmentPolicy).toMatch(/Development rule surfaces are for contributors and coding agents/);
-    expect(developmentPolicy).toMatch(/MCP-injected or runtime-facing agent surfaces/);
-    expect(developmentPolicy).toMatch(/clients do not reliably read them at runtime/i);
-    expect(developmentPolicy).toMatch(/When a behavior must influence AI client answers, put the actionable guidance in\s+a runtime-facing surface/);
+    expect(agents).toContain("[PRODUCT.md](PRODUCT.md)");
+    expect(productPolicy).toMatch(/Instruction Surface Ownership/);
+    expect(productPolicy).toMatch(/Development rule surfaces are for contributors and coding agents/);
+    expect(productPolicy).toMatch(/MCP-injected or runtime-facing agent surfaces/);
+    expect(productPolicy).toMatch(/clients do not\s+reliably read them at runtime/i);
+    expect(productPolicy).toMatch(/When a behavior must influence AI client answers, put the actionable guidance in\s+a runtime-facing surface/);
     expect(agents).not.toMatch(/Before answering a USD-denominated coverage, balance-total, or shortfall question, call `read_get_server_status` first/);
 
     expect(agentBehavior).toMatch(/MCP-exposed answer playbook for AI clients/);
     expect(agentBehavior).toMatch(/does not define tool schemas or field contracts/i);
-    expect(agentBehavior).toMatch(/Development rules live in `AGENTS\.md` and `docs\/AGENT_DEVELOPMENT_POLICY\.md`/);
+    expect(agentBehavior).toMatch(/Contributor policies live in `AGENTS\.md` and `PRODUCT\.md`/);
     expect(agentBehavior).toMatch(/another asset amount/);
     expect(agentBehavior).not.toMatch(/5 USDC|5 USDT/);
 
     expect(mcpTools).toMatch(/MCP resources are runtime-facing references/);
-    expect(mcpTools).toMatch(/contributor-only documents such as `AGENTS\.md`, `docs\/AGENT_DEVELOPMENT_POLICY\.md`/);
+    expect(mcpTools).toMatch(/contributor-only documents such as `AGENTS\.md`, `PRODUCT\.md`/);
     expect(mcpTools).toMatch(/Tool descriptions remain concise, literal, and instruction-free/);
   });
 
   it("keeps first-reader documentation guidance and USD answer fields plain", () => {
-    const agents = readFileSync(join(process.cwd(), "AGENTS.md"), "utf8");
-    const developmentPolicy = readFileSync(join(process.cwd(), "docs/AGENT_DEVELOPMENT_POLICY.md"), "utf8");
+    const productPolicy = readFileSync(join(process.cwd(), "PRODUCT.md"), "utf8");
     const runtimeFacingSource = [
       "README.md",
       "docs/AGENT_BEHAVIOR.md",
@@ -446,17 +449,16 @@ describe("source policy", () => {
       .map((file) => readFileSync(join(process.cwd(), file), "utf8"))
       .join("\n");
 
-    expect(agents).toMatch(/Required Detailed Policies/);
-    expect(developmentPolicy).toMatch(/third-party reader with no Sui MCP\s+background/);
-    expect(developmentPolicy).toMatch(/Do not introduce project-specific\s+terms, internal shorthand, or product labels/);
-    expect(developmentPolicy).toMatch(/define it in plain\s+language at first use/);
-    expect(developmentPolicy).toMatch(/MCP API Response Clarity/);
-    expect(developmentPolicy).toMatch(/Design and review MCP API responses as standalone evidence/);
-    expect(developmentPolicy).toMatch(/what question or operation this response can support/);
-    expect(developmentPolicy).toMatch(/which returned fields may be used in a user-facing answer/);
-    expect(developmentPolicy).toMatch(/Keep API responsibilities isolated/);
-    expect(developmentPolicy).toMatch(/Cross-tool references are allowed only as explicit follow-up guidance/);
-    expect(developmentPolicy).toMatch(/the response can be misunderstood after being copied without surrounding\s+documentation/);
+    expect(productPolicy).toMatch(/third-party reader with no Sui MCP\s+background/);
+    expect(productPolicy).toMatch(/Do not introduce project-specific\s+terms, internal shorthand, or product labels/);
+    expect(productPolicy).toMatch(/define it in plain\s+language at first use/);
+    expect(productPolicy).toMatch(/MCP API Response Clarity/);
+    expect(productPolicy).toMatch(/Design and review MCP API responses as standalone evidence/);
+    expect(productPolicy).toMatch(/what question or operation this response can support/);
+    expect(productPolicy).toMatch(/which returned fields may be used in a user-facing answer/);
+    expect(productPolicy).toMatch(/Keep API responsibilities isolated/);
+    expect(productPolicy).toMatch(/Cross-tool references are allowed only as explicit follow-up guidance/);
+    expect(productPolicy).toMatch(/the response can be misunderstood after being copied without surrounding\s+documentation/);
     expect(runtimeFacingSource).toMatch(/responseSummary\.amountsUsedForAnswer/);
     expect(runtimeFacingSource).toMatch(/responseSummary\.separateQuoteOutputs/);
     expect(runtimeFacingSource).toMatch(/responseSummary\.answerCompleteness/);
@@ -577,12 +579,11 @@ describe("source policy", () => {
   });
 
   it("keeps numeric unit policy explicit and forbids decimals inference guidance", () => {
-    const agents = readFileSync(join(process.cwd(), "AGENTS.md"), "utf8");
-    const developmentPolicy = readFileSync(join(process.cwd(), "docs/AGENT_DEVELOPMENT_POLICY.md"), "utf8");
-    expect(agents).toMatch(/Numeric, Financial, And Protocol Rules/);
-    expect(developmentPolicy).toMatch(/Numeric and unit safety/);
-    expect(developmentPolicy).toMatch(/Do not infer token decimals from token symbols/);
-    expect(developmentPolicy).toMatch(/Do not use floating\s+point `number` arithmetic for token balances or signable quantities/);
+    const productPolicy = readFileSync(join(process.cwd(), "PRODUCT.md"), "utf8");
+    expect(productPolicy).toMatch(/Numeric, Financial, And Protocol Honesty/);
+    expect(productPolicy).toMatch(/Numeric and unit safety/);
+    expect(productPolicy).toMatch(/Do not infer token decimals from token symbols/);
+    expect(productPolicy).toMatch(/Do not use floating\s+point `number` arithmetic for token balances or signable quantities/);
 
     const docs = [
       "docs/AGENT_BEHAVIOR.md",
@@ -1150,7 +1151,7 @@ describe("source policy", () => {
       .join("\n");
     expect(source).toMatch(/Do not add adapters,\s+registry entries, or MCP tools from this note alone/i);
 
-    const agentContract = readFileSync(join(process.cwd(), "AGENTS.md"), "utf8");
+    const agentContract = readFileSync(join(process.cwd(), "PRODUCT.md"), "utf8");
     expect(agentContract).toMatch(/Existing transaction-activity classifier research notes may name protocols only/i);
     expect(agentContract).toMatch(/implemented `compact\.protocolMatches` evidence boundary/);
     expect(agentContract).toMatch(/must not be copied into runtime guidance, MCP resources, roadmap labels, product\s+copy/i);

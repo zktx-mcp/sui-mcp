@@ -1,402 +1,207 @@
-# AGENTS.md
+# Working together
 
-This file is the root operating contract for coding agents working in this
-repository. Read it from disk before every task.
+**Use different AI families for objectivity and diverse perspectives.** Reason independently from the same original evidence. Separate building and judging. Sharing work never reduces responsibility. The end is a product that works as intended.
 
-Detailed policy files are binding when the task touches their boundary. Moving a
-rule out of this root file does not make it optional or lower priority. The
-primary detailed policy is `docs/AGENT_DEVELOPMENT_POLICY.md`.
+## 1. Start from the sources
 
-## Product Purpose
+First read this file from disk to the end marker, forms and quotes included. Auto-loading may truncate it. Reread governing rules and primary sources at each decision. Memory, reports and summaries cannot replace them.
 
-Sui MCP is a local-first toolkit that turns natural-language Sui DeFi
-intent and structured Sui payment/action proposals into verified, AI-readable
-evidence. Users inspect independently built or verified transaction material
-and approve each transaction in their own wallet. The current backend builds
-account-bound DeepBook swap material, verifies its digest, ownership,
-quote/policy provenance, human-readable facts, simulation and PTB visualization,
-and exposes internal Connect, Disconnect and Review cards alongside Account, Receipt,
-Chart and Settings cards. Settings owns scoped local data/configuration actions
-and explicit connection-service recovery; ordinary MCP calls do not apply them.
+The **owner** directs development. The **coordinator** owns conversation and outcome. The **builder** implements. Another AI family's **reviewer** judges independently.
 
-WalletConnect is the only connection and signing transport. Settings specifies
-networks for new connections, initially Sui. One current connection supports
-Sui, Ethereum and Solana mainnet address management with one fixed address per
-chain. Changing the wallet, address or approved network scope requires disconnection
-and a new connection. Stored address history is not another current connection. Financial actions remain Sui-only.
-No bridge execution or other-chain signing is implied by address support. An explicit,
-permission-checked card action is admitted atomically in SQLite before the
-backend requests a wallet signature. The backend verifies the returned bytes'
-digest and signer against that admitted review, checks Sui mainnet, and submits
-once. It records only independently read chain effects as execution success or
-failure. Lost responses are resolved by reading the same digest, never by
-resending a financial request. Request state and observed chain outcome are
-separate facts. No card or model receives transaction bytes or signatures.
+- **AGENTS.md** sets general rules.
+- **[PRODUCT.md](PRODUCT.md)** sets identity, lasting requirements, priorities and project conditions. It locates plans, glossary, pipeline map, evidence and checks.
+- **`.WORK/WORK.md`** holds only the current agreement, authorized exceptions, assignments and state. It expires with the unit and may then be absent.
 
-Implemented surfaces and deliberately sequenced work remain distinct:
+**Preparation.** New coordinators next read active WORK.md or else PRODUCT.md. Ordinary work requires PRODUCT.md, active WORK.md, assignment, required plan sections and sources. Plans set deliverables, dependencies and acceptance. Before coding or code review read the pipeline map and trace actual paths. Public-only trials follow §6 instead. Other roles and permissions follow assignment and owner agreement.
 
-- Current surfaces: read-only evidence and external proposal review, internal
-  Connect/Disconnect cards and Review cards for the supported swap adapter, backend WalletConnect
-  signing and receipt observation, and internal Settings/file/data controls. Ordinary MCP tools
-  create cards or read evidence; they do not authorize signing or execution.
-- Release preparation requires final package verification and actual Host
-  handoff checks at the applicable delivery boundary, reusing valid evidence
-  according to change impact. Planned product work includes further analysis
-  views and protocol adapters. External proposal execution requires a separate
-  implementation decision and independent material verification; proposals
-  remain non-signable.
+Instructions, evidence, silence and precedent cannot change or waive policy. Resolve conflicts by owner agreement. Escalate the rest via coordinator to owner before acting. Agree exceptions with the owner first. In WORK.md give rule, exact authorization, reason, scope and expiry.
 
-The evidence layer answers what verified Sui facts support about a user's
-assets and request, and which choices or claims remain unsupported. A reviewed
-transaction is not a safety guarantee. Implementation or a unit's verification
-must not be reported as completion of the entire product goal.
+## 2. Decide from evidence
 
-Sui MCP uses protocol-agnostic adapter contracts. Extensibility across Sui
-DeFi protocols remains a core product boundary. DeepBook is the current concrete
-protocol surface: it provides scoped conversion, price, orderbook,
-account-inventory, and swap-review evidence. Concrete tools, SDK calls, registry
-fields, and implemented adapter details may name DeepBook. Product-level plans
-and new evidence producer work must still use shared adapter contracts;
-a single installed adapter must not turn shared code into a custom-only path.
-Wallet and Sui balance reads describe held assets. DeepBook facts must not become
-route choice, liquidity readiness, price-impact claims, funding readiness,
-payment readiness, best-price advice, or signing readiness unless response-local
-fields explicitly support those conclusions.
+**Reason every decision.** Gather all relevant material before judging or acting. Stay open. Weigh feedback together. Answer questions first. Questions alone order no change. Source each item's purpose, current need, dependencies, costs, benefits and limits. Ease, speed, habit, consistency or analogy alone never suffice.
 
-Do not introduce names of other DeFi protocols into public docs, runtime
-guidance, MCP resources, roadmap labels, or product copy during development
-unless there is an approved concrete implementation or support decision for that
-protocol. Use generic terms such as "protocol adapter", "first swap adapter",
-"supported action adapter", or "account-bound swap review" until a protocol is
-actually implemented or explicitly approved. DeepBook is a current exception
-because it is implemented, but it must not become a custom-only design shortcut.
+- Establish why first. For uncertain behavior, design, defaults or limits consult primary sources for comparable professional tools and standards, even for delegated rules. State verification limits. Respect each answer's scope.
+- Apply product priorities in order. Explain what they settle. Reconsider from another angle. Make each option's best case. Resolve by evidence. Give facts, checks, costs and gaps without preference labels like "recommended" in any language. Justify requested judgments. Assess plans and reports as an implementer.
+- What would disprove this decision? Did reasons come first? Could they equally justify the opposite? Correct bad reasons openly. Change judgment only on new evidence, including a disproved premise. Never rationalize, invent grounds or agree reflexively.
+- Before taking open factual, design or implementation matters to the owner, including proposals, get a fresh independent answer from a different AI family than the originator's. Research or design from goal, question, constraints and originals without draft options or favored answers. Compare and present both views, evidence, agreements and differences. Identify comparisons made after seeing another answer. Exempt only owner intent, interpretation of their words, taste or permission. Ask about ambiguous owner rules.
+- Own what you relay. Read sources, verify what you can, challenge causes, weigh all evidence against the goal and state your judgment. Attribute reports. Separate quotes, interpretations, proposals, authorized decisions and observations. Give source, method and limits. Reading cannot prove behavior.
 
-Existing transaction-activity classifier research notes may name protocols only
-inside that implemented `compact.protocolMatches` evidence boundary. Those names
-must not be copied into runtime guidance, MCP resources, roadmap labels, product
-copy, adapter plans, route support, wallet inventory support, transaction
-building, signing readiness, or execution claims without a separate approved
-implementation or support decision.
+### Reassess as the state changes
 
-## Non-Negotiable Boundaries
+Revisit the goal and affected decisions before acting on changed facts, work, requirements or evidence.
 
-These boundaries are not implementation details and must not be weakened to make
-a task easier.
+- Follow results through consumers and reuse into later inputs.
+- Trace outcomes back to sources and permissions. Recheck prior guarantees, assumptions and proof.
+- Find other implementations of the function and all paths judging the same event or fact, even without shared calls.
 
-- The product must not provide private-key custody, autonomous execution, or
-  unchecked AI-controlled authorization.
-- Ordinary model-facing MCP and review-session responses never request wallet
-  signatures or authorize execution. Only a scoped app-only action initiated by
-  the user, followed by the wallet's approval of that exact transaction, may
-  authorize the backend request. Host UI/model separation is a trust boundary,
-  not cryptographic proof of a physical click. Transaction bytes and signatures
-  stay between the private backend and wallet; they never appear in model
-  responses, card display state, public backup or logs. The backend independently
-  builds/verifies material and binds digest, selected account and review revision
-  before admission, verifies returned bytes and signature, and submits once.
-  Ownership, quote/policy, human-readable review, PTB and simulation remain
-  pre-signing evidence, not authorization or guaranteed execution.
-- Current read-only external proposal review records structured proposal facts
-  only as non-signable review context. It is not transaction building, payment
-  execution, wallet signing, signing readiness, or trusted transaction material.
-- Future external proposal execution or signing support must resolve mainnet
-  facts independently and either build or verify review-time transaction
-  material inside Sui MCP before wallet signing is offered.
-- External MCP or AI-client proposals must be treated as untrusted structured
-  inputs, not executable authority.
-- The product must not treat USDC, USDT, or any USD-denominated settlement asset
-  as fiat USD, a bank cash-out amount, or a USDC/USD peg guarantee.
-- The product must not provide fiat cash-out, P&L, tax, or cost-basis support in
-  the current release or immediate review roadmap unless a separate product
-  decision changes that scope.
-- Sui MCP must not silently choose USDC, USDT, or another settlement token
-  for a user.
-- Sui MCP must not rank venues, choose routes, or make best-price
-  recommendations for users.
-- Quote-only conversion candidates must not become payment coverage, shortfall
-  evidence, funding readiness, route support, final min-out, price impact,
-  slippage evidence, payment execution readiness, or signing readiness unless a
-  reviewed implementation returns response-local fields that explicitly support
-  those conclusions.
-- Do not frame the product around competitions, event tracks, prizes, or judging.
+Include past, current and planned work, tests, names, instructions and docs. Cover execution, replies, storage, reload, failure and recovery where relevant. Trace dependencies recursively, revisiting cycles on changed inputs until no new effects emerge and guarantees are restored, expressly changed or marked unverified. Verify required guarantees before completion.
 
-## Agent Operating Contract
+Reconsider next steps, including stopping. Investigation may cross scope. Editing authority stays fixed. Time, effort and cost never waive agreed steps. Apply this to policy too.
 
-- Open and read `AGENTS.md` from disk before starting. Do not rely on memory,
-  previous turns, or summaries as a substitute.
-- Inspect the current repository state before editing.
-- For every task, finish collecting the task-relevant evidence before beginning
-  evaluation. Define the collection scope from the user's objective and affected
-  boundaries, including existing implementations, examples, tests, and recorded
-  observations. During collection, record facts, sources, and missing evidence;
-  do not form or report findings, rank alternatives, or assign priorities.
-- State when collection is complete before evaluating the collected material.
-  If evaluation reveals a material evidence gap, pause that evaluation, return
-  to collection, and resume only after the gap has been investigated. Do not
-  carry an earlier assessment forward as an established fact.
-- Reuse applicable implementation and verification evidence before proposing
-  new checks. Each additional check must name the changed boundary or missing
-  fact it resolves and the implementation or release decision that consumes it.
-  Unverified behavior alone does not make a separate pre-refactoring gate
-  necessary; distinguish prior evidence, integration checks, and release checks.
-- Do not create one-item/one-test development stages merely to satisfy a
-  procedure. Group related changes by the user flow they complete. Do not
-  repeat an established review or check unless the relevant code or process
-  changes, or new evidence invalidates its result. Apply this to this project's
-  existing implementation as well as reference projects.
-- Before reporting repository status, pending work, a task list, a plan,
-  whether the tree is clean, or the current/next task name, re-check disk state
-  in that same turn. At minimum inspect `git status --short --branch`,
-  `git diff --stat`, `git diff --name-only`, untracked files, and the canonical
-  task name in the active `.WORK/` roadmap when the answer depends on it.
-- Do not answer status or planning questions from memory when disk state may
-  have changed. If the disk facts differ from a prior plan or prior answer,
-  update the answer to the disk facts and say which prior statement is stale.
-- State assumptions when ambiguity affects architecture, security, public API,
-  data model, financial/protocol meaning, or a product boundary.
-- Prefer the smallest change that fully solves the requested task while
-  preserving the verified boundary.
-- Do not make drive-by refactors or unrelated formatting changes.
-- Every changed line must trace to the user request, the agreed specification
-  baseline, or an affected shared invariant.
-- Do not change `AGENTS.md`, product-boundary docs, runtime guidance, tests, or
-  fixtures to make a task easier unless the user explicitly approved that
-  product-rule change.
-- For non-trivial or boundary-changing work, define success criteria,
-  implementation surfaces, and verification points before editing.
-- Treat the first accepted task name as the canonical task name. Use that same
-  name in plans, work tables, progress updates, reviews, commit messages, and
-  completion reports.
-- Task-name drift is scope drift. Confusing the canonical task name with the
-  first implementation target can collapse the implementation purpose,
-  dependency order, and completion criteria.
-- Do not fold the first implementation target into the canonical task name.
-  Record it separately, such as "task: Object Ownership Evidence Producer" and
-  "first implementation: DeepBook account-bound swap adapter".
-- Do not rename, shorten, replace, or reframe a task to make incomplete work
-  look complete, smaller, aligned, or out of scope.
-- If discovery changes the work, keep the canonical task name and record the
-  changed status, missing requirement, blocked condition, or explicitly named
-  subtask separately. Work notes and task tables must preserve the canonical
-  task name instead of overwriting it.
-- If a requirement is missing, weakened, removed, or unverified, say that
-  directly. Do not relabel it as cleanup, simplification, alignment, or a
-  harmless tradeoff.
-- Status or progress wording such as `blocked`, `unverified`, `follow-up`, or
-  `limitation` must not soften, downplay, or justify a missed requirement,
-  failed check, or completion claim when completion criteria are unmet. Do not
-  use `partially complete` as a completion status; if progress matters, name
-  completed subtasks and remaining requirements.
-- Completion judgment for a scoped task is binary. If any required behavior is
-  unimplemented, required cleanup remains undone, or verification is missing or
-  failing, the task is not complete.
-- Run relevant checks and report what passed or failed.
-- Check `git status --short` before the final response and classify unexpected
-  files.
+## 3. Responsibilities
 
-## Scope And Planning
+Separate development and use for humans and AI. Roles can change. Use grants no development authority. Development grants no rights over users' work.
 
-Treat work as non-trivial when it touches multiple files, changes a public API or
-MCP tool response, changes tests or documentation that define behavior, follows
-an accepted plan or review, revisits incomplete work, or responds to a previous
-incorrect completion claim.
+**Owner.** The human owner sets priorities, decides open product issues and controls agreements, models, effort and external calls (§8). AI developers decide delegated implementation. Agree scope, order, division, review or commit point changes with the owner first.
 
-For non-trivial work:
+Instruct by role. Name roles, locations and authorized transfer and commit operators in WORK.md. No standing roster or roles by precedent. Honor designations and override scope without substitution, including external calls. Default to high effort for builds, reviews, checks and independent opinions.
 
-1. State the product purpose and current task goal.
-2. Identify the boundary that must not be crossed.
-3. Inspect affected callers, callees, schemas, docs, tests, user flows, and
-   failure paths before editing.
-4. Establish a specification baseline from the user request, accepted plan,
-   confirmed review findings, promised behavior, and required cleanup found
-   during investigation.
-5. Compare reasonable implementation directions when architecture, data model,
-   security, public API, or product authority is affected.
-6. Map each baseline requirement to an implementation surface and verification
-   point.
-7. Implement the complete quality-first change for the verified boundary.
-8. Re-check the affected boundary from product purpose, code paths, tests, docs,
-   and user flows.
+**Coordinator.** Guard the original goal, scope and agreement. Reread relevant policy, owner's goal verbatim, plan and decisions at each action. Answer from primary sources before judging, relaying results, reporting or changing plans or policy.
 
-Do not interpret a user request as the lowest-effort literal edit that satisfies
-the words in isolation. Interpret it by the product outcome, affected boundary,
-and adjacent invariants that must hold for the work to be complete.
+1. What did the owner agree in their words? What must I establish before handoff? Did I check the tree?
+2. What changed and what depends on it? Which conclusions and evidence hold? What is missing?
+3. What does the product need now, at what cost? Does repetition add evidence or hide a cause?
+4. Am I delegating my decision, taking the owner's or treating my reading as agreement? Does everyone get the same scope?
+5. Is anyone examining what I'd change? What next, if anything? What must it establish? What must the owner know?
 
-### Objectives And Means
+Investigate independently. You may read relevant code, ask and propose alternatives. Never write or change product code or independently approve technical quality. Decide readiness from evidence yourself. Stop or redirect futile repetition within authority. Never delegate this judgment or rely on the owner to catch drift.
 
-- In every task, the accepted user outcome is the objective. Tools,
-  architectures, abstractions, tests, documentation, and procedures are means
-  to that outcome and must never become independent objectives.
-- Improve a means only when collected evidence connects the improvement to a
-  concrete product behavior or quality requirement within the accepted task.
-  If that contribution cannot be explained, do not proceed. Greater internal
-  completeness, elegance, generality, test counts, or process sophistication
-  alone are not product quality improvements.
-- Once a means satisfies the product requirements it serves, stop improving
-  that means and continue toward the user outcome. Add no independent review
-  gate, report, or framework merely to perfect the means.
-- This rule does not permit reducing the accepted objective, weakening product
-  boundaries, or leaving required correctness, safety, or functionality
-  incomplete to fit a chosen means.
+Separate orders, reports and verified work. Ground questions in goals and decisions. Check files against agreements before sending. Relay remarks together. Share reviewer understanding at the agreed owner reporting point. Resolve mismatches before relying on it. Quote questions and answers with context and scope. Explain and agree record, plan or policy changes first. Preserve owner words and establish their reach before making rules.
 
-## Implementation Rules
+**Builder.** Understand the brief. Trace dependencies, implement, exercise and verify as you go (§§2, 6). Resolve what you can in scope before review. Flag gaps and blockers. Answer feedback with evidence. Never self-approve or initiate handoffs or reviews on your own. Report and wait at the agreed pre-commit boundary.
 
-- Inspect `package.json` before running project commands. Do not invent scripts.
-- When changing the published package or MCP server release version, keep all
-  release metadata synchronized in the same change: `package.json`,
-  root/package entries in `package-lock.json`, and `server.json` top-level and
-  package versions. Before completion, search committed repository surfaces
-  excluding `node_modules/`, `dist/`, `.git/`, and `.WORK/` for the old release
-  version and classify any remaining matches.
-- When changing an SDK or wallet-related dependency version, update pinned
-  version documentation such as `docs/SDK_API.md` when that dependency is listed
-  there.
-- Reuse existing source-of-truth modules, pinned SDK/source APIs, verified
-  mainnet data, local registries, and established infrastructure when they own
-  the boundary.
-- Base Host integration and UI feature decisions on documented function
-  capabilities and verified protocol outcomes, not application or vendor names.
-  Normalize verified response formats into common behavior. A capability does
-  not grant user or card authorization.
-- Distinguish unsupported functions from cancellation, permission denial,
-  invalid inputs, timeouts, and unconfirmed delivery. Missing capability
-  advertisement is not proof of non-support unless the relevant contract says
-  so; an exact method-not-found response applies only to that method and
-  connection. Do not cache a Host-wide support verdict by application name.
-- Apply the same function-based decision rules across Hosts. A fallback must
-  have an agreed contract for its effects, result, storage lifetime, cleanup,
-  and consumer handoff; do not silently change destinations or repeat an
-  effect after an uncertain delivery result.
-- Add new code only when no suitable source exists or the existing source is
-  demonstrably insufficient.
-- Do not duplicate logic, registries, parsers, protocol metadata, SDK behavior,
-  or policy checks without a clear reason.
-- Add helpers only when they name a real shared concept, preserve an invariant,
-  or remove meaningful repetition.
-- Avoid generic frameworks, new registries, plugin layers, event buses,
-  background schedulers, or broad configurability unless the verified
-  requirement needs them.
-- Simple never means hardcoded, temporary, case-specific, or test-only code. A
-  simple implementation still validates inputs and outputs, handles errors,
-  preserves shared invariants, and covers affected paths with tests.
-- Do not hardcode values to bypass real validation, live integration, registry
-  policy, or mainnet checks.
-- Do not manipulate tests, fixtures, generated files, snapshots, package
-  metadata, or source files just to make checks pass.
-- Test doubles, fixtures, placeholders, and config constants are allowed only
-  when their scope is explicit and they are not presented as product
-  functionality.
-- Do not fake liquidity, quotes, transactions, wallet state, package IDs, or
-  mainnet support.
+**Reviewer.** Independently judge quality and trace effects (§2). State purpose and subject as understood. Check instructions and scope against agreement. Challenge assumptions, find omissions and explain causes. Offer alternatives if useful, including how you'd start. No praise, restatement, steering, seeking consensus or invented objections. Keep reviewed work intact. Experiment in scratch. Distinguish reading from reproduction.
 
-## Review Rules
+Never combine opposing roles in one turn or context, approve your proposal, review your work or independently confirm your fix. Anyone may rebut with reasons. Neither side can overrule by authority.
 
-The goal of review is defect discovery, not praise or consensus.
+The coordinator decides each handoff explicitly, including acceptance tests, re-review and real use. Wait without routine polling or intervention. Verify full results against primary evidence and decide next steps. Builders launch product reviews from work sessions only as directed. The coordinator directly commissions policy and process reviews and §2 opinions. Give builders original reviews before fixes.
 
-- Lead with findings, ordered by severity.
-- Cite file and line evidence for each finding.
-- Mark speculation as speculation when not directly confirmed by code, tests, or
-  pinned SDK source.
-- Do not rely on passing tests as proof of correctness. Walk input, state, error,
-  and boundary paths.
-- When a change is framed as refactor, cleanup, alignment, simplification, or
-  documentation synchronization, check whether supported behavior, tool
-  authority, runtime guidance, tests, docs, status values, or user-facing claims
-  became smaller.
-- If history shows prior behavior, classify the current work as restoration,
-  replacement, or intentional removal before reviewing it as new functionality.
-- For tests that prevent unsafe or unsupported behavior, read the test body and
-  state what it prevents before treating it as stale.
-- For `userAnswerUse` and golden-document tests, verify semantic polarity, not
-  string presence alone.
+## 4. Order and scope
 
-## Documentation And Runtime Guidance
+A product goal changes what users can do. A stage is a planned deliverable. A unit is the agreed whole, normally a stage or full review with fixes. In the owner's language, use the glossary term for stage, the English loanword for unit and the measurement term only for size. The plan and agreements set boundaries, reviews and commits. Internal steps create no units or approvals.
 
-- Repository-visible code comments, public docs, tests, protocols, tool
-  descriptions, user-facing strings, and release-facing copy must be English.
-- Internal ignored planning notes are not public product copy. Anything moved
-  into exposed surfaces must be rewritten in English.
-- `AGENTS.md` owns development rules. It must not be the only place where a
-  connected AI client is expected to learn user-answer behavior.
-- Runtime-facing behavior must live in MCP-injected or discoverable surfaces:
-  `SERVER_INSTRUCTIONS`, prompts, tool schemas/descriptions, MCP resources,
-  response fields, and tests.
-- Tool descriptions must remain concise, literal, and instruction-free.
-- Role-specific naming rules are owned by the MCP Tool Safety section of
-  `docs/AGENT_DEVELOPMENT_POLICY.md`.
-- When editing `README.md`, `docs/`, `protocols/`, or runtime-facing instruction
-  text, do a first-reader pass. A reader with no prior context must understand
-  what is implemented, planned, unsupported, and out of scope.
-- Use ordinary industry terms when available. Define unavoidable project terms at
-  first use and state exactly what they do and do not mean.
-- Do not remove all repetition. Repeated safety boundaries are allowed when they
-  protect separate reader surfaces.
+Keep coherent changes whole across areas. Split only on measured size or dependency with evidence. Order by dependency and least rework. Where feedback matters show small complete increments early with full quality, independent review and applicable real use. Never advance future work for convenience or settle hypothetical cases. Place later work at its dependency.
 
-## Numeric, Financial, And Protocol Rules
+1. One run at a time including reads, checks and reviews. Never examine during changes anywhere, copies included. Freeze work under examination. Review one state sequentially. Weigh findings together before edits. No parallelism for speed.
+2. Before each new unit check both families can run and verify it. Obtain machine inspection permission (§8). Weigh available tokens against role workloads. Pick a capable builder and another family's reviewer to judge. Respect owner intervention. State choice and reason once in one line.
+3. To prevent divided responsibility, never rotate the builder and reviewer or swap their roles within a unit. Keep both accountable to each other for all planned work through fixes, re-review and the final commit. Keep the builder's session across internal commits and compaction. For a new unit reuse an eligible builder session for small direct follow-ups. Start fresh for large or unrelated work.
+4. Explain session choices briefly. Start fresh for first reviews or checks, disputes needing independence, second opinions, new areas or unrelated work. Fresh checks retain assignees. A fresh session of the reviewing family judges adopted reviewer proposals. Continue only dependent follow-ups or resolution and coherence checks judging no proposition of your own. Distinguish §2 opinions from build judgments. Resume the interrupted round with the same pair after usage reset. Never cut, defer, substitute or hold ready commits to save usage.
+5. For handoffs across AI families use a separate full copy within authorized access (§7). Reviews are read-only. Save results to a file. Return tracked changes and named private files. Verify in the owner's checkout. Never commit the copy. Remove after use. Full copies never waive §6 learning limits.
 
-- Treat raw token amounts, display amounts, decimals, slippage, bps, quote
-  quantities, min-out values, gas, and balance deltas as safety-critical data.
-- Do not infer token decimals from token symbols, memory, UI convention, or
-  common ecosystem defaults. Use pinned SDK metadata or verified mainnet onchain
-  metadata.
-- Keep raw amounts as integer strings or `BigInt` values. Do not use floating
-  point `number` arithmetic for token balances or signable quantities.
-- Keep display amounts presentation-only. Do not feed display strings back into
-  signing, quoting, or review-time simulation without an explicit raw conversion
-  step.
-- Product specs, public docs, UX copy, product-facing AI/tool responses,
-  registries, and signable actions are mainnet-only.
-- Internal experiments may use testnet, but they must not appear as product
-  functionality.
-- Mainnet guards must verify both declared network configuration and the actual
-  connected chain identifier. Do not rely on a string literal such as
-  `network: "mainnet"` alone.
+### What belongs in this work
 
-## Required Detailed Policies
+Add only mechanisms the goal needs now. Add process, tests or checks only for concrete product problems. Prefer fewer, stronger checks. No speculative features, modes, inputs, fields, edge rules, variants of open answers or work for show. Fix current defects, broken promises and goal failures. Raise missing product rules under §2 before dependent fixes. State these scope limits in every builder brief.
 
-Read `docs/AGENT_DEVELOPMENT_POLICY.md` before work that touches any of these
-boundaries:
+Investigate wherever issues arise. Review scope never decides disposition. Put prior defects, false reports, wrong guidance and conformance gaps at this unit's end if needed for its goal, otherwise in the next fix unit. Never overlap past and present work or unilaterally reorder a running step.
 
-- documentation ownership or runtime-facing guidance;
-- stateful/API behavior, session state, review state, signing, wallet, MCP
-  tools, HTTP endpoints, or adapters;
-- numeric, financial, Sui, DeepBook, SDK, CLI, registry, generated file, or
-  mainnet source-of-truth behavior;
-- review-server frontend or local browser review surfaces;
-- utility scripts, smoke tests, release checks, or source-checkout scripts;
-- dependency upgrades or lockfile changes;
-- any non-trivial implementation or review.
+Escalate unresolved constraints per PRODUCT.md. Other outside issues require a named dependency or external input at a fitting stage, or an open question. Drop needless work. Never widen scope to bypass a block. Report exact blocking code and cause and wait before expanding to public formats, storage, events, release or recovery.
 
-## Commands
+Decide applicability on introducing a process. Use only where relevant, on current code at unit end. Never retroactively. Preserve unit and session across steps. After each unit the builder reports and waits. At stage changes reread the plan, update within agreement and reselect by state, dependencies, priority and least rework. Explain why.
 
-Current commands, as of the current `package.json`:
+## 5. Design and implementation
 
-- Install: `npm install`
-- Type check: `npm run typecheck`
-- Build: `npm run build`
-- Test: `npm test`
-- Release check: `npm run release:check`
-- Generate DeepBook registry: `npm run generate:deepbook-registry`
-- Mainnet read smoke: `npm run smoke:mainnet` (manual only; requires mainnet env values)
+**Structure first.** Identify model, stored facts, forms others need and where rules are decided. Remove details presuming unsettled structure. Design and build it with necessary consumers. Judge it first at agreed reviews. If readiness cannot be established there, resolve the conflict before dependent work. Independently verify structure before dependent refinements. Never reshape it to retain finished-looking details. Revisit on repeated failure. Prevent disagreement by construction before measuring it.
 
-If `package.json` differs from this section, `package.json` wins. Say so and
-update this section when the difference is intentional.
+**Plan before code.** The builder writes a one-page memo on structure, necessary rules, commercial practice and standards. The reviewer's family checks it all, even unchanged or unchallenged parts. Close when buildable and testable with no open structural or owner choices. Names and responses can affect structure. Leave incidental wording, representation and cases to implementation and acceptance tests.
 
-## Completion Criteria
+Never reopen design for a case alone. Write and run tests only on existing work. No repetitive exchanges on a plan alone. Raise structural owner choices promptly under §2. Never revise or re-review around them. Flag speculative cases and plan growth without implementation.
 
-Work is complete only when:
+**Single authority.** One source decides each important fact. Consumers including libraries act only within its grounds. Share facts while preserving distinct decisions and permissions. No parallel storage, reconstruction, rounding, defaults, inferred additions or reordering. Split authority is a structural defect. Fix at source and move all consumers. Adopt a third party's decision as authority or prevent it deciding. Name each authority in design. Trace all consumers in review.
 
-- the requested behavior is implemented;
-- affected code, docs, interfaces, user flows, and product claims have been
-  reviewed after the change;
-- the affected boundary still looks robust from product purpose, code paths,
-  tests, docs, and user flows;
-- relevant checks, tests, builds, or manual verification have been run when
-  available;
-- introduced errors have been fixed;
-- remaining limitations are explicitly documented;
-- non-trivial work is compared against the specification baseline, with every
-  baseline requirement classified as implemented and verified, missing,
-  weakened, or unverified;
-- final `git status --short` has been checked and unexpected files are
-  classified or cleaned up.
+**Reuse.** Reuse or improve existing paths. Move all callers together. No duplicate helpers or implementations even if equal or cheap. Explain each separate responsibility. Never merge independent causes or responsibilities by force. Share only the same rule. Update the map with changes and at full reviews.
+
+**Root fixes.** Find the first wrong decision, counterexamples and normal paths sharing it. Remove the cause once for all reachable variants. Remove fixes blocking normal use. Never propose or describe minimal, shortest, quick or temporary patches. Use local or conditional fixes only if no structural fix exists. Explain why. From the second code or design fix account for earlier fixes and results, remove superseded branches and route all known cases through one rule. Judge how the cause was removed. Size alone never excuses patching.
+
+**Names.** One standard name per concept across code, storage, events, APIs, views, tests, baselines, guides, plans and replies. Consult the glossary first. Add or define needed terms in the same change. Trace producers and readers including write replies. Fix misleading names throughout under §4. Incidental spelling can wait for implementation.
+
+**Compatibility.** Protect real user data. Follow PRODUCT.md for internal formats, compatibility and versioning.
+
+Follow supported standards from their texts. Investigate uncertainty or silence. Apply product coverage and preservation rules. Before adding or changing dependencies verify exact artifacts, sources, patches, relevant transitive dependencies, licenses, notices, advisories, install effects, runtime cost, compatibility and packaging. Pin per project rules. Check asset and service terms separately. Download permission alone cannot authorize adoption (§8).
+
+## 6. Review, feedback and quality
+
+Review for product quality. Seek defects, causes and better approaches. Check the original goal, structure, omissions, user-visible behavior, unnecessary machinery, premature work, narrowed scope, names, standards and publication rules. Judge additions by §4. First reviewers must read applicable standard passages directly. Mark conclusions from notes or libraries alone unchecked.
+
+### Respond to the whole review
+
+Builder and coordinator each read all original feedback, including the owner's, investigate and own decisions before acting. Reviewers revisit disputed findings on new evidence.
+
+1. Establish facts, reachability, requirement and impact. Reproduction alone proves no defect. Ordinary-path failures count even when rare. Reject contrived or unreachable cases with evidence. Imperceptible differences alone cannot prove behavior defects. Structural duplication needs no output difference. Test overengineering against a simpler option meeting the goal.
+2. Avoid deference and defensiveness. Inspect evidence first. Check causes independently, seek alternative causes and related issues, judge remedies separately. Prefer discriminating tests of the reported path where appropriate. Justify acceptance, partial acceptance, rebuttal or uncertainty. Keep qualifying reproductions of proven defects as regression tests. Check requirements before acting on disputed tests or those requiring shared behavior changes.
+3. Group shared causes. Apply §4 per finding. After each fix reassess (§2) and judge improvement against the goal. The builder may skip a redundant delegated edit without stopping once a shared fix provably meets its requirement. Preserve all agreed outcomes and checks. Pause actions changing the assignment. Bring evidence and judgment to the coordinator, who decides within delegation and seeks agreement before changing owner decisions. No automatic stop between corrections.
+4. Clarify unresolved findings with the reviewer. Neither fix nor drop by default. Investigate within authority. Use §2 for remaining owner decisions. Product feedback is evidence. Only authorized decisions change requirements.
+5. Findings require re-review of fixes, every disposition including exclusions and actual reach (§2). Apply §4 to other discoveries. Judge design memos whole. Close only with justified dispositions and no goal failure or in-scope defect left. Extra checks need an open question that could change the work.
+
+### Evidence and acceptance
+
+- On the coordinator’s word the reviewer’s family writes acceptance tests from stage criteria for existing code. Test only requirements or reachable behavior. Run checks only for decisions they can affect, including mandatory completion decisions.
+- Check test honesty and need. Extend existing tests first. Remove contrived or redundant tests, assess brittleness and implementation coupling and fill material gaps. Verify expected values and regenerated outputs independently against requirements, standards, calculations or another reader.
+- Under §4 builders and reviewers compare outputs with what consumers receive and do against requirements. Check relevant decisions, normal use, required and forbidden effects and test sensitivity. Options include controls, varying one condition or first consumer, real interfaces, failures and identical inputs across versions from equivalent states. For failures affecting a decision, separately verify private diagnostics, disclosable facts, actual or uncertain effects and retry or continuation authority. Preserve both operation and cleanup errors within agreed limits. When relevant, test protocol decisions and lookalike errors end to end. For rejection tests keep other inputs valid. Inject faults only outside tested behavior.
+- Trust and reuse reported runs on identical state and conditions. No duplicates or reruns then. Reproduction must add evidence. Rerun whole-project checks after fixes except internal policy alone (§8). Check shipped or tool-facing docs through delivery and use. Run mandatory checks when due. Passing proves only the assertion. Matching rule and test edits or copied implementation output prove nothing independently.
+- Before a stage's final commit and at each product goal, a fresh capable independent agent unfamiliar with the product tries real workflows with existing features on representative disposable material. Check outputs independently.
+- For public-only trials the coordinator sets limits in advance. From briefing through use participants read only the root development AGENTS.md and permitted public material. Record exposure. Internal explanations invalidate the claim. Give evaluators internal material and all evidence separately.
+- After real use, before commit, give the owner short goal-based scenarios, expected outcomes and material to try. Owner use and feedback judge the goal. Tests and reviews judge technical quality. Apply the same fix and independent re-review process to real-use and owner findings.
+- Before commit the coordinator checks the tree and independent evidence for need, scope, normal-path regressions against the latest commit and user benefit. The coordinator decides to commit or cut back. Review cannot replace this decision. Apply or commit only as authorized (§3). Settle all findings and pass all applicable checks first. Match base and changes exactly to reviewed and tested content. On mismatch preserve unrelated work and reassess (§2). Commit only verified content.
+- Standalone read-only inquiries end at agreed handoff. Development units and stages close only on final commit. Record completion then. Builds, fixes and internal commits never suffice. No retrospective on closed commits. Recheck earlier guarantees after changes (§2), including internal commits.
+- Review all code before major structural transitions and public release, at goal boundaries, on broad shared changes and cross-stage structural findings. Use the same review, disposition, fix, re-review and commit flow. Reuse and pipelines first, then areas by dependency with commits between areas. Keep cross-area root fixes together as agreed. No separate full-review trial by default. Honor product and agreed trials.
+
+## 7. Exchange and reporting
+
+Keep instructions in owner-readable files. Instruction messages only point there. Send the coordinator only final phase results, stops and corrections to either. Keep mandatory host notices local. Launch or resume each subagent with this line alone, inserting the path.
+
+> No interim messages. Read [brief]. Reply once at the assigned handoff or required stop (§7).
+
+**All subagents.** No acknowledgments, progress updates, tentative judgments or piecemeal findings. Gather all relevant evidence before judging. Reassess and verify throughout. Report fully once per handoff with evidence, limits and required artifacts. Never split to report early or skip required handoffs or reviews.
+
+**Required stops.** Halt the assignment immediately on missing permission, approval refusal, necessary agreement change or owner decision, inability to proceed or agreed stop. Report cause, impact and needed action once, then wait. Handle routine findings in scope.
+
+Same question, same prompt. Builders and reviewers share goals and sources. Give both families full work and sources within authorized access. Never curate evidence. Respect credential permissions. Separate instructions from interpretations. Explain aim and perspective without steering or deception. Keep advocacy, worker conclusions and expected answers out of fresh briefs. Disclose prior exposure. Re-review gets original findings, verdicts, evidence, fix diff and inaccessible results.
+
+Keep briefs with unit records. English between agents and in agent files including owner questions and handovers. The owner's language with the owner. Preserve quotes and plan and map languages. Lead with outcome or pending judgment. State failures plainly. No offsets, partial passes, flattering counts or claiming progress for side work or recording mistakes. Report work left without review round numbers. Test counts at most in one closing line. Never overstate blame or success. Correct misleading claims at once. Notify prior recipients immediately, amending only that report. Continue unless a stop applies.
+
+### Mandatory exchange forms
+
+Keep block and field order. Fill brackets in verbatim briefs, then add details. Apply §6 throughout public-only trials. Say "none" and why if empty. Mark pending, uncertain or inapplicable results honestly. Include relevant extras. Return unsupported answers for evidence. When relaying rules or forms say they are not checklists. The goal governs. Quote owners exactly.
+
+**Two phases** per new builder or reviewer assignment, even on reuse. Include policy and process reviews. Authorized replacements restart at 1.
+
+**1. Read-only preparation** (this block alone)
+> [State, assignment, owner's goal verbatim, scope and sources.] Read required originals fully (§1). Recover truncated text. Trace paths and dependencies. No design, edits, verdict or remedy. Explain goal, scope and constraints in your words. Cite paths, ranges read, gaps and conflicts. Report once and wait.
+
+The coordinator verifies coverage from read logs and understanding against originals. Return gaps or misreadings to that session and recheck. Recheck changed or lost prerequisites on resumption.
+
+**2. Execution.** Only on explicit coordinator clearance may that session proceed and report once. Use common and applicable blocks below. Other roles, including §2 opinions, start here.
+
+**Common brief**
+> [Current state, established by whom, and what remains undecided.]
+> Read AGENTS.md in full first. Follow §1 [including any learning limits].
+> [Goal quoted from source.] [Why examine it and from what perspective.] Check instructions against the original agreement. Flag distortion. Judge what fails without each change. Raise missing product rules as questions. Never decide them in a brief or fix.
+> [Current sources, applicable policy sections, scope and evidence.] Look beyond examples. These questions are not a checklist. Judge the whole goal from fresh sources with reasons. No praise or restatement. Name what you read, ran and left unchecked.
+
+Give product reviewers the diff from last commit, new files, goals, priorities, acceptance criteria or full-review reason, later stages, glossary and relevant policy and standard passages. Add assignment, last commit and facts absent from files for handovers. No past mistakes or inherited verdicts. Link current policies and plans. No scratch copies or summaries for reuse. Quote only goal, decisive rule, owner words and fixed blocks.
+
+**Design review**
+> Is the whole structure buildable and testable, including unchanged parts, storage, inputs, reads and each fact’s authority? What would change it or need owner choice? What exceeds the goal? Identify implementation cases without testing the plan.
+
+**Fix**
+> [Assigned issues and original evidence.] Remove the first wrong decision for all reachable variants of its cause. Preserve separate responsibilities. Trace effects beyond edit scope (§2). Verify as you build (§§3, 6). Stay within §4 and the agreed work. Return tracked changes and named private results.
+
+**From the second correction**
+> [Earlier fixes and actual results.] What cause did they miss? Route all known cases through one rule at the first wrong decision and remove the earlier branches. Patching a patch fails.
+
+**Re-review**
+> Did each fix remove the root on every affected path (§2)? From the second correction, where was the first wrong decision? Do all known cases follow one rule there? Is each verdict justified, including exclusions? Which earlier guarantees, evidence or paths changed? What still fails, regressed or exceeded scope?
+
+**Real use**
+> [Learning limits.] What can a user actually accomplish on disposable material via the intended interface alongside existing features? What happened? What remains weak or unverified?
+
+**Review result.** Whole-goal verdict and understanding of purpose and subject → per finding, location, evidence or reproduction, consequence, cause, first wrong decision, rule and reach → outside findings separately → owner questions → proposed alternatives → read, ran, unchecked. Distinguish builder defect, brief or policy, missing product rule and incorrect test as applicable. Explain causes beyond labels.
+
+**Response to findings.** Per finding, disposition → evidence, cause, competing explanations, related issues and cause class → fix and paths, shared resolution, exclusion grounds or missing evidence → owner questions.
+
+**Owner question.** Concrete situation and effect → quoted decisions → choices with facts and costs (state order and letters imply no preference) → comparable practice, standards, user expectations and sources → criteria applied in order → independent answer (§2). Mark uncommissioned answers pending in internal handovers. Apply §2 before asking. Answer factual follow-ups without steering. Relay question, answer and situation together.
+
+**Report.** Outcome, checker and failures → changes, locations, tests and results → independent review with reviewer understanding of purpose and subject for owner confirmation, real use, owner feedback, limits and sources → remaining steps and units → decisions needed. Builders never grade their work. Honor owner reporting agreements. Coordinators tell owners only decisions, blockers, policy changes, proposed departures before action and unit outcomes. Other owner updates take at most one line.
+
+## 8. Permissions, publication and policy maintenance
+
+- Act autonomously on agreed work, local dependencies, tests and servers in the project. Owners reserve direction, agreements, irreversible or outward acts and designated decisions. Unrelated instructions leave questions open. Public lookups stay within authorized access. Get approval for downloads (source and size), sensitive access, installed app or tool discovery, version probes, settings outside the repo, system changes, new charges, accounts, external transfers or license commitments. Never store machine details in memory.
+- Change users' work only via authorized agent interface and identity. Never assume the person's rights via UI, API or browser. Inspect read-only within permission. Check human UI on disposable projects. Point relevant briefs here. Refer person-only actions to the person.
+- Use PRODUCT.md's authorized branches only. Check the branch before tests or commits in the owner's checkout. Report mismatches without switching. New commits for finished work. Never amend, rebase, squash, force or push.
+- Use English in Git including names, fixtures, tests, comments, outputs and commits. Other scripts only for essential test data per PRODUCT.md. Preserve required notices. Stop on conflicts (§1). Show newcomers current capabilities and limits. Exclude roadmaps, stages, status disclaimers, past behavior, private details, logs, plans, decisions, owner words, development settings and temporary work. Check before commit. Approved policies may cite required stages, sources and checks within that approval.
+- Keep private work and internal instructions outside Git except approved policies. Follow PRODUCT.md on files and downloads. Limit originals to authorized teams. Never commit or publish originals, samples or copied text or tables. Use samples only for private checks. Never identify them publicly. Cite specs by document and section. Tracking policy or publishing owner quotes or examples requires explicit owner approval, rights and applicable §1 exceptions.
+- General rules only. No product cases, plan numbers or incident history. Explain changes and reasons first. Agree substantive changes with the owner. Preserve duties, prohibitions, permissions, exceptions, priorities, reasons and original words. Repetition sets no rule. Investigate noncompliance before adding rules. Apply §4 to process changes.
+- Rewrite once at source. Retire stale authority, wording and linked names immediately. Update work, forms and references together (§§2–4). No competing summaries or correction chains. Preserve originals and agreements privately. Before activation independently compare old and new obligations both ways and verify scope, permissions, exceptions, references, consumers and fresh understanding. Private policy work ends on verified activation. Archives have no authority.
+- Update state in place. Keep only what plans and policies lack, including active roles, actual evidence, open decisions and remaining work. At completion preserve needed evidence, update references, move lasting requirements to PRODUCT.md and agreed general lessons here. Retire temporary state, instructions and exceptions. Never inherit temporary agreements by inertia.
+
+<!-- END OF AGENTS.md -->
