@@ -71,22 +71,28 @@ jobs:
 
   publish-npm:
     needs: verify-package
+    # npm Trusted Publishing authenticates this job by its GitHub OIDC identity,
+    # which requires a GitHub-hosted runner and id-token: write. The trusted
+    # publisher configured on npm for @zktx.io/sui-mcp must match exactly,
+    # including case: owner zktx-mcp, repository sui-mcp, workflow filename
+    # publish.yml (without its path), with direct publishing allowed. This job
+    # uses no GitHub environment, so npm's environment field must be empty.
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
+      # Trusted Publishing needs npm 11.5.1 or newer; Node 24.18.0 bundles npm
+      # 11.16.0. Setting registry-url here would configure npm token authentication.
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
+          node-version: 24.18.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: verified-release
           path: release
       - name: Publish the verified tarball
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.prerelease && 'next' || 'latest' }}
           PUBLIC_REPOSITORY: ${{ github.event.repository.visibility == 'public' }}
         run: |
@@ -162,7 +168,7 @@ jobs:
           tar -xzf publisher.tar.gz mcp-publisher
 
       # GitHub OIDC authorizes the io.github.zktx-mcp/* namespace from this
-      # repository, so no token or secret is needed (it reuses the workflow-level
+      # repository, so no token or secret is needed (it uses this job's own
       # id-token: write permission). The registry validates ownership against the
       # published package's "mcpName" field, so this job runs after the npm
       # publish job (needs: publish-npm).
