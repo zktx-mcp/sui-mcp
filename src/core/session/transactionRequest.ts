@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { suiAddressStringSchema, suiTransactionDigestSchema } from "../suiAddress.js";
-import { suiChainReceiptEvidenceSchema } from "../action/suiChainReceiptEvidence.js";
+import { suiChainReceiptEvidenceSchema, suiChainReceiptObservationSchema } from "../action/suiChainReceiptEvidence.js";
 
 export const TRANSACTION_REQUEST_STATUSES = [
   "awaiting_signature", "submitting", "awaiting_chain_result", "stopped",
@@ -25,23 +25,37 @@ export const SIGNATURE_WAIT_MS = 90_000;
 export const SIGN_DISPATCH_DECISION_GRACE_MS = 5_000;
 export const CHAIN_RECEIPT_LOOKUP_MAX_AGE_MS = 10 * 60 * 1000;
 
-export const transactionExecutionSummarySchema = z.object({
+// Where this installation got a recorded result. `verified_here`: its own node
+// read verified the receipt. `imported`: the record came from a backup file and
+// is history that this installation did not verify. The local writer sets it;
+// a backup never carries it.
+export const EXECUTION_ORIGINS = ["verified_here", "imported"] as const;
+export type ExecutionOrigin = (typeof EXECUTION_ORIGINS)[number];
+
+const executionShape = z.object({
   reviewSessionId: z.string().min(1),
   attemptId: z.string().min(1),
   planId: z.string().min(1),
   status: z.enum(["success", "failure"]),
   txDigest: suiTransactionDigestSchema,
-  chainReceipt: suiChainReceiptEvidenceSchema,
   failureReason: z.literal("chain_execution_failed").optional(),
   recordedAt: z.string().datetime()
-}).strict().superRefine((result, context) => {
+}).strict();
+type ExecutionFacts = z.infer<typeof executionShape> & { chainReceipt: { txDigest: string; effectsStatus: { success: boolean } } };
+const checkExecution = (result: ExecutionFacts, context: z.RefinementCtx) => {
   if (result.txDigest !== result.chainReceipt.txDigest || (result.status === "success") !== result.chainReceipt.effectsStatus.success) {
     context.addIssue({ code: "custom", message: "Execution must match the observed chain receipt." });
   }
   if ((result.status === "failure") !== (result.failureReason !== undefined)) {
     context.addIssue({ code: "custom", message: "Only a chain failure has a chain execution failure reason." });
   }
-});
+};
+// The stored record: observed facts only, without a cause or an origin claim.
+export const storedTransactionExecutionSchema = executionShape.extend({ chainReceipt: suiChainReceiptObservationSchema }).superRefine(checkExecution);
+export type StoredTransactionExecution = z.infer<typeof storedTransactionExecutionSchema>;
+export const transactionExecutionSummarySchema = executionShape.extend({
+  chainReceipt: suiChainReceiptEvidenceSchema, origin: z.enum(EXECUTION_ORIGINS)
+}).superRefine(checkExecution);
 export type TransactionExecutionSummary = z.infer<typeof transactionExecutionSummarySchema>;
 
 export const receiptObservationKind = z.enum(["not_found", "wait_timed_out", "access_denied", "wrong_chain", "source_unavailable", "verification_failed"]);
@@ -71,7 +85,7 @@ export const lookupFailureMessages: Record<LookupFailureReason, string> = {
 export const lookupFailureSchema = z.object({ reason: z.enum(LOOKUP_FAILURE_REASONS), failedAt: z.iso.datetime() }).strict();
 export type LookupFailure = z.infer<typeof lookupFailureSchema>;
 // The stored `observation_json` column: a node observation, a lookup failure,
-// or both. Earlier records hold the observation alone.
+// or both. Either fact can stand alone.
 export const storedObservationSchema = z.object({
   kind: receiptObservationKind.optional(), observedAt: z.iso.datetime().optional(), lookupFailure: lookupFailureSchema.optional()
 }).strict().refine((value) => (value.kind === undefined) === (value.observedAt === undefined) &&

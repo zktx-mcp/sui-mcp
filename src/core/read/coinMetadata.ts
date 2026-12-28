@@ -85,11 +85,67 @@ export function decimalsFromScalar(scalar: number): number | undefined {
   return value === 1 ? decimals : undefined;
 }
 
+function isValidDecimals(decimals: number | undefined): decimals is number {
+  return decimals !== undefined && Number.isInteger(decimals) && decimals >= 0 && decimals <= 255;
+}
+
 export function assertValidDecimals(decimals: number): number {
-  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) {
+  if (!isValidDecimals(decimals)) {
     throw new Error("Coin metadata decimals must be an integer from 0 to 255");
   }
   return decimals;
+}
+
+export type SuiCoinInfoClient = {
+  stateService: {
+    getCoinInfo(
+      request: { coinType: string },
+      options?: { abort?: AbortSignal }
+    ): {
+      response: Promise<{
+        coinType?: string;
+        metadata?: { decimals?: number; symbol?: string; name?: string };
+      }>;
+    };
+  };
+};
+
+export type SuiCoinMetadataRead =
+  | { status: "found"; decimals: number; symbol: string; name: string }
+  | { status: "absent" | "failed" | "no_verified_decimals" };
+
+// The SDK's `core.getCoinMetadata` answers "no metadata" for a failed call too,
+// so the call it wraps is read here. An answer counts only for the requested
+// coin type and with decimals it states. Decimals that differ from the pinned
+// registry's for the same coin verify neither value.
+export async function readSuiCoinMetadata(
+  client: SuiCoinInfoClient,
+  coinType: string,
+  registeredDecimals: number | undefined,
+  signal?: AbortSignal
+): Promise<SuiCoinMetadataRead> {
+  let info;
+  try {
+    info = await client.stateService.getCoinInfo({ coinType }, signal ? { abort: signal } : {}).response;
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    return { status: code === 5 || code === "NOT_FOUND" ? "absent" : "failed" };
+  }
+  if (!info.coinType || !isSameCoinType(info.coinType, coinType)) return { status: "failed" };
+  if (!info.metadata) return { status: "absent" };
+  const { decimals, symbol = "", name = "" } = info.metadata;
+  if (!isValidDecimals(decimals) || (registeredDecimals !== undefined && decimals !== registeredDecimals)) {
+    return { status: "no_verified_decimals" };
+  }
+  return { status: "found", decimals, symbol, name };
+}
+
+function isSameCoinType(left: string, right: string): boolean {
+  try {
+    return normalizeCoinType(left) === normalizeCoinType(right);
+  } catch {
+    return false;
+  }
 }
 
 export function formatRawAmount(rawAmount: string, decimals: number): string {

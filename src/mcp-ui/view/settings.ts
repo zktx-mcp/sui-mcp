@@ -1,5 +1,5 @@
 import { WALLET_CHAINS, WALLET_CHAIN_LABELS, walletChainsSchema, type WalletChainId } from "../../core/session/chainAccounts.js";
-import { settingsViewSchema, SETTINGS_IMPORT_MAX_SIZE, unverifiedSaveLocationDetailsSchema, type SettingsDraft } from "../../core/session/settingsOperation.js";
+import { settingsViewSchema, SETTINGS_IMPORT_MAX_SIZE, type SettingsDraft } from "../../core/session/settingsOperation.js";
 import type { CardSnapshot } from "../contracts.js";
 import { section, accordion, element, row, mono, button, buttonRow, endRow, field, input, timeValue, type ButtonVariant } from "../../../review-app/src/ui/ui.js";
 import { uploadSettingsFile, downloadSettingsFile, type SettingsDownloadStatus, type SettingsUploadProgress,
@@ -376,17 +376,6 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
     const inputValues = preserveInputs ? [...node.querySelectorAll<HTMLInputElement>("input")]
       .filter((item) => item.type !== "file").map((item) => item.value) : undefined;
     const content = section();
-    const limitedSave = unverifiedSaveLocationDetailsSchema.safeParse(state.result?.details);
-    if (currentSnapshot.state === "closed" && limitedSave.success && state.result) {
-      // A recorded past save whose location could not be verified: only that
-      // save and the reason. No folder, file name, suggested name or retry.
-      content.append(element("h2", undefined, "Backup saved"), element("p", "ui-note", state.result.message),
-        row("Saved at", timeValue(limitedSave.data.backupSavedAt)),
-        row("Location", limitedSave.data.backupLocationReason === "legacy_location_missing"
-          ? "Not recorded with this save" : "The recorded location does not match this save"),
-        row("Status checked at", timeValue(state.result.recordedAt)));
-      node.replaceChildren(content); return;
-    }
     if (currentSnapshot.state === "closed") {
       const downloadTitle = state.download?.localSave?.status === "saved" ? "Backup saved" : state.download?.hostReport === "acknowledged" ? "Download requested"
         : state.download?.hostReport === "not_completed" ? "Download not completed" : state.download?.hostReport === "unconfirmed" ? "Download unconfirmed"
@@ -545,17 +534,10 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
           for (const binding of connection.chainResults.filter((result) => result.status === "bound")) content.append(row(`${WALLET_CHAIN_LABELS[binding.chainId]} address`, mono(binding.address)));
           if (connection.disconnectPending) content.append(element("p", "ui-note", "This wallet's disconnection has not been confirmed."));
         }
-        // The server's revocable-approval decision. A preparation stored before
-        // that decision was recorded does not show it: a waiting status alone
-        // is no evidence of an approval this restart could still stop. Such a
-        // preparation cannot be confirmed either; its fingerprint is stale.
-        if (recorded.requests.every((request) => request.approval_revocable !== undefined)) {
-          const waiting = recorded.requests.filter((request) => request.approval_revocable).length;
-          content.append(row("Wallet approval requests to stop", String(waiting)), row("Other transaction requests", String(recorded.requests.length - waiting)));
-        } else {
-          content.append(row("Transaction requests", String(recorded.requests.length)),
-            element("p", "ui-note", "This check was prepared by an earlier version. Check the restart again to see which wallet approvals it would stop."));
-        }
+        // The server's revocable-approval decision: a waiting status alone is no
+        // evidence of an approval this restart could still stop.
+        const waiting = recorded.requests.filter((request) => request.approval_revocable).length;
+        content.append(row("Wallet approval requests to stop", String(waiting)), row("Other transaction requests", String(recorded.requests.length - waiting)));
       }
       if (act && state.allowedActions.includes("settings_confirm")) content.append(operationActions(action(finalLabels[state.draft.kind], { action: "settings_confirm", operationId: state.operationId, preparationId: state.preparationId },
         ["reset_local_data", "import_local_data"].includes(state.draft.kind) ? "danger" : "primary")));

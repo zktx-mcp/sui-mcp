@@ -14,12 +14,12 @@ import { createMcpServer } from "../src/mcp/server.js";
 import { EVIDENCE_POLICY, PACKAGE_NAME, SERVER_VERSION } from "../src/mcp/serverInfo.js";
 import { TOOL_NAMES } from "../src/mcp/toolNames.js";
 import { DEFAULT_SUI_GRAPHQL_URL, DEFAULT_SUI_GRPC_URL } from "../src/runtime/config.js";
-import { TestSqliteActivityStore } from "./fixtures/sqliteActivity.js";
+import { activityEndpoint, TestSqliteActivityStore } from "./fixtures/sqliteActivity.js";
 import {
   InMemoryLocalSettingsService,
   InMemoryPreferencesRepository
 } from "./fixtures/inMemoryLocalSettings.js";
-import { MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
+import { coinInfoService, MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
 import {
   MCP_REPLAY_FORBIDDEN_CLAIMS,
   SETTLEMENT_ASSET_ONLY_RESPONSE_FIELDS,
@@ -155,11 +155,9 @@ function createScenarioReadService(balanceRawAmount: string): SuiReadService {
             hasNextPage: false,
             cursor: null
           };
-        },
-        async getCoinMetadata() {
-          return { coinMetadata: null };
         }
-      }
+      },
+      stateService: coinInfoService(async () => ({ coinMetadata: null }))
     }
   });
 }
@@ -232,11 +230,9 @@ function createQuoteDetourReadService(): SuiReadService {
             hasNextPage: false,
             cursor: null
           };
-        },
-        async getCoinMetadata() {
-          return { coinMetadata: null };
         }
-      }
+      },
+      stateService: coinInfoService(async () => ({ coinMetadata: null }))
     }
   });
 }
@@ -261,7 +257,7 @@ function createUnusedTransactionActivitySource(): SuiTransactionActivitySource {
     async verifyMainnet() {
       return {
         transport: "graphql",
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: "4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S"
       };
     },

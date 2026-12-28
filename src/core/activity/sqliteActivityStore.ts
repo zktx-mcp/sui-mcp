@@ -18,7 +18,7 @@ import Database from "better-sqlite3";
 import { claimFirstReviewOpening, SqliteWalletWorkflowStore } from "../session/sqliteWalletWorkflowStore.js";
 import type { AdapterLifecycleValidator } from "../action/adapterLifecycleValidation.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
-import { parseLifecycleValidatedReviewState, publicReviewState } from "../action/reviewStateValidation.js";
+import { parseLifecycleValidatedReviewState } from "../action/reviewStateValidation.js";
 import { actionPlanSchema } from "../action/schemas.js";
 import type { ActionPlan, ReviewState } from "../action/types.js";
 import { parseSuiAddress } from "../suiAddress.js";
@@ -46,7 +46,7 @@ import type {
   CoinMetadataCacheRecord
 } from "../read/coinMetadata.js";
 import { SqliteLocalDataService, type SqliteLocalDataServiceOptions } from "./localDataService.js";
-import { buildExternalActivityCoverageResult, externalActivityScanFacts, scanCompletesAffectedAccountRange } from "./externalActivityCoverage.js";
+import { buildExternalActivityCoverageResult, externalActivityScanFacts, lastIncludedTimestamp, scanCompletesAffectedAccountRange } from "./externalActivityCoverage.js";
 import {
   buildExternalActivityTransactionStreamResult
 } from "./externalActivityTransactionStream.js";
@@ -638,11 +638,15 @@ export class SqliteActivityStore implements ActivityStore {
   }
 
   findScanPredecessor(q: import("./activityStore.js").ScanContinuationQuery): ExternalActivityScanRecord | undefined {
+    // Any saved page with a next cursor can be continued. Whether the flow
+    // proves its window is decided separately, by each page's own proof.
     const previous = this.externalActivityScanById(q.scanId);
-    if (!previous?.hasMore || !previous.responseCursor || !previous.continuity?.sourceLower) return undefined;
+    if (!previous?.hasMore || !previous.responseCursor) return undefined;
     const keys = ["accountId", "kind", "relationship", "functionTarget", "fromCheckpoint", "toCheckpoint",
-      "fromTimestamp", "toTimestamp", "chainIdentifier", "endpointHost"] as const;
-    return keys.every(key => previous[key] === q[key]) ? previous : undefined;
+      "fromTimestamp", "toTimestamp", "chainIdentifier"] as const;
+    if (!keys.every(key => previous[key] === q[key])) return undefined;
+    return this.db.prepare("SELECT 1 FROM external_activity_scans WHERE scan_id=? AND endpoint_sha256=?").get(q.scanId, q.endpointSha256)
+      ? previous : undefined;
   }
 
   async recordExternalActivityScan(input: ExternalActivityScanInput): Promise<ExternalActivityScanRecord> {
@@ -672,10 +676,10 @@ export class SqliteActivityStore implements ActivityStore {
         .prepare(
           `INSERT INTO external_activity_scans
              (scan_id, kind, account_id, relationship, input_digest, continuity_json, source_upper_timestamp, source_upper_checkpoint, function_target, from_checkpoint, to_checkpoint,
-              from_timestamp, to_timestamp, limit_count, request_cursor, response_cursor, endpoint_host,
+              from_timestamp, to_timestamp, limit_count, request_cursor, response_cursor, predecessor_scan_id, endpoint_host, endpoint_sha256,
               chain_identifier, fetched_at, stored_count, skipped_count, has_more, window_complete,
               incomplete_reason)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           input.scanId,
@@ -692,7 +696,9 @@ export class SqliteActivityStore implements ActivityStore {
           input.limit,
           input.requestCursor ?? null,
           input.responseCursor ?? null,
+          input.predecessorScanId ?? null,
           input.endpointHost,
+          input.endpointSha256,
           input.chainIdentifier,
           fetchedAt,
           0,
@@ -835,7 +841,7 @@ export class SqliteActivityStore implements ActivityStore {
     // scan in this read, not only the returned (possibly truncated) list.
     const flowRows = this.db
       .prepare(`SELECT eas.scan_id AS scanId,
-          json_extract(eas.continuity_json, '$.predecessorScanId') AS predecessorScanId,
+          eas.predecessor_scan_id AS predecessorScanId,
           CASE WHEN eas.window_complete = 0 OR eas.incomplete_reason IS NOT NULL THEN 1 ELSE 0 END AS incomplete,
           CASE WHEN eas.window_complete = 1 AND eas.incomplete_reason IS NULL THEN 1 ELSE 0 END AS complete,
           CASE WHEN eas.kind = 'account_scan' AND eas.relationship = 'sent' THEN 1 ELSE 0 END AS sentOnly,
@@ -852,7 +858,7 @@ export class SqliteActivityStore implements ActivityStore {
       .prepare(
         `SELECT eas.scan_id, eas.kind, eas.account_id, a.address AS account, eas.relationship,
                 eas.input_digest, eas.continuity_json, eas.source_upper_timestamp, eas.source_upper_checkpoint, eas.function_target, eas.from_checkpoint, eas.to_checkpoint, eas.from_timestamp,
-                eas.to_timestamp, eas.limit_count, eas.request_cursor, eas.response_cursor,
+                eas.to_timestamp, eas.limit_count, eas.request_cursor, eas.response_cursor, eas.predecessor_scan_id,
                 eas.endpoint_host, eas.chain_identifier, eas.fetched_at, eas.stored_count,
                 eas.skipped_count, eas.outside_filter_count, eas.unconfirmed_relation_count, eas.has_more, eas.window_complete, eas.incomplete_reason
          FROM external_activity_scans eas
@@ -885,7 +891,7 @@ export class SqliteActivityStore implements ActivityStore {
       WHERE eas.account_id=? AND eas.kind='account_scan' AND eas.relationship='affected'
       AND eas.window_complete=1 AND eas.from_checkpoint IS NULL AND eas.to_checkpoint IS NULL
       AND eas.from_timestamp<=? AND eas.to_timestamp>=? ORDER BY eas.fetched_at DESC, eas.scan_id DESC`)
-      .iterate(scope.accountId, from, to) as Iterable<ExternalActivityScanRow>;
+      .iterate(scope.accountId, from, lastIncludedTimestamp(to)) as Iterable<ExternalActivityScanRow>;
     const proofIds: string[] = [];
     for (const row of candidates) {
       const scan = externalActivityScanFromRow(row);
@@ -1275,8 +1281,7 @@ export class SqliteActivityStore implements ActivityStore {
       evidenceField
     );
     try {
-      // Validate the stored snapshot first; detail reads return its public form and never rewrite the row.
-      return publicReviewState(parseLifecycleValidatedReviewState(parsed, this.validateAdapterLifecycle));
+      return parseLifecycleValidatedReviewState(parsed, this.validateAdapterLifecycle);
     } catch {
       throw new ActivityStoreReadError("internal_error", "Malformed activity JSON evidence", {
         reviewSessionId,
@@ -1299,7 +1304,7 @@ export class SqliteActivityStore implements ActivityStore {
       .prepare(
         `SELECT eas.scan_id, eas.kind, eas.account_id, a.address AS account, eas.relationship,
                 eas.input_digest, eas.continuity_json, eas.source_upper_timestamp, eas.source_upper_checkpoint, eas.function_target, eas.from_checkpoint, eas.to_checkpoint, eas.from_timestamp,
-                eas.to_timestamp, eas.limit_count, eas.request_cursor, eas.response_cursor,
+                eas.to_timestamp, eas.limit_count, eas.request_cursor, eas.response_cursor, eas.predecessor_scan_id,
                 eas.endpoint_host, eas.chain_identifier, eas.fetched_at, eas.stored_count,
                 eas.skipped_count, eas.outside_filter_count, eas.unconfirmed_relation_count, eas.has_more, eas.window_complete, eas.incomplete_reason
          FROM external_activity_scans eas

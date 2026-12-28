@@ -1,4 +1,4 @@
-import { testObjectFunding } from "./fixtures/transactionMaterial.js";
+import { fixtureObjectReference, testObjectFunding } from "./fixtures/transactionMaterial.js";
 import { describe, expect, it } from "vitest";
 import { deriveDeepbookSwapQuotePolicy } from "../src/adapters/deepbook/deepbookQuotePolicy.js";
 import { createReviewTimeSimulationProducer } from "../src/core/action/reviewTimeSimulationEvidence.js";
@@ -55,6 +55,7 @@ function testObjectOwnershipEvidence(input: {
       {
         objectId: `0x${"b".repeat(64)}`,
         roles: ["gas_object"],
+        reference: { kind: "exact_version", ...fixtureObjectReference },
         ownership: "owned_by_account",
         ownerKind: "AddressOwner",
         ownerAccount: walletAccount,
@@ -64,6 +65,7 @@ function testObjectOwnershipEvidence(input: {
       {
         objectId: `0x${"c".repeat(64)}`,
         roles: ["shared_object"],
+        reference: { kind: "shared", initialSharedVersion: "1", mutable: false },
         ownership: "shared_object",
         ownerKind: "Shared",
         objectType: sharedObjectType,

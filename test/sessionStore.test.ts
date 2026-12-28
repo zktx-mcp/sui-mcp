@@ -1,5 +1,5 @@
 import { seedCurrentReadAccount } from "./fixtures/readAccount.js";
-import { testObjectFunding } from "./fixtures/transactionMaterial.js";
+import { fixtureObjectReference, testObjectFunding } from "./fixtures/transactionMaterial.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   TRANSACTION_OBJECT_OWNERSHIP_EVIDENCE_VERSION,
@@ -178,6 +178,7 @@ function testObjectOwnershipEvidence(input: {
       {
         objectId: `0x${"b".repeat(64)}`,
         roles: ["gas_object"],
+        reference: { kind: "exact_version", ...fixtureObjectReference },
         ownership: "owned_by_account",
         ownerKind: "AddressOwner",
         ownerAccount: walletAccount,
@@ -187,6 +188,7 @@ function testObjectOwnershipEvidence(input: {
       {
         objectId: `0x${"c".repeat(64)}`,
         roles: ["shared_object"],
+        reference: { kind: "shared", initialSharedVersion: "1", mutable: false },
         ownership: "shared_object",
         ownerKind: "Shared",
         objectType: sharedObjectType,
@@ -479,6 +481,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -558,6 +561,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -619,6 +623,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -675,6 +680,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -726,6 +732,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -778,6 +785,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -856,6 +864,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -948,6 +957,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1032,6 +1042,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1107,6 +1118,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1185,6 +1197,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1264,6 +1277,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1319,6 +1333,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], createdAt);
     await openAndConnectReview(store, session.id, walletAccount, connectedAt);
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1385,6 +1400,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], new Date("2026-06-06T00:00:00.000Z"));
     await openAndConnectReview(store, session.id, walletAccount, new Date("2026-06-06T00:00:01.000Z"));
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1423,6 +1439,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], new Date("2026-06-06T00:00:00.000Z"));
     await openAndConnectReview(store, session.id, walletAccount, new Date("2026-06-06T00:00:01.000Z"));
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1461,6 +1478,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], new Date("2026-06-06T00:00:00.000Z"));
     await openAndConnectReview(store, session.id, walletAccount, new Date("2026-06-06T00:00:01.000Z"));
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1553,6 +1571,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], new Date("2026-06-06T00:00:00.000Z"));
     await openAndConnectReview(store, session.id, walletAccount, new Date("2026-06-06T00:00:01.000Z"));
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1594,6 +1613,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], new Date("2026-06-06T00:00:00.000Z"));
     await openAndConnectReview(store, session.id, walletAccount, new Date("2026-06-06T00:00:01.000Z"));
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1631,6 +1651,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], new Date("2026-06-06T00:00:00.000Z"));
     await openAndConnectReview(store, session.id, walletAccount, new Date("2026-06-06T00:00:01.000Z"));
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,
@@ -1861,6 +1882,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
     const { session } = await store.createReviewSession([plan], new Date("2026-06-06T00:00:00.000Z"));
     await openAndConnectReview(store, session.id, walletAccount, new Date("2026-06-06T00:00:01.000Z"));
     const { handle: materialHandle, digest } = await recordTestTransactionMaterial({
+      includeSharedObject: true,
       materialStore,
       reviewSessionId: session.id,
       planId: plan.id,

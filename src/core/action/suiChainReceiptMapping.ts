@@ -2,7 +2,8 @@ import { TransactionError } from "@mysten/sui/client";
 import { bcs } from "@mysten/sui/bcs";
 import type { SuiClientTypes } from "@mysten/sui/client";
 import { parseSuiAddress } from "../suiAddress.js";
-import type { SuiChainReceiptEffectsStatus, SuiChainReceiptPackageCall } from "./suiChainReceiptEvidence.js";
+import type { SuiChainReceiptEffectsStatus, SuiChainReceiptEvidence, SuiChainReceiptObservation,
+  SuiChainReceiptObservedStatus, SuiChainReceiptPackageCall } from "./suiChainReceiptEvidence.js";
 
 // Shared, pure mappers from the SDK getTransaction result to chain-receipt facts.
 // Both the session-bound verifier (suiChainReceiptVerifier.ts) and the public
@@ -11,70 +12,73 @@ import type { SuiChainReceiptEffectsStatus, SuiChainReceiptPackageCall } from ".
 // not here because the verifier filters them to the reviewed account while the
 // public reader keeps them all, so each owns its own balance mapper.
 
+// The minimum receive condition frozen in one approved review: the failure of
+// the command that takes the minimum from the swap output, and the abort the
+// protocol raises for its own lower bound.
 export type ReviewedOutputGuard = { commandFailure?: "InsufficientCoinBalance" | undefined; transactionDigest: string; commandIndex: number;
-  protocolAbort?: { commandIndex: number; packageId: string; moduleOrigin: string; module: string; code: string } | undefined };
-export function matchesMinimumAbort(guard: ReviewedOutputGuard | undefined, digest: string, command: number,
-  address: string | undefined, module: string | undefined, code: string | undefined): boolean {
-  const abort = guard?.protocolAbort;
-  if (!abort || guard?.transactionDigest !== digest || abort.commandIndex !== command || abort.module !== module || abort.code !== code || !address) return false;
-  const id = parseSuiAddress(address);
-  return id === abort.packageId || id === abort.moduleOrigin;
+  protocolAbort?: { commandIndex: number; packageId: string; moduleOrigin: string; module: string; function: string; code: string } | undefined };
+
+type FailedStatus = Extract<SuiChainReceiptObservedStatus, { success: false }>;
+export type CommandFailure = Pick<FailedStatus, "errorKind" | "failedCommand" | "abort">;
+
+// The one rule that names the reviewed minimum as the cause of a failure, used
+// by receipts, request history and simulation. It needs the approved condition
+// of the same transaction and an observed failure of the same command. A listed
+// call other than the approved one defeats the explanation. An unavailable call
+// list does not, and the same digest alone never supports it.
+export function missedReviewedMinimum(guard: ReviewedOutputGuard | undefined, digest: string, failure: CommandFailure,
+  packageCalls: SuiChainReceiptPackageCall[] | undefined): boolean {
+  if (!guard || guard.transactionDigest !== digest || failure.failedCommand === undefined) return false;
+  const { abort } = failure, call = packageCalls?.find((listed) => listed.commandIndex === failure.failedCommand);
+  if (guard.commandFailure !== undefined && failure.failedCommand === guard.commandIndex && failure.errorKind === guard.commandFailure) {
+    return call === undefined;
+  }
+  const approved = guard.protocolAbort;
+  return !!approved && !!abort && failure.failedCommand === approved.commandIndex && abort.module === approved.module &&
+    abort.code === approved.code && (abort.packageId === approved.packageId || abort.packageId === approved.moduleOrigin) &&
+    (call === undefined || (call.packageId === approved.packageId && call.module === approved.module && call.function === approved.function));
 }
-export function receiptEffectsStatus(effects: SuiClientTypes.TransactionEffects, digest: string, guard?: ReviewedOutputGuard) {
-  const result = effectsStatusFromSdk(effects.status);
-  if (result.success || !effects.bcs) return result;
+
+// Reads execution facts only. It takes no reviewed condition and names no cause.
+export function observedEffectsStatus(effects: SuiClientTypes.TransactionEffects, digest: string): SuiChainReceiptObservedStatus {
+  if (effects.status.success) return { success: true };
+  const error = effects.status.error;
+  const sdkKind = typeof error === "object" && error !== null && typeof error.$kind === "string" ? error.$kind.slice(0, 200) : undefined;
   // Core may expose an Unknown SDK error for insufficient coin balance. The
   // independently read effects BCS retains the protocol error and command.
+  const { errorKind: protocolKind, ...location } = failureFromEffectsBytes(effects.bcs, digest) ?? {};
+  const errorKind = sdkKind === undefined || sdkKind === "Unknown" ? protocolKind ?? sdkKind : sdkKind;
+  return { success: false, ...(errorKind === undefined ? {} : { errorKind }), ...location };
+}
+
+function failureFromEffectsBytes(bytes: Uint8Array | null | undefined, digest: string): CommandFailure | undefined {
+  if (!bytes) return undefined;
   try {
-    const parsed = bcs.TransactionEffects.parse(effects.bcs);
+    const parsed = bcs.TransactionEffects.parse(bytes);
     const data = parsed.V2 ?? parsed.V1;
     const failure = data?.status.Failure;
-    if (data?.transactionDigest !== digest || !failure || failure.command == null) return result;
-    const failedCommand = Number(failure.command);
-    if (!Number.isSafeInteger(failedCommand) || failedCommand < 0) return result;
+    if (data?.transactionDigest !== digest || !failure) return undefined;
+    const errorKind = failure.error.$kind;
+    const failedCommand = failure.command == null ? undefined : Number(failure.command);
+    if (failedCommand === undefined || !Number.isSafeInteger(failedCommand) || failedCommand < 0) return { errorKind };
     const abort = failure.error.MoveAbort;
-    const minimumMissed = (guard?.transactionDigest === digest && guard.commandIndex === failedCommand && guard.commandFailure !== undefined && failure.error.$kind === guard.commandFailure) ||
-      (abort && matchesMinimumAbort(guard, digest, failedCommand, abort[0].module.address, abort[0].module.name, abort[1]));
-    return { ...result, failedCommand, ...(minimumMissed ? { minimumReceiveFailure: true as const } : {}) };
-  } catch { return result; }
+    const packageId = abort && parseSuiAddress(abort[0].module.address);
+    return { errorKind, failedCommand, ...(packageId ? { abort: { packageId, module: abort[0].module.name, code: abort[1] } } : {}) };
+  } catch { return undefined; }
 }
 
-export function effectsStatusFromSdk(status: SuiClientTypes.ExecutionStatus): SuiChainReceiptEffectsStatus {
-  if (status.success) {
-    return { success: true };
-  }
-  const error = status.error;
-  const errorKind =
-    typeof error === "object" && error !== null && typeof error.$kind === "string"
-      ? error.$kind.slice(0, 200)
-      : undefined;
-  const errorMessage =
-    typeof error === "object" && error !== null && typeof error.message === "string" && error.message.length > 0
-      ? error.message.slice(0, 2000)
-      : undefined;
-  return {
-    success: false,
-    ...(errorKind === undefined ? {} : { errorKind }),
-    ...(errorMessage === undefined ? {} : { errorMessage })
-  };
+// The one public form of observed execution facts. The caller supplies the
+// approved condition that belongs to this transaction, or none, and the
+// transaction's own call list when it was read.
+export function publicEffectsStatus(status: SuiChainReceiptObservedStatus, digest: string, guard: ReviewedOutputGuard | undefined,
+  packageCalls: SuiChainReceiptPackageCall[] | undefined): SuiChainReceiptEffectsStatus {
+  if (status.success) return { success: true };
+  const { abort: _abort, ...facts } = status;
+  return { ...facts, ...(missedReviewedMinimum(guard, digest, status, packageCalls) ? { minimumReceiveFailure: true as const } : {}) };
 }
 
-// The one public form of an effects status, used by every exit (live and
-// stored reads, closed and saved cards, receipt cards). The SDK's free-text
-// `errorMessage` is kept in the stored record but never published: raw SDK
-// text is not a public value. Every other captured field is kept as captured,
-// and no description is derived here. Applying it twice changes nothing, and
-// a status with nothing to remove is returned unchanged (same object).
-export function publicEffectsStatus(status: SuiChainReceiptEffectsStatus): SuiChainReceiptEffectsStatus {
-  if (status.success || status.errorMessage === undefined) return status;
-  const { errorMessage: _sourceText, ...facts } = status;
-  return facts;
-}
-
-export function withPublicEffectsStatus<T extends { chainReceipt: { effectsStatus: SuiChainReceiptEffectsStatus } }>(execution: T): T {
-  const effectsStatus = publicEffectsStatus(execution.chainReceipt.effectsStatus);
-  return effectsStatus === execution.chainReceipt.effectsStatus ? execution
-    : { ...execution, chainReceipt: { ...execution.chainReceipt, effectsStatus } };
+export function publicReceiptEvidence(receipt: SuiChainReceiptObservation, guard: ReviewedOutputGuard | undefined): SuiChainReceiptEvidence {
+  return { ...receipt, effectsStatus: publicEffectsStatus(receipt.effectsStatus, receipt.txDigest, guard, receipt.packageCalls) };
 }
 
 export function packageCallsFromTransaction(

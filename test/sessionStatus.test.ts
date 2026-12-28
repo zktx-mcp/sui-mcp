@@ -26,7 +26,7 @@ describe("separate preparation, request and chain status", () => {
     expect(response).not.toHaveProperty("tokenHash"); expect(response).not.toHaveProperty("ownerId");
   });
   it("preserves completed chain facts independently of later review expiry", () => {
-    const execution = { reviewSessionId: "review", attemptId: "attempt", planId: "plan", status: "success" as const,
+    const execution = { reviewSessionId: "review", attemptId: "attempt", planId: "plan", status: "success" as const, origin: "verified_here" as const,
       txDigest: chainReceiptDigest, chainReceipt: chainReceiptFixture(), recordedAt: new Date(1).toISOString() };
     const response = reviewStatusResponse({ session: { ...review, status: "expired" }, hasReviewInput: false, request: { ...request, requestStatus: "completed", execution }, walletAvailability: { status: "available", walletRunId: "00000000-0000-4000-8000-000000000001" }, progress: { status: "idle" } });
     expect(response.status).toBe("expired"); expect(response.pollingStatus).toBe("completed");

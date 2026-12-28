@@ -7,7 +7,7 @@ import { createTransactionObjectOwnershipProducer } from "../../src/core/action/
 import { createReviewTimeSimulationProducer, type ReviewTimeSimulationClient } from "../../src/core/action/reviewTimeSimulationEvidence.js";
 import { producePtbVisualizationArtifact } from "../../src/core/action/ptbVisualizationProducer.js";
 import type { LocalTransactionMaterialStore } from "../../src/core/session/transactionMaterialStore.js";
-import { isFixtureSharedObject, recordTestTransactionMaterial } from "./transactionMaterial.js";
+import { fixtureObjectReference, isFixtureSharedObject, recordTestTransactionMaterial } from "./transactionMaterial.js";
 
 // Review computation over one caller-supplied material store. Quote, object,
 // epoch/balance and simulation responses are synthetic sources; transaction
@@ -44,7 +44,7 @@ export function createFixtureReviewComputation(options: {
       transactionObjectOwnershipProducer: createTransactionObjectOwnershipProducer({ materialStore,
         fundingSource: { getCurrentSystemState: async () => ({ systemState: { epoch: "1" } }),
           getBalance: async ({ coinType }) => ({ balance: { coinType, addressBalance: "2000000000" } }) },
-        objectSource: { getObject: async ({ objectId }) => ({ object: { objectId,
+        objectSource: { getObject: async ({ objectId }) => ({ object: { objectId, ...fixtureObjectReference,
           owner: isFixtureSharedObject(objectId) ? { $kind: "Shared" as const, Shared: { initialSharedVersion: "1" } } : { $kind: "AddressOwner" as const, AddressOwner: options.sourceAccount() },
           type: isFixtureSharedObject(objectId) ? "0x2::clock::Clock" : "0x2::coin::Coin<0x2::sui::SUI>" } }) },
         network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier }),

@@ -467,14 +467,8 @@ another attempt is current or the download has ended or settled. A local save ad
 settlement; the verified final backup is not subject to the private-file TTL.
 Saved local-backup results retain their recorded facts;
 their files are not removed by temporary cleanup.
-A saved result shows the location recorded with that save. An earlier saved
-result whose location cannot be verified (the server returns
-`result.details.backupLocationStatus: "unverified"`) is shown as a limited
-past result: the title "Backup saved", the message "A local save was
-recorded. Its location could not be verified.", the original save time, the
-reason (not recorded with the save, or the recorded location does not match
-this save) and the read time. It shows no folder, file name, file size, retry
-wording, button or progress. Already closed cards keep what they showed.
+A saved result shows the location recorded with that save. A saved outcome
+always carries its verified location. Already closed cards keep what they showed.
 
 Incomplete cleanup is recorded as of the card result. A new read-only Settings
 status card (`operationStatus`) checks the same operation without repeating it. Cleanup includes
@@ -744,10 +738,8 @@ offered because that wait already ended. A closed Review or management card
 shows the request's saved reason as a separate row when it differs from the
 latest saved observation or check, so a later node answer never hides the
 original cause. The Settings restart count of wallet approval requests to stop
-uses each request's `approval_revocable`. A preparation recorded before that
-field shows only "Transaction requests" and a note to check the restart again;
-it never derives a stop count from request status, and its confirmation is
-refused as stale. A prepared change follows the server's `preparationCheck`:
+uses each request's `approval_revocable`; it never derives a stop count from
+request status. A stale preparation's confirmation is refused. A prepared change follows the server's `preparationCheck`:
 `outdated` renders its counts and impact only under "Earlier check (no longer
 current)" with no confirmation and a "Check again" control (`settings_prepare`)
 when offered; `blocked` renders the server's reason with no confirmation and

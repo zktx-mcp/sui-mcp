@@ -129,7 +129,7 @@ The price is the pinned SDK `midPrice` result with `source.precision: "deepbook_
 
 The response includes `priceSemantics` and `userAnswerUse.cannotAnswer` for unsupported conclusions. It is a DeepBook pool snapshot, not a global market price, fiat USD cash-out estimate, external market-price conversion, USDC/USD peg assumption, quote-vs-mid slippage calculation, effective quote price, price-impact calculation, venue comparison, best-route claim, route recommendation, transaction-building input, signing data, signing readiness, P&L, or cost basis.
 
-If the SDK returns a non-positive or non-finite mid price, both `read_get_deepbook_mid_price` and `read_inspect_deepbook_orderbook` fail closed with `quote_unavailable`.
+If the mid price cannot be read or is non-positive or non-finite, `read_get_deepbook_mid_price` fails closed with `quote_unavailable`. `read_inspect_deepbook_orderbook` still returns the pool parameters and levels it read. It omits `midPrice`, and its `userAnswerUse` then does not offer mid-price context. A missing `midPrice` is not zero.
 
 Long reads in `read_get_deepbook_usdc_price_history`, `read_get_deepbook_usdc_price_at_time`, and `read_get_account_asset_timeline` can return `status: "running"`. Call the tool and arguments in `nextRead` on the same MCP connection. Each continuation waits for the same computation and returns its final evidence or another running response. Short reads return their usual evidence immediately. Each connection retains up to 256 running reads and results held for continuation. At capacity a new distinct read returns `request_unavailable` with reason `capacity`; existing handles remain readable until expiry. A request ID cannot sign, change settings, or open a card.
 
@@ -378,11 +378,13 @@ Raw balance fields remain the pinned Sui SDK integer strings from `client.core.l
 
 Each balance also includes `unit`; when verified decimals are available it includes `display.amount` as presentation-only decimal text.
 
-Display conversion uses `client.core.getCoinMetadata` and a 24 hour local metadata cache keyed by normalized coin type plus verified mainnet chain identifier.
+Display conversion uses the coin metadata of the Sui mainnet node and a 24 hour local metadata cache keyed by normalized coin type plus verified mainnet chain identifier. `unit.source: "sui_core_getCoinMetadata"` names this source. Sui MCP reads it with `client.stateService.getCoinInfo`, the call the SDK method wraps, because the SDK method also reports a failed call as absent metadata. An answer counts only for the requested coin type and with decimals the node states.
 
 If local metadata cache read or write fails, wallet unit reads fail with `metadata_cache_unavailable` instead of guessing or treating the unit as unavailable.
 
-If Sui metadata is unavailable, DeepBook-registered tokens can use pinned scalar fallback.
+If Sui metadata is absent or could not be read, DeepBook-registered tokens can use pinned scalar fallback. For another coin, `unit.reason` is `metadata_not_found` when the node has no metadata and `metadata_lookup_failed` when the read failed.
+
+If the node states decimals that differ from the pinned DeepBook registry for the same coin, neither value is verified. `unit` is unavailable with `no_verified_decimals`, nothing is cached, and the exact raw balance remains. Market discovery applies the same check.
 
 If no verified decimals exist, `unit.status` is `unavailable` and clients must not infer decimals from the token symbol.
 
@@ -557,6 +559,7 @@ Coverage and pagination boundaries:
 - Checkpoint bounds are inclusive user bounds translated to the pinned GraphQL API's exclusive checkpoint filters.
 - Timestamp bounds are page filters and coverage signals, not GraphQL provider filters.
 - Continue with `continuationCursor` until `windowComplete` proves coverage or the provider cannot continue. A completed scan can skip rows for storage. `persistence.scan.skippedReasons.unconfirmedRelation` counts in-window rows without the required account evidence.
+- A transaction returned more than once in one page is one transaction in the answer and one stored row. The answer uses the first of those rows. `persistence.scan.skippedReasons.repeatedDigest` counts the extra rows.
 - Stored summaries include both `relationshipCounts` (unique digests per relationship) and `relationshipObservationCounts` (reads per relationship). Balance changes under stored compact facts are scoped to the requested account.
 - Stored summary bounds include `from` and `to`; the asset timeline excludes its end timestamp. Compare equal effective periods and the same returned digests. `netFlowBars` includes observed partial rows. `completeFlowBars` includes only transactions with complete account balance changes. `incompleteBuckets` counts incomplete transactions by bucket. `coverage.transactionsWithoutTime` counts stored account transactions that cannot be placed in a time range. Scan coverage is separate from amount completeness.
 - Provider retention and rate-limit behavior are endpoint/operator properties, not Sui MCP guarantees.
@@ -592,6 +595,12 @@ For live wallet/account-specific balance answers, use requested-account fields:
 
 These fields are raw integer facts scoped to the requested account.
 
+`requestedAccount.coinFlows` adds up the balance changes observed in the
+returned rows, including rows whose balance list is truncated. Read it with
+`requestedAccount.balanceChangeCompleteness`. Stored `accountCoinFlows` adds only
+transactions with a complete balance list, so the two totals can differ for the
+same digests.
+
 Row-level `requestedAccountEffect.scope` is `requested_account`.
 
 These requested-account fields summarize the requested account's evidence for that transaction:
@@ -614,6 +623,7 @@ Incomplete balance evidence means unknown, not zero:
 - Only `no_account_balance_changes_returned` with complete details supports saying no requested-account balance change was returned.
 - `no_account_balance_changes_returned` is complete evidence only when requested-account balance-change evidence is complete.
 - If `requestedAccount.balanceChangeCompleteness` or a row-level `requestedAccountEffect.balanceChangeCompleteness` is `truncated` or `unavailable`, the account-specific balance-change evidence is incomplete.
+- A complete ledger reading supplies the stored balance list and replaces the earlier one. A partial reading does not replace a complete list.
 
 `analysis` aggregates only normalized facts:
 
@@ -703,7 +713,9 @@ For a stored known-account scan, the dropped row contributes only to skipped cou
 
 `windowComplete: false` means coverage could not be proven.
 
-Pass the returned opaque continuation cursor with the same account and filters. For a stored scan it identifies the exact previous page, even if that page is read again or the local clock changes. Cursor rejection returns a safe error and does not create a complete-history claim.
+Pass the returned opaque continuation cursor unchanged with the same account, relationship, function, checkpoint bounds and timestamp bounds. For a stored scan it identifies the exact previous page, even if that page is read again or the local clock changes. A cursor belongs to the request and the full GraphQL endpoint that produced it. Another request or endpoint returns `input_invalid` with `reason: "cursor_invalid"` and does not create a complete-history claim. The page `limit` may change.
+
+`persistence.scan.continuity.predecessorScanId` names the previous page of a stored scan when the scan proved it follows that page. A page without `continuity` can still be continued, but no page after it can complete a requested window.
 
 Tool source comparison:
 
@@ -731,7 +743,7 @@ Output fields:
 
 - `coverage` describes whether stored scan rows prove the requested range is complete, partial, or absent.
 - `status: "account_not_known"` means the explicit account is not a known local wallet in the local activity store. In that status the tool does not return `scanNeeded`.
-- `scanNeeded`, when present, names `read_scan_sui_account_activity` as the bounded scan tool that can gather local evidence for a known account.
+- `scanNeeded`, when present, names `read_scan_sui_account_activity` as the bounded scan tool that can gather local evidence for a known account. Its `fromTimestamp` and `toTimestamp` are the scan inputs. A scan includes its end, so `toTimestamp` is the last millisecond inside the requested range.
 - `netFlowBars` are observed account-scoped raw token balance-change bars from stored normalized activity rows.
 - `balanceStatus` is currently `unavailable_no_balance_anchor`, and `balanceBars` is empty. Do not present net-flow bars as held balances.
 - `sourceTransactions` reports how many stored rows were read, returned, truncated, and detail-covered.
@@ -843,7 +855,10 @@ evidence and review-state checks for:
 - protocol fee evidence, including DeepBook DEEP fee evidence;
 - local unsigned transaction material build when that stage completes;
 - an internal Sui transaction digest commitment bound to the stored local material when that stage completes;
-- object ownership evidence derived from stored local material and Sui owner/type reads when that stage completes.
+- object ownership evidence derived from stored local material and Sui
+  reference/owner/type reads when that stage completes. Each owned object read
+  must return the version and digest the stored transaction names; each shared
+  object read must return its initial shared version.
 - human-readable review facts derived from the material-bound quote policy,
   object ownership evidence, and internal digest binding when that stage
   completes.
@@ -920,6 +935,15 @@ computation still requires human-readable and simulation summaries. Its
 invalidated stored result does not. Failed computations require explicit Retry;
 only previously ready material can become `review_evidence_stale` for automatic
 renewal. An expired approval click never approves the renewed revision.
+
+`refreshReason: "quote_stale"` means the prepared quote or transaction can no
+longer be used and new amounts must be prepared. The failed check gives the
+observed cause. `transaction_object_reference_mismatch` means the Sui mainnet
+read returned a different reference for an object than the prepared transaction
+names; it does not say when or why the two came to differ. Nothing was signed or
+submitted, and the user must press Retry to prepare a new transaction. A
+simulation result that belongs to another transaction is refused with
+`review_time_simulation_result_invalid`.
 
 Those checks and lifecycle stages are pre-signing review evidence only. They do
 not expose transaction bytes, signing data, signing readiness, route
@@ -1191,7 +1215,11 @@ separate from current eligibility. After signing admission, a management card
 only refers to its exact attempt and grants no new preparation or signature.
 
 Only `completed` has `executionResult`, with `attemptId`, review/plan IDs,
-`status: success | failure`, the exact digest, verified `chainReceipt` and time.
+`status: success | failure`, the exact digest, `chainReceipt`, `origin` and time.
+`origin: "verified_here"` means this installation verified the receipt from its
+own node read. `origin: "imported"` means the result came from a restored backup
+and this installation did not verify it. An imported result is history and does
+not authorize any action.
 Only failed chain effects have `failureReason: chain_execution_failed`. Wallet
 rejection, local timeout, unavailable receipts and lost submission responses
 never fabricate a chain failure. An unknown result retains the digest for later
@@ -1427,16 +1455,28 @@ A request's `reason` distinguishes a directly confirmed transaction-digest
 mismatch from submission checks that could not be completed. Incomplete SDK,
 network or storage checks do not prove a wrong signer, wallet rejection or chain
 failure. Backend-authored domain reasons remain specific; raw SDK/RPC/database
-errors are not exposed. For a failed chain outcome, public results keep the
-structured `effectsStatus` facts but omit the SDK free-text `errorMessage`.
-This applies to stored request reads, closed and saved review cards, live and
-saved receipt cards, execution details in stored activity, and the execution
-results in a local-data backup export. The Receipt view shows the structured
-`errorKind` and `failedCommand` facts as received. A backup export also carries
-stored review states in the same public form that review reads return, applied
-alike to state snapshots and admitted requests. Backup restore validation is
-unchanged. The stored verified record itself is unchanged. Already committed signature-verification facts are
-retained when a later submission-admission check fails.
+errors are not exposed. For a failed chain outcome, the stored record keeps the
+observed facts: `errorKind`, the failed command and the abort location and code
+when the transaction read returned them, beside the receipt's own
+`packageCalls`. The SDK free-text
+error message is neither stored nor returned. Public results return
+`effectsStatus.errorKind` and `effectsStatus.failedCommand`, and add
+`effectsStatus.minimumReceiveFailure: true` only when those observed facts match
+the minimum-receive check frozen in the reviewed transaction with the same
+digest. The cause is derived at each read. A failure without enough facts keeps
+its status and has no stated cause. This applies to stored request reads, closed
+and saved review cards, and execution details in stored activity. An independent
+Receipt card reads one digest from the chain. It adds the cause only when this
+running server holds the live request for exactly that transaction and sender.
+It never takes reviewed conditions from a restored backup.
+
+A local-data backup carries the observed failure facts and the reviewed
+conditions, not a derived cause or an `origin`. After a restore the same cause
+is derived again from those facts. Export and restore apply the same checks. A
+backup also carries stored review states in the same public form that review
+reads return, applied alike to state snapshots and admitted requests. Already
+committed signature-verification facts are retained when a later
+submission-admission check fails.
 
 ### Stored review activity
 
@@ -1490,12 +1530,9 @@ Settings restart confirmation (each request's `approval_revocable` and the
 awaiting approval, holding local signing permission, before its deadline and
 with no observed outcome retained. A change of that decision makes an earlier
 confirmation stale at final admission, also when the stored request revision
-did not change. A restart preparation recorded before `approval_revocable`
-existed records no such decision, so its card shows only the number of
-transaction requests, with no count of approvals to stop, and a note to check
-the restart again. Its status is not read as an approval or a wallet answer.
-Confirming it is refused as stale (`card_conflict`) without stopping anything;
-a new check records the decision.
+did not change. Every restart preparation records this decision for each request.
+Confirming a stale preparation is refused (`card_conflict`) without stopping
+anything; a new check records the current decision.
 
 The same `requestProgress`, decided once per read, is also returned by
 `session_get_review_status`, `session_get_execution_result`,
@@ -1574,20 +1611,11 @@ authority.
 `reason` is read exactly as recorded when the status changed, for example the
 denied node access that made the outcome unknown. A later saved observation of
 the same digest (such as "not found") is reported only in `lastObservation`
-and never replaces that cause on read. Earlier releases replaced a cause
-phrased as a node observation with the latest observation's message when
-reading; the stored rows are unchanged, so existing records and backups now
-show their recorded cause.
+and never replaces that cause on read.
 
-Compatibility: `lookupFailure` is stored inside the existing
-`review_requests.observation_json` column, beside the node observation
-(`{ kind, observedAt }`), and exported in that column. Existing rows and
-backups, which hold the observation alone or no value, are read and restored
-unchanged. The database schema and backup format identifier are
-unchanged. A release before this field rejects a live row or backup row whose
-`observation_json` contains `lookupFailure` (or holds only a failure) as an
-invalid stored observation, and a closed card saved with such a request; it
-does not misread it as an observation.
+`lookupFailure` is stored in the `review_requests.observation_json` column,
+beside the node observation (`{ kind, observedAt }`), and exported in that
+column. The column can hold either fact, both or no value.
 
 A review started with `action_start_review` is bound to its confirmed fixed
 account when it is created (`created` then `wallet_connected` at the creation
@@ -1625,8 +1653,8 @@ attempt. This metric is neither a submission total nor a mandatory funnel step.
 `read_get_review_session_detail` returns the current `request`, full
 `requestCount`, capped `requests`, revision-bound state snapshots and transitions
 with `domain` and optional attemptId, and `requestProgress` for a current
-request recorded as waiting. Each request may contain a verified
-`execution`; absent execution does not imply failure. Current request is returned
+request recorded as waiting. Each request may contain an `execution` with its
+`origin`; absent execution does not imply failure. Current request is returned
 even if the history list is truncated. Historical attempts remain evidence after
 live cleanup or public backup import, never authority to manage or sign.
 Response-local `userAnswerUse` only enables execution answers where execution
@@ -1784,22 +1812,10 @@ another delivery card, a status card opened after the save and the saved card
 URI all read the same location. The location is the record of that save, not
 proof that the file exists now.
 
-A save recorded by an earlier version may lack the stored location. The server
-then uses only the closed card of the same save attempt, and only when it
-names this operation, file ID, SHA-256, size, save attempt, save time and a
-completed `stored_locally` result in the current data epoch. It never
-recomputes a path or uses another card's value. When the saved outcome itself
-is a fact of this operation but its location cannot be verified, a still-open
-delivery or status card reads a limited past result: `phase: "terminal"`,
-`result.outcome: "completed"`, `result.completionScope: "backup_delivery"`,
-`result.message: "A local save was recorded. Its location could not be
-verified."` and `result.details` containing exactly
-`backupLocationStatus: "unverified"`, `backupLocationReason`
-(`legacy_location_missing` or `legacy_location_mismatch`) and `backupSavedAt`.
-The limited result has no `backupLocation`, `download`, `file`, input or file
-action; it creates, sends or copies nothing. Already closed cards keep their
-stored content. When the save itself cannot be tied to the operation, the
-existing conflict is returned instead.
+A save outcome is recorded only together with its verified location. The server
+never recomputes a path or takes it from another card. A record that names a
+saved backup without its location is not valid and is refused; reading it
+creates, sends or copies nothing.
 
 Current `data.facts` uses the same fixed-address and connection qualification rules
 as interaction status, through a fact reader that does not settle another
@@ -1853,7 +1869,8 @@ Backup uploads accept at most 16 MiB before Base64/JSON wrapping. Chunk offsets,
 reservations, canonical Base64, full length and SHA-256 are verified. The entire
 internal MCP JSON-RPC message remains within 65,536 UTF-8 bytes; oversized upload
 rejection can report a smaller raw chunk limit before any write. The backup check validates
-strict current backup shape/references without endpoint contact. Confirmation
+the exact current backup `format`, strict shape and references without endpoint
+contact. A backup in another format is refused and not converted. Confirmation
 verifies imported endpoints report Sui mainnet and rechecks current data and
 unsettled wallet/transaction work before atomic replacement. A request still
 awaiting approval before its deadline stays unsettled after the wallet service

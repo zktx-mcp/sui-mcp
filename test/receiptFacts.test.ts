@@ -83,7 +83,9 @@ describe("parseReceipt", () => {
   });
 
   it("accepts a failed-effects receipt and a missing sender (both legitimate, not drift)", () => {
-    expect(parseReceipt({ ...validReceipt(), effectsStatus: { success: false, errorMessage: "Move abort" } })).not.toBeNull();
+    const effectsStatus = { success: false, errorKind: "InsufficientCoinBalance", failedCommand: 3, minimumReceiveFailure: true };
+    expect(parseReceipt({ ...validReceipt(), effectsStatus })?.effectsStatus).toEqual(effectsStatus);
+    expect(parseReceipt({ ...validReceipt(), effectsStatus: { success: false } })?.effectsStatus).toEqual({ success: false });
     const noSender = validReceipt();
     delete noSender.sender;
     expect(parseReceipt(noSender)).not.toBeNull();
@@ -107,8 +109,8 @@ describe("parseReceipt", () => {
   it("rejects a non-boolean effectsStatus.success (the drift that showed success as 'failure')", () => {
     expect(parseReceipt({ ...validReceipt(), effectsStatus: { success: "true" } })).toBeNull();
     expect(parseReceipt({ ...validReceipt(), effectsStatus: {} })).toBeNull();
-    // A non-string error message on a failed status is also drift.
-    expect(parseReceipt({ ...validReceipt(), effectsStatus: { success: false, errorMessage: 7 } })).toBeNull();
+    // A non-string error kind on a failed status is also drift.
+    expect(parseReceipt({ ...validReceipt(), effectsStatus: { success: false, errorKind: 7 } })).toBeNull();
   });
 
   it("rejects non-array balanceChanges / packageCalls and non-object objectTypes", () => {

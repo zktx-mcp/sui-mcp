@@ -1,12 +1,13 @@
+import { createHash } from "node:crypto";
 import { compareActivityFactsDescending, isMonotonicActivityOrder } from "../core/activity/transactionActivityScanPolicy.js";
 import type { SuiGraphQLClient } from "@mysten/sui/graphql";
 import { type ExternalActivityRelationship, type ScanSourceRange } from "../core/activity/activityStore.js";
 import {
   TransactionActivitySourceError,
+  type SuiTransactionActivityEndpoint,
   type SuiTransactionActivityFact,
   type SuiTransactionActivityPage,
-  type SuiTransactionActivitySource,
-  type SuiTransactionActivitySourceInfo
+  type SuiTransactionActivitySource
 } from "../core/activity/transactionActivityTypes.js";
 import { SuiEndpointError, parseGraphqlUrl } from "../core/suiEndpoint.js";
 import {
@@ -39,7 +40,7 @@ export class GraphqlSuiTransactionActivitySource implements SuiTransactionActivi
   private readonly verifyTimeoutMs: number;
   private verified: {
     client: SuiGraphQLClient;
-    info: SuiTransactionActivitySourceInfo;
+    info: SuiTransactionActivityEndpoint;
     limits: GraphqlServiceLimits;
   } | undefined;
 
@@ -50,7 +51,7 @@ export class GraphqlSuiTransactionActivitySource implements SuiTransactionActivi
     this.verifyTimeoutMs = options.verifyTimeoutMs ?? DEFAULT_SUI_GRAPHQL_ENDPOINT_VERIFY_TIMEOUT_MS;
   }
 
-  async verifyMainnet(): Promise<SuiTransactionActivitySourceInfo> {
+  async verifyMainnet(): Promise<SuiTransactionActivityEndpoint> {
     if (!this.verified) {
       const verified = await verifyMainnetGraphqlEndpoint({
         url: this.url,
@@ -65,6 +66,7 @@ export class GraphqlSuiTransactionActivitySource implements SuiTransactionActivi
         info: {
           transport: "graphql",
           endpointHost: new URL(this.url).host,
+          endpointSha256: createHash("sha256").update(this.url).digest("hex"),
           chainIdentifier: verified.chainIdentifier
         }
       };

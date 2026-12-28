@@ -68,7 +68,7 @@ export type ScanSourceRange = { first: ScanCheckpoint; last: ScanCheckpoint };
 
 export type ScanContinuity = import("./transactionActivityScanPolicy.js").ScanPageProof;
 export type ScanContinuationQuery = Pick<ExternalActivityScanInput,
-  "kind" | "relationship" | "functionTarget" | "fromCheckpoint" | "toCheckpoint" | "fromTimestamp" | "toTimestamp" | "chainIdentifier" | "endpointHost"> &
+  "kind" | "relationship" | "functionTarget" | "fromCheckpoint" | "toCheckpoint" | "fromTimestamp" | "toTimestamp" | "chainIdentifier" | "endpointSha256"> &
   { accountId: number; scanId: string };
 export type ExternalActivityScanInput = {
   scanId: string;
@@ -77,6 +77,8 @@ export type ExternalActivityScanInput = {
   relationship: ExternalActivityRelationship;
   inputDigest?: string | undefined;
   functionTarget?: string | undefined;
+  /** The saved page this request continued, whether or not either page proves anything about the window. */
+  predecessorScanId?: string | undefined;
   continuity?: ScanContinuity | undefined;
   sourceUpperTimestamp?: string | undefined;
   sourceUpperCheckpoint?: string | undefined;
@@ -88,6 +90,8 @@ export type ExternalActivityScanInput = {
   requestCursor?: string | undefined;
   responseCursor?: string | undefined;
   endpointHost: string;
+  /** Identifies the full configured endpoint. Kept with the stored scan only; scan records never carry it. */
+  endpointSha256: string;
   chainIdentifier: string;
   fetchedAt: string;
   hasMore: boolean;
@@ -116,7 +120,8 @@ export type ExternalActivityScanRecord = {
   relationship: ExternalActivityRelationship;
   inputDigest?: string | undefined;
   functionTarget?: string | undefined;
-  continuity?: ScanContinuity | undefined;
+  /** What the page proves, named together with the page it continued. Absent for a page that proves nothing. */
+  continuity?: (ScanContinuity & { predecessorScanId?: string | undefined }) | undefined;
   sourceUpperTimestamp?: string | undefined;
   sourceUpperCheckpoint?: string | undefined;
   fromCheckpoint?: string | undefined;

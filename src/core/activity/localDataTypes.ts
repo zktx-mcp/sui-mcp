@@ -1,5 +1,9 @@
 import type { WalletChainId } from "../session/chainAccounts.js";
-export const LOCAL_DATA_EXPORT_FORMAT = "sui-mcp.local-data" as const;
+// The one supported meaning of stored user records. The database schema, a backup
+// file and the shared server all carry this exact value, and each one is refused
+// when it differs. Change it whenever a stored field, or what a stored JSON value
+// means, changes; there is no reader, repair or conversion for another value.
+export const LOCAL_DATA_EXPORT_FORMAT = "sui-mcp.local-data.2" as const;
 export const LOCAL_DATA_NETWORK = "mainnet" as const;
 
 export type LocalDataCounts = {
@@ -128,7 +132,9 @@ export type ExternalActivityScanExportRow = {
   limit_count: number;
   request_cursor: string | null;
   response_cursor: string | null;
+  predecessor_scan_id: string | null;
   endpoint_host: string;
+  endpoint_sha256: string;
   chain_identifier: string;
   fetched_at: string;
   stored_count: number;

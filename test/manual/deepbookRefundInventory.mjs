@@ -19,7 +19,7 @@ const { createCardStore } = await load("mcp-ui/readCards");
 const { SqliteActivityStore } = await load("core/activity/sqliteActivityStore");
 const { validateSupportedAdapterLifecycle } = await load("adapters/adapterLifecycleValidators");
 const { AccountInventoryReader } = await load("core/read/accountInventoryReader");
-const { SUI_METADATA_UNIT_SOURCE } = await load("core/read/coinMetadata");
+const { SUI_METADATA_UNIT_SOURCE, readSuiCoinMetadata } = await load("core/read/coinMetadata");
 const fixture = await createLocalPool(genesis, bundle);
 const { client, chain, execute, deep, poolId, managerId, pkg } = fixture;
 const coinType = type => normalizeStructTag("0x2::coin::Coin<"+type+">");
@@ -60,12 +60,12 @@ async function accountCard(owner, pageLimit) {
     return typeof member === "function" ? member.bind(target) : member;
   }});
   const db = new SqliteActivityStore({databasePath:":memory:",validateAdapterLifecycle:validateSupportedAdapterLifecycle});
-  const readService = new AccountInventoryReader({core}, async balance => {
-    const { coinMetadata } = await core.getCoinMetadata({coinType:balance.coinType});
-    if (!coinMetadata) return { ...balance, unit:{status:"unavailable",reason:"metadata_not_found"} };
-    return { ...balance, unit:{status:"available",source:SUI_METADATA_UNIT_SOURCE,
-      decimals:coinMetadata.decimals,symbol:coinMetadata.symbol,name:coinMetadata.name} };
-  }, () => new Date().toISOString());
+  const readService = new AccountInventoryReader({core}, () => new Date().toISOString(), async type => {
+    const { status, ...unit } = await readSuiCoinMetadata(client, type);
+    if (status !== "found") return { status:"unavailable",
+      reason:{absent:"metadata_not_found",failed:"metadata_lookup_failed"}[status] ?? status };
+    return { status:"available", source:SUI_METADATA_UNIT_SOURCE, ...unit };
+  });
   const cards = createCardStore({records:db.createCardRecordStore(),ownerId:"local-refund-fixture",readService});
   const server = createMcpServer({readService,activityStore:db,cards:{store:cards},logger:{error(){}}});
   const host = new Client({name:"local-refund-account",version:"1"},{capabilities:{extensions:{[EXTENSION_ID]:{mimeTypes:[RESOURCE_MIME_TYPE]}}}});

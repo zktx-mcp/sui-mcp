@@ -3,7 +3,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { SqliteDatabase } from "../activity/sqliteActivityStoreTypes.js";
 import type { CardRecord } from "./cardSession.js";
 import { SqliteCardRecordStore } from "./sqliteCardStore.js";
-import { SETTINGS_UNVERIFIED_SAVE_LOCATION_MESSAGE, unverifiedSaveLocationDetailsSchema, type UnverifiedSaveLocation } from "./settingsOperation.js";
 import { SettingsConflict, settingsDownload, settingsViewSchema, storedSettingsDownloadSchema, type SettingsDownload, type SettingsDownloadFileAction, settingsDraftSchema, settingsResultSchema, retainedBackupRejection, type SettingsAction, type SettingsOperation, type SettingsFile, type SettingsResult } from "./settingsOperation.js";
 import { isSettingsDownloadFile, settingsBackupPath, SETTINGS_FILE_CLEANUP_SQL } from "./settingsFileIdentity.js";
 import type { SettingsLocalSave, SettingsLocalSaveOutcome, SettingsPhysicalFileIdentity } from "./settingsOperation.js";
@@ -379,13 +378,9 @@ export class SqliteSettingsWorkflowStore {
     });
   }
   // The consent meaning of the current attempt is the fact fixed when that
-  // attempt was admitted. A record written before that fact was stored keeps
-  // it unknown; with earlier attempts present, automatic saving is never
-  // inferred for it.
+  // attempt was admitted. The stored record always names its current attempt.
   previousDeliveryPossible(download: SettingsDownload): boolean {
-    const current = download.attempts.find((a) => a.attemptId === download.currentAttemptId);
-    if (current?.possibleEarlierDelivery !== undefined) return current.possibleEarlierDelivery;
-    return download.attempts.some((a) => a.attemptId !== download.currentAttemptId);
+    return download.attempts.find((a) => a.attemptId === download.currentAttemptId)!.possibleEarlierDelivery;
   }
   private admitLocalSave(operation: SettingsOperation, file: SettingsFile, saved: SettingsLocalSave,
     saveAttemptId: string, allowPossibleCopy: boolean, cardId: string, previousSaveAttemptId?: string): SettingsLocalSave {
@@ -453,9 +448,7 @@ export class SqliteSettingsWorkflowStore {
     return view.data;
   }
   private terminalView(operation: SettingsOperation, result: SettingsResult, display?: Record<string, unknown>) {
-    // A limited past save names no file: its suggested name is not shown either.
-    const limited = unverifiedSaveLocationDetailsSchema.safeParse(result.details).success;
-    const file = operation.fileId && !limited ? this.file(operation.fileId) : undefined;
+    const file = operation.fileId ? this.file(operation.fileId) : undefined;
     const { file: _file, ...extra } = display ?? {};
     return { kind: "settings", operationId: operation.operationId, phase: "terminal", result,
       ...(operation.draft ? { draft: operation.draft } : {}), temporaryFileCleanup: this.temporaryFileCleanup(operation.operationId),
@@ -493,21 +486,10 @@ export class SqliteSettingsWorkflowStore {
   finishDownloadCard(id: string, cardId?: string, finalResult?: SettingsResult): void {
     const operation = this.get(id), download = operation && settingsDownload(operation);
     if (!operation || !download) return;
-    const local = download.localSave;
-    const saved = this.savedBackupLocation(operation, download);
-    const backupLocation = saved?.status === "verified" ? saved.location : undefined;
+    const local = download.localSave, backupLocation = local?.location;
     const target = cardId ?? local?.attempts.find((a) => a.saveAttemptId === local.currentSaveAttemptId)?.cardId ?? download.attempts.find((a) => a.attemptId === download.currentAttemptId)?.cardId;
     const card = target && this.cards.get(target);
     if (!card) return;
-    if (saved?.status === "unverified") {
-      // Only a still-open card reads the limited result. The original closed
-      // card, its save time and the operation's recorded result stay as stored.
-      if (card.state.state !== "closed" && !this.cards.replace(card, { ...card, state: { ...card.state, state: "closed", reason: "completed",
-          revision: card.state.revision + 1, data: this.limitedSaveView(operation, saved) } }, this.now())) {
-        throw new SettingsConflict("The delivery result could not be saved.");
-      }
-      return;
-    }
     const report = download.attempts.find((a) => a.attemptId === download.currentAttemptId)?.hostReport;
     const succeeded = download.endReason === "stored_locally" || report === "acknowledged";
     const result = finalResult ?? this.downloadResult(operation);
@@ -523,50 +505,6 @@ export class SqliteSettingsWorkflowStore {
     if (!operation.result && operation.cardId === card.state.cardId) this.finish(id, result, display, reason);
     else if (card.state.state !== "closed" && !this.cards.replace(card, { ...card, state: { ...card.state, state: "closed", reason,
         revision: card.state.revision + 1, data: this.resultView(operation, result, display) } }, this.now())) throw new SettingsConflict("The delivery result could not be saved.");
-  }
-  // The one interpretation of a saved outcome's location. A current save
-  // stores its verified location with the outcome. An earlier format may have
-  // kept it only on the closed card of the same save attempt; that card is used
-  // only when it describes this operation, file, digest, size, save attempt and
-  // save time in the current data epoch. No path is recomputed and no other
-  // card's newer value substitutes for it. A location is the record of that
-  // save, not proof that the file exists now. When the save itself cannot be
-  // tied to this operation the existing conflict stands.
-  savedBackupLocation(operation: SettingsOperation, download: SettingsDownload):
-      { status: "verified"; location: { directory: string; filename: string } } |
-      { status: "unverified"; reason: UnverifiedSaveLocation["backupLocationReason"]; savedAt: string } | undefined {
-    const save = download.localSave;
-    if (save?.status !== "saved") return undefined;
-    if (save.location) return { status: "verified", location: save.location };
-    const attempt = save.attempts.find((a) => a.saveAttemptId === save.currentSaveAttemptId);
-    if (operation.dataEpoch !== this.control().data_epoch || !operation.fileId || save.fileId !== operation.fileId ||
-        !attempt || !save.savedAt || download.endReason !== "stored_locally") {
-      throw new SettingsConflict("The saved backup has no verified location.");
-    }
-    const unverified = (reason: UnverifiedSaveLocation["backupLocationReason"]) => ({ status: "unverified" as const, reason, savedAt: save.savedAt! });
-    const card = this.cards.get(attempt.cardId), raw = card?.state.data;
-    if (!card || card.state.state !== "closed" || !raw || typeof raw !== "object" ||
-        (raw as Record<string, unknown>).backupLocation === undefined) return unverified("legacy_location_missing");
-    const parsed = settingsViewSchema.safeParse(raw);
-    const location = parsed.success ? parsed.data.backupLocation : undefined;
-    if (!parsed.success || !location) return unverified("legacy_location_mismatch");
-    const view = parsed.data, recorded = view.download?.localSave;
-    const matches = card.operationId === operation.operationId && (card.scope === undefined || card.scope === "settings") &&
-      view.operationId === operation.operationId && view.draft?.kind === "download_backup" && view.phase === "terminal" &&
-      view.result?.outcome === "completed" && view.file?.fileId === save.fileId && view.file.sha256 === save.sha256 &&
-      view.file.totalSize === save.totalSize && view.download?.endReason === "stored_locally" && recorded?.status === "saved" &&
-      recorded.currentSaveAttemptId === attempt.saveAttemptId && recorded.savedAt === save.savedAt;
-    return matches ? { status: "verified", location } : unverified("legacy_location_mismatch");
-  }
-  limitedSaveResult(saved: { reason: UnverifiedSaveLocation["backupLocationReason"]; savedAt: string }): SettingsResult {
-    return { completionScope: "backup_delivery", outcome: "completed", recordedAt: this.now().toISOString(),
-      message: SETTINGS_UNVERIFIED_SAVE_LOCATION_MESSAGE,
-      details: { backupLocationStatus: "unverified", backupLocationReason: saved.reason, backupSavedAt: saved.savedAt } };
-  }
-  // A read-only past save result: no location, download, file, input,
-  // observation or retry. It grants no file creation, delivery or copy.
-  limitedSaveView(operation: SettingsOperation, saved: { reason: UnverifiedSaveLocation["backupLocationReason"]; savedAt: string }) {
-    return this.resultView(operation, this.limitedSaveResult(saved));
   }
   filesForCleanup(operationId?: string): SettingsFile[] {
     const rows = this.db.prepare(`SELECT file_id FROM settings_files WHERE cleanup!='complete' AND ${SETTINGS_FILE_CLEANUP_SQL}

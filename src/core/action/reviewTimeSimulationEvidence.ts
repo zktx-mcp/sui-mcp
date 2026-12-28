@@ -1,4 +1,4 @@
-import { matchesMinimumAbort, type ReviewedOutputGuard } from "./suiChainReceiptMapping.js";
+import { missedReviewedMinimum, packageCallsFromTransaction, type CommandFailure, type ReviewedOutputGuard } from "./suiChainReceiptMapping.js";
 import { GrpcTypes } from "@mysten/sui/grpc";
 import { describeTransactionFunding, assertTransactionFundingMatches, transactionFundingDescriptionSchema } from "./transactionFunding.js";
 import type { SuiClientTypes } from "@mysten/sui/client";
@@ -382,7 +382,14 @@ export function createReviewTimeSimulationProducer(
       ] };
     }
     const simulatedTransaction = simulationResult;
-    if (!simulatedTransaction?.effects?.status || typeof simulatedTransaction.effects.status.success !== "boolean") {
+    const digest = parsed.transactionMaterialDigest.transactionDigest;
+    const returnedBytes = simulatedTransaction?.transaction?.bcs?.value;
+    // A result says nothing about this review, whether it succeeded or failed,
+    // unless it names this transaction and returns exactly the submitted bytes.
+    // This is the one place that binds the result to the reviewed transaction.
+    if (typeof simulatedTransaction?.effects?.status?.success !== "boolean" || simulatedTransaction.effects.transactionDigest !== digest ||
+        (simulatedTransaction.digest !== undefined && simulatedTransaction.digest !== digest) ||
+        !(returnedBytes instanceof Uint8Array) || !Buffer.from(material.transactionBytes).equals(returnedBytes)) {
       return {
         status: "blocked",
         blockedReason: "object_resolution_failed",
@@ -396,20 +403,11 @@ export function createReviewTimeSimulationProducer(
     }
     if (simulatedTransaction.effects.status.success === false) {
       const failureKind = simulatedTransaction.effects.status.error?.kind;
-      const failedCommand = simulatedTransaction.effects.status.error?.command;
-      const guard = input.minimumOutputGuard;
-      const detail = simulatedTransaction.effects.status.error?.errorDetails;
-      const abort = detail?.oneofKind === "abort" ? detail.abort : undefined;
-      const digest = input.transactionMaterialDigest.transactionDigest;
-      const returnedBytes = simulatedTransaction.transaction?.bcs?.value;
-      if (simulatedTransaction.effects.transactionDigest === digest && returnedBytes instanceof Uint8Array &&
-          Buffer.from(material.transactionBytes).equals(returnedBytes) && failedCommand !== undefined && guard?.transactionDigest === digest && (
-          (guard.commandFailure === "InsufficientCoinBalance" && Number(failedCommand) === guard.commandIndex && failureKind === GrpcTypes.ExecutionError_ExecutionErrorKind.INSUFFICIENT_COIN_BALANCE) ||
-          (failureKind === GrpcTypes.ExecutionError_ExecutionErrorKind.MOVE_ABORT && matchesMinimumAbort(guard, digest,
-            Number(failedCommand), abort?.location?.package, abort?.location?.module, abort?.abortCode?.toString())))) {
+      if (missedReviewedMinimum(input.minimumOutputGuard, digest,
+          simulatedCommandFailure(simulatedTransaction.effects.status.error), packageCallsFromTransaction(parsed.transactionData))) {
         return { status: "refresh_required", refreshReason: "quote_unavailable", checks: [
-          failReviewCheck("minimum_output_not_met", "Minimum receive amount not reached",
-            "The checked transaction received less than the reviewed minimum. Refresh to obtain a new quote.", "simulation")
+          failReviewCheck("minimum_output_not_met", "Minimum receive condition not met",
+            "The checked transaction did not meet the reviewed minimum receive condition. Refresh to obtain a new quote.", "simulation")
         ] };
       }
       const failureReason = failureKind === GrpcTypes.ExecutionError_ExecutionErrorKind.INSUFFICIENT_GAS
@@ -436,12 +434,11 @@ export function createReviewTimeSimulationProducer(
     try {
       evidence = createReviewTimeSimulationEvidenceFromTransaction({
         transactionMaterial: parsed.transactionMaterial,
-        transactionMaterialDigest: parsed.transactionMaterialDigest,
-        recomputedTransactionDigest: parsed.transactionMaterialDigest.transactionDigest,
+        transactionDigest: digest,
         verifiedData: parsed.transactionData,
         chainIdentifier: options.chainIdentifier,
         transaction: simulatedTransaction,
-        submittedBytes: material.transactionBytes,
+        effects: simulatedTransaction.effects,
         simulatedAt: observedAt
       });
       verifyReviewTimeSimulationEvidence({
@@ -483,26 +480,14 @@ export function createReviewTimeSimulationProducer(
 
 function createReviewTimeSimulationEvidenceFromTransaction(input: {
   transactionMaterial: LocalTransactionMaterialHandle;
-  transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
-  recomputedTransactionDigest: string;
+  transactionDigest: string;
   verifiedData: ReturnType<Transaction["getData"]>;
   chainIdentifier: string;
-  submittedBytes: Uint8Array;
   transaction: GrpcTypes.ExecutedTransaction;
+  effects: GrpcTypes.TransactionEffects;
   simulatedAt: Date;
 }): ReviewTimeSimulationEvidence {
-  const tx = input.transaction;
-  if (input.recomputedTransactionDigest !== input.transactionMaterialDigest.transactionDigest ||
-      (tx.digest !== undefined && tx.digest !== input.recomputedTransactionDigest)) {
-    throw new Error("simulation transaction digest must match stored material");
-  }
-  const returnedBytes = tx.transaction?.bcs?.value;
-  if (!(returnedBytes instanceof Uint8Array) || !Buffer.from(input.submittedBytes).equals(returnedBytes)) {
-    throw new Error("simulation must return exactly the submitted transaction bytes");
-  }
-  if (!tx.effects || tx.effects.transactionDigest !== input.recomputedTransactionDigest) {
-    throw new Error("simulated effects digest must match the stored material digest");
-  }
+  const { transaction: tx, effects } = input;
   if (!Array.isArray(tx.balanceChanges) || !tx.objects || !Array.isArray(tx.objects.objects)) {
     throw new Error("simulation is missing balance changes or object type evidence");
   }
@@ -510,8 +495,8 @@ function createReviewTimeSimulationEvidenceFromTransaction(input: {
     if (typeof object.objectType !== "string" || !object.objectType) throw new Error("simulation object type is missing");
     return [normalizeSimulationAddress(object.objectId!, "object type id"), object.objectType];
   }));
-  const gas = tx.effects.gasUsed;
-  const objectChanges = tx.effects.changedObjects.map((change) => ({
+  const gas = effects.gasUsed;
+  const objectChanges = effects.changedObjects.map((change) => ({
     objectId: normalizeSimulationAddress(change.objectId!, "object change id"),
     ...(objectTypes.has(change.objectId!) ? { objectType: objectTypes.get(change.objectId!)! } : {}),
     inputState: simulationEnum(GrpcTypes.ChangedObject_InputObjectState, change.inputState),
@@ -522,11 +507,11 @@ function createReviewTimeSimulationEvidenceFromTransaction(input: {
     evidenceVersion: REVIEW_TIME_SIMULATION_EVIDENCE_VERSION,
     materialId: input.transactionMaterial.materialId, reviewSessionId: input.transactionMaterial.reviewSessionId,
     planId: input.transactionMaterial.planId, account: input.transactionMaterial.account,
-    transactionDigest: input.recomputedTransactionDigest, kind: "review_time_simulation",
+    transactionDigest: input.transactionDigest, kind: "review_time_simulation",
     provider: REVIEW_TIME_SIMULATION_PROVIDER, network: "sui:mainnet", checksEnabled: true,
     requiredFields: [...WALLET_REVIEW_REQUIRED_SIMULATION_FIELDS], missingFields: [], status: "success",
     simulatedAt: input.simulatedAt.toISOString(), expiresAt: input.transactionMaterial.expiresAt,
-    effects: { transactionDigest: tx.effects.transactionDigest, gasCostSummary: summarizeGasCost({
+    effects: { transactionDigest: effects.transactionDigest, gasCostSummary: summarizeGasCost({
       computationCost: gas?.computationCost?.toString()!, storageCost: gas?.storageCost?.toString()!,
       storageRebate: gas?.storageRebate?.toString()!, nonRefundableStorageFee: gas?.nonRefundableStorageFee?.toString()!
     }), changedObjectCount: objectChanges.length },
@@ -592,6 +577,20 @@ function normalizeSimulationAddress(value: string, label: string): string {
     throw new Error(`simulation ${label} must be a valid Sui address`);
   }
   return normalized;
+}
+
+// The simulated failure in the same terms as a chain receipt.
+function simulatedCommandFailure(error: GrpcTypes.ExecutionError | undefined): CommandFailure {
+  const failedCommand = error?.command === undefined ? undefined : Number(error.command);
+  const detail = error?.errorDetails.oneofKind === "abort" ? error.errorDetails.abort : undefined;
+  const packageId = detail?.location?.package === undefined ? undefined : parseSuiAddress(detail.location.package);
+  const module = detail?.location?.module, code = detail?.abortCode?.toString();
+  return {
+    errorKind: error?.kind === GrpcTypes.ExecutionError_ExecutionErrorKind.INSUFFICIENT_COIN_BALANCE ? "InsufficientCoinBalance" : undefined,
+    failedCommand,
+    abort: error?.kind === GrpcTypes.ExecutionError_ExecutionErrorKind.MOVE_ABORT && packageId && module !== undefined && code !== undefined
+      ? { packageId, module, code } : undefined
+  };
 }
 
 function blockedReasonForSimulationFailure(kind: GrpcTypes.ExecutionError_ExecutionErrorKind | undefined): BlockedReason {

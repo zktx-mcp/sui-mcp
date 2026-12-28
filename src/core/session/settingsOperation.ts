@@ -57,11 +57,11 @@ const storedLocalSaveSchema = z.object({ status: z.enum(["needs_consent", "savin
     admittedAt: z.string().datetime(), allowPossibleCopy: z.boolean() }).strict()),
   sourceIdentity: settingsFileIdentitySchema.optional(), savedAt: z.string().datetime().optional(), failure: localSaveFailure.optional(),
   // The location verified with this save's outcome. Every reader of the saved
-  // result uses it; it is recorded only together with `saved`.
+  // result uses it; `saved` is always recorded with it and nothing else is.
   location: z.object({ directory: z.string().min(1), filename: z.string().min(1) }).strict().optional()
 }).strict().superRefine((value, context) => {
-  if (value.location && value.status !== "saved") {
-    context.addIssue({ code: "custom", message: "Only a saved backup has a verified location." });
+  if ((value.status === "saved") !== (value.location !== undefined)) {
+    context.addIssue({ code: "custom", message: "A saved backup, and only that, has a verified location." });
   }
   if (value.status === "needs_consent" ? value.attempts.length !== 0 || value.currentSaveAttemptId !== undefined :
       !value.currentSaveAttemptId || !value.attempts.some((a) => a.saveAttemptId === value.currentSaveAttemptId)) {
@@ -80,8 +80,7 @@ export const storedSettingsDownloadSchema = z.object({
     // Fixed when this attempt was admitted: an earlier attempt of the same
     // backup could already have delivered a copy then. A later report on an
     // earlier attempt does not change what this attempt's consent means.
-    // Records written before this field omit it.
-    possibleEarlierDelivery: z.boolean().optional(),
+    possibleEarlierDelivery: z.boolean(),
     hostReport: settingsDownloadReportSchema.optional(), failure: settingsDownloadFailureSchema.optional(),
     notSentReason: settingsDownloadNotSentReasonSchema.optional() }).strict()).min(1),
   readyAt: z.string().datetime().optional(), expiresAt: z.string().datetime().optional(), endReason: settingsDownloadEndSchema.optional(),
@@ -186,17 +185,6 @@ export class SettingsConflict extends Error {
   constructor(message: string, readonly retrySameReport = false) { super(message); }
 }
 
-// A legacy local save recorded as successful whose location was stored only
-// with its original closed card (or not at all). The save itself is a checked
-// fact of this operation; the location is not, so the limited result names
-// the save time and the reason, never a directory, filename or download.
-export const SETTINGS_UNVERIFIED_SAVE_LOCATION_MESSAGE = "A local save was recorded. Its location could not be verified.";
-export const unverifiedSaveLocationDetailsSchema = z.object({ backupLocationStatus: z.literal("unverified"),
-  backupLocationReason: z.enum(["legacy_location_missing", "legacy_location_mismatch"]),
-  backupSavedAt: z.string().datetime() }).strict();
-export type UnverifiedSaveLocation = z.infer<typeof unverifiedSaveLocationDetailsSchema>;
-const unverifiedSaveLocationKeys = Object.keys(unverifiedSaveLocationDetailsSchema.shape);
-
 export const settingsResultSchema: z.ZodType<SettingsResult> = z.object({
   outcome: z.enum(["completed", "failed", "interrupted", "superseded"]), recordedAt: z.string().datetime(),
   message: z.string().min(1), details: z.record(z.string(), z.unknown()).optional(), completionScope: z.literal("backup_delivery").optional()
@@ -281,14 +269,6 @@ export const settingsViewSchema = z.object({
   }
   if (value.download?.localSave?.status === "saved" && !value.backupLocation) {
     context.addIssue({ code: "custom", message: "A saved backup must identify its verified location." });
-  }
-  const details = value.result?.details;
-  if (details && unverifiedSaveLocationKeys.some((key) => key in details) && !(
-      unverifiedSaveLocationDetailsSchema.safeParse(details).success && value.phase === "terminal" &&
-      value.result?.outcome === "completed" && value.result.completionScope === "backup_delivery" &&
-      value.result.message === SETTINGS_UNVERIFIED_SAVE_LOCATION_MESSAGE && value.draft?.kind === "download_backup" &&
-      !value.backupLocation && !value.download && !value.file && !value.facts && !value.preparation)) {
-    context.addIssue({ code: "custom", message: "An unverified saved location is a limited past save result without location, file or download." });
   }
   if (value.temporaryFileCleanup && !value.result) context.addIssue({ code: "custom", message: "Cleanup of an applied or ended operation requires its recorded result." });
   if ((value.phase === "terminal") !== (value.result !== undefined) || value.phase === "terminal" && (value.observe || value.allowedActions.length || value.download?.allowedFileActions.length)) {

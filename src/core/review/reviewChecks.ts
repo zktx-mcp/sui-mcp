@@ -51,16 +51,6 @@ export const DEEPBOOK_QUOTE_INPUT_REJECTED_CHECK_ID = "deepbook_quote_input_reje
 export const QUOTE_SOURCE_UNCONFIRMED_MESSAGE =
   "The DeepBook quote source did not return a usable quote. The cause was not confirmed, and no quote was used.";
 
-// Public form of a stored review check, applied at every exit that returns a
-// saved review state. Earlier versions placed source exception text in
-// quote-source failure messages; whoever wrote such a stored message cannot be
-// confirmed, so only the fixed product text is kept. The projection is
-// idempotent and leaves the check ID, label, status and source.
-export function publicReviewCheck(check: ReviewCheck): ReviewCheck {
-  if (check.id !== DEEPBOOK_QUOTE_SOURCE_FAILED_CHECK_ID || check.message === QUOTE_SOURCE_UNCONFIRMED_MESSAGE) return check;
-  return { ...check, message: QUOTE_SOURCE_UNCONFIRMED_MESSAGE };
-}
-
 export function externalProposalReviewOnlyCheck(): ReviewCheck {
   return {
     id: "external_proposal_review_only",

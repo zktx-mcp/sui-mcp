@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isValidTransactionDigest } from "@mysten/sui/utils";
 import { SuiEndpointError } from "../suiEndpoint.js";
 import { parseSuiAddress } from "../suiAddress.js";
@@ -8,7 +8,8 @@ import {
   type AccountRecord,
   type ExternalActivityRelationship,
   type ExternalActivitySummaryFilter,
-  type ExternalActivityTransactionInput
+  type ExternalActivityTransactionInput,
+  type ScanContinuationQuery
 } from "./activityStore.js";
 import {
   compactExternalActivityTransactionDetails,
@@ -17,9 +18,9 @@ import {
   sanitizeExternalActivityTransactionDetailsForKnownAccount
 } from "./transactionActivityDetails.js";
 import {
-  attachRequestedAccountEffects,
   buildRequestedAccountActivity,
-  requestedAccountEffectsForTransaction
+  requestedAccountEffectsForTransaction,
+  requestedAccountTransactions
 } from "./transactionActivityAccountEffects.js";
 import {
   assertCheckpointRange,
@@ -47,10 +48,10 @@ import {
   type ScanSuiAccountActivityResult,
   type ScanSuiFunctionActivityInput,
   type ScanSuiFunctionActivityResult,
+  type SuiTransactionActivityEndpoint,
   type SuiTransactionActivityFact,
   type SuiTransactionActivityPage,
   type SuiTransactionActivitySource,
-  type SuiTransactionActivitySourceInfo,
   type SummarizeSuiAccountActivityResult,
   type SummarizeSuiActivityScanResult,
   type SummarizeSuiFunctionActivityScanResult
@@ -110,6 +111,24 @@ type ActivityScanRunResult<
   relationship: TRelationship;
 } & TExtra;
 
+const SAVED_PAGE_PREFIX = "scan:", UNSAVED_PAGE_PREFIX = "page:";
+type ActivityScanFlow = Omit<ScanContinuationQuery, "accountId" | "scanId">;
+
+// The provider position of an unsaved page travels with a hash of the request
+// and full endpoint it was returned for. The hash matches a position to its own
+// request; it is not a permission.
+function unsavedPageCursor(position: string, account: string, flow: ActivityScanFlow): string {
+  const { kind, relationship, functionTarget, fromCheckpoint, toCheckpoint, fromTimestamp, toTimestamp, chainIdentifier, endpointSha256 } = flow;
+  const binding = [account, kind, relationship, functionTarget, fromCheckpoint, toCheckpoint, fromTimestamp, toTimestamp,
+    chainIdentifier, endpointSha256, position].map((value) => value ?? null);
+  return `${UNSAVED_PAGE_PREFIX}${createHash("sha256").update(JSON.stringify(binding)).digest("hex")}.${Buffer.from(position).toString("base64url")}`;
+}
+
+function unsavedPagePosition(cursor: string, account: string, flow: ActivityScanFlow): string | undefined {
+  const position = Buffer.from(cursor.slice(cursor.indexOf(".") + 1), "base64url").toString();
+  return position !== "" && unsavedPageCursor(position, account, flow) === cursor ? position : undefined;
+}
+
 function withCompact<T extends { status: SuiTransactionActivityFact["status"]; details?: SuiTransactionActivityFact["details"] }>(transaction: T) {
   return transaction.details ? { ...transaction, compact: compactExternalActivityTransactionDetails(transaction.details, transaction.status) } : transaction;
 }
@@ -126,7 +145,7 @@ export class TransactionActivityService {
   async inspectSuiTransaction(input: InspectSuiTransactionInput): Promise<InspectSuiTransactionResult> {
     const digest = parseTransactionDigest(input.digest);
     const explicitAccount = input.account === undefined ? undefined : parseAccount(input.account);
-    const source = await this.verifySource();
+    const { endpointSha256, ...source } = await this.verifySource();
     const fetchedAt = this.now().toISOString();
     const received = await this.mapSourceCall(() => this.options.source.getTransaction(digest));
     const transaction = received && withCompact(received);
@@ -174,6 +193,7 @@ export class TransactionActivityService {
       inputDigest: digest,
       limit: 1,
       endpointHost: source.endpointHost,
+      endpointSha256,
       chainIdentifier: source.chainIdentifier,
       fetchedAt,
       hasMore: false,
@@ -253,22 +273,23 @@ export class TransactionActivityService {
       ? await this.resolveActiveAccount()
       : { account: parseAccount(input.request.account), accountSource: "explicit_filter" as const };
     const knownAccount = await this.options.activityStore.getKnownAccount(accountScope.account);
-    const source = await this.verifySource();
+    const { endpointSha256, ...source } = await this.verifySource();
     const fetchedAt = this.now().toISOString();
 
     const functionTarget = input.scanKind === "function_scan" ? parseSuiFunctionTarget((input.request as ScanSuiFunctionActivityInput).function).target : undefined;
-    const localCursorPrefix = "scan:";
+    // A continuation belongs to the request and full endpoint that produced it:
+    // a saved page is named by its scan, an unsaved page carries its own binding.
+    const flow = { kind: input.scanKind, relationship: input.relationship, functionTarget, fromCheckpoint, toCheckpoint,
+      fromTimestamp, toTimestamp, chainIdentifier: source.chainIdentifier, endpointSha256 };
     const cursor = input.request.cursor;
-    const predecessorId = cursor?.startsWith(localCursorPrefix) ? cursor.slice(localCursorPrefix.length) : undefined;
-    const predecessor = knownAccount && predecessorId ? this.options.activityStore.findScanPredecessor?.({
-      accountId: knownAccount.id, scanId: predecessorId, kind: input.scanKind, relationship: input.relationship,
-      ...(functionTarget ? { functionTarget } : {}), fromCheckpoint, toCheckpoint, fromTimestamp, toTimestamp,
-      chainIdentifier: source.chainIdentifier, endpointHost: source.endpointHost
+    const predecessor = knownAccount && cursor?.startsWith(SAVED_PAGE_PREFIX) ? this.options.activityStore.findScanPredecessor?.({
+      ...flow, accountId: knownAccount.id, scanId: cursor.slice(SAVED_PAGE_PREFIX.length)
     }) : undefined;
-    if (predecessorId !== undefined && !predecessor?.responseCursor) {
+    const requestCursor = cursor === undefined ? undefined
+      : predecessor?.responseCursor ?? unsavedPagePosition(cursor, accountScope.account, flow);
+    if (cursor !== undefined && requestCursor === undefined) {
       throw new TransactionActivityError("input_invalid", "Activity continuation does not belong to this scan.", { reason: "cursor_invalid" });
     }
-    const requestCursor = predecessor?.responseCursor ?? cursor;
     let page: SuiTransactionActivityPage;
     try {
       page = await input.sourceCall({
@@ -290,11 +311,13 @@ export class TransactionActivityService {
     }
 
     const orderingVerified = page.orderingVerified ?? isMonotonicActivityOrder(page.transactions);
-    const orderedTransactions = page.transactions.map(withCompact).sort(compareActivityFactsDescending);
+    const orderedTransactions = [...page.transactions].sort(compareActivityFactsDescending);
     const scanId = this.scanId();
     const range = page.sourceRange;
-    const upper = predecessor?.sourceUpperCheckpoint ?? range?.last.checkpoint;
-    const upperTime = predecessor?.sourceUpperTimestamp ?? range?.last.timestamp;
+    // A continued page keeps the upper bound of the flow it belongs to, also
+    // when that flow never established one.
+    const upper = predecessor ? predecessor.sourceUpperCheckpoint : range?.last.checkpoint;
+    const upperTime = predecessor ? predecessor.sourceUpperTimestamp : range?.last.timestamp;
     const previous = predecessor?.continuity;
     const previousLower = previous?.sourceLower;
     const lower = range && previousLower && BigInt(previousLower.checkpoint) > BigInt(range.first.checkpoint)
@@ -302,7 +325,6 @@ export class TransactionActivityService {
     const newest = orderedTransactions[0], oldest = orderedTransactions.at(-1);
     const pageProof = {
       rootScanId: previous?.rootScanId ?? scanId,
-      ...(predecessor ? { predecessorScanId: predecessor.scanId } : {}),
       ...(lower ? { sourceLower: lower } : {}),
       ...(newest?.checkpoint && newest.timestamp ? { newestCheckpoint: newest.checkpoint, newestTimestamp: newest.timestamp } : {}),
       ...(oldest?.checkpoint && oldest.timestamp ? { oldestCheckpoint: oldest.checkpoint, oldestTimestamp: oldest.timestamp } : {})
@@ -314,7 +336,7 @@ export class TransactionActivityService {
         BigInt(tx.checkpoint) <= BigInt(upper) && tx.timestamp <= upperTime) &&
       (!cursor || (previous?.sourceLower && scanPageFollows(previous, pageProof)));
     const continuity = contiguous ? pageProof : undefined;
-    const windowComplete = windowCompletion({ scanId, requestCursor, continuity, hasMore: page.hasMore,
+    const windowComplete = windowCompletion({ scanId, predecessorScanId: predecessor?.scanId, requestCursor, continuity, hasMore: page.hasMore,
       fromCheckpoint, toCheckpoint, fromTimestamp, toTimestamp, sourceUpperCheckpoint: upper, sourceUpperTimestamp: upperTime });
     const filteredTransactions = filterTransactionsForRequestedWindow(
       orderedTransactions,
@@ -327,9 +349,11 @@ export class TransactionActivityService {
         toTimestamp
       }
     );
-    const accountScopedTransactions = attachRequestedAccountEffects(filteredTransactions, accountScope.account, input.scanKind === "account_scan" && input.relationship === "affected");
+    const accountScopedTransactions = requestedAccountTransactions(filteredTransactions, accountScope.account,
+      input.scanKind === "account_scan" && input.relationship === "affected").map(withCompact);
     const responseCursor = page.hasMore ? page.cursor : undefined;
-    const continuationCursor = responseCursor && knownAccount && continuity ? localCursorPrefix + scanId : responseCursor;
+    const continuationCursor = responseCursor === undefined ? undefined
+      : knownAccount ? SAVED_PAGE_PREFIX + scanId : unsavedPageCursor(responseCursor, accountScope.account, flow);
     const incompleteReason = incompleteReasonForScan({ orderingVerified, windowComplete, hasMore: page.hasMore });
     const resultBase = {
       status: "ok" as const,
@@ -360,7 +384,9 @@ export class TransactionActivityService {
       };
     }
 
-    const storageTransactions = accountScopedTransactions.filter((transaction) =>
+    // Every returned row qualifies for storage on its own, before the answer
+    // folds repeated digests: an excluded row lends nothing to another one.
+    const storageTransactions = filteredTransactions.filter((transaction) =>
       transactionMatchesKnownStorageAccount(transaction, knownAccount.address, input.relationship)
     );
     const senders = new Map<string, Promise<AccountRecord | undefined>>();
@@ -378,7 +404,9 @@ export class TransactionActivityService {
       limit,
       requestCursor,
       responseCursor,
+      predecessorScanId: predecessor?.scanId,
       endpointHost: source.endpointHost,
+      endpointSha256,
       chainIdentifier: source.chainIdentifier,
       fetchedAt,
       hasMore: page.hasMore,
@@ -455,7 +483,7 @@ export class TransactionActivityService {
     };
   }
 
-  private async verifySource(): Promise<SuiTransactionActivitySourceInfo> {
+  private async verifySource(): Promise<SuiTransactionActivityEndpoint> {
     try {
       return await this.options.source.verifyMainnet();
     } catch (error) {

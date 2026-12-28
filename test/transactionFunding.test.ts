@@ -69,7 +69,7 @@ function fundingErrorKind(run: () => unknown): string | undefined {
   return undefined;
 }
 
-const objects = { getObject: vi.fn(async ({ objectId }: { objectId: string }) => ({ object: { objectId,
+const objects = { getObject: vi.fn(async ({ objectId }: { objectId: string }) => ({ object: { objectId, version: "1", digest: gasRef.digest,
   owner: objectId === clock ? { $kind: "Shared" as const, Shared: { initialSharedVersion: "1" } }
     : { $kind: "AddressOwner" as const, AddressOwner: account },
   type: objectId === clock ? "0x2::clock::Clock" : objectId === gasObject ? "0x2::coin::Coin<0x2::sui::SUI>" : `0x2::coin::Coin<${mainnetCoins.USDC!.type}>` } })) };

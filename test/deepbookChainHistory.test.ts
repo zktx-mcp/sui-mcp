@@ -23,6 +23,7 @@ import {
   parseDeepbookCandleInterval,
   type ReadCandlePreview,
 } from "../src/core/read/deepbookCandleSource.js";
+import { coinInfoService } from "./fixtures/memoryCoinMetadataCache.js";
 
 const pool = "0x" + "a".repeat(64),
   other = "0x" + "b".repeat(64);
@@ -320,10 +321,10 @@ it("keeps indexed history through a later end and searches across verified pool 
     }) }) },
     core: {
       getObject: async () => ({ object: { type: `${DEEPBOOK_TYPE_ORIGIN}::pool::Pool<0x2::sui::SUI,${DEEPBOOK_CANDLE_CANONICAL_USDC_COIN_TYPE}>`,
-        owner: { Shared: { initialSharedVersion: "1" } } } }),
-      getCoinMetadata: async ({ coinType }: { coinType: string }) => ({ coinMetadata:
-        coinType === DEEPBOOK_CANDLE_CANONICAL_USDC_COIN_TYPE ? { symbol: "USDC", decimals: 6 } : { symbol: "SUI", decimals: 9 } })
-    }
+        owner: { Shared: { initialSharedVersion: "1" } } } })
+    },
+    stateService: coinInfoService(async ({ coinType }) => ({ coinMetadata:
+      coinType === DEEPBOOK_CANDLE_CANONICAL_USDC_COIN_TYPE ? { symbol: "USDC", decimals: 6 } : { symbol: "SUI", decimals: 9 } }))
   } as unknown as SuiGrpcClient;
   vi.stubGlobal("fetch", graphql);
   const source = new ChainCandleSource(rpc);
@@ -771,17 +772,17 @@ it("isolates unreadable coin metadata and hydrates only eligible Chart pools", a
     throw new Error("Unexpected registry lookup.");
   });
   const objects: string[] = [];
+  let suiDecimals = 9;
   const rpc = {
     ledgerService:{getServiceInfo:() => ({response:Promise.resolve({chainId:SUI_MAINNET_CHAIN_IDENTIFIER})})},
     core:{
       async getObject({objectId}:{objectId:string}) {
         objects.push(objectId);
         return {object:{type:DEEPBOOK_TYPE_ORIGIN+"::pool::Pool<"+(objectId === pool ? base : missing)+","+quote+">",owner:{Shared:{initialSharedVersion:"1"}}}};
-      },
-      async getCoinMetadata({coinType}:{coinType:string}) {
-        return {coinMetadata:coinType === missing ? null : coinType === base ? {symbol:"SUI",decimals:9} : {symbol:"USDC",decimals:6}};
       }
-    }
+    },
+    stateService:coinInfoService(async ({coinType}) => ({coinMetadata:coinType === missing ? null
+      : coinType === base ? {symbol:"SUI",decimals:suiDecimals} : {symbol:"USDC",decimals:6}}))
   } as unknown as SuiGrpcClient;
   const source = new ChainCandleSource(rpc);
   try {
@@ -792,5 +793,9 @@ it("isolates unreadable coin metadata and hydrates only eligible Chart pools", a
     expect(directory.pools.map(row => row.pool_id)).toEqual([pool]);
     expect(directory.unavailablePools).toEqual([{poolId:other,baseCoinType:missing,quoteCoinType:quote,unavailableReason:"coin_metadata_unavailable"}]);
     await expect(source.fetchPools(other)).rejects.toThrow("coin_metadata_unavailable");
+    // The chain's unit for a pinned coin disagrees with the registry: no unit is
+    // verified, so no market amounts are derived from either of them.
+    suiDecimals = 8;
+    await expect(source.fetchPools(pool)).rejects.toThrow("coin_metadata_unavailable");
   } finally { source.close(); vi.unstubAllGlobals(); }
 });

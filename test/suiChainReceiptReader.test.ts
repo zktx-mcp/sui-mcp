@@ -5,6 +5,7 @@ import {
   type PublicChainReceiptReaderClient
 } from "../src/core/action/suiChainReceiptReader.js";
 import { SUI_METADATA_UNIT_SOURCE } from "../src/core/read/coinMetadata.js";
+import { failedSaleTransaction, guardedSaleFixture, sdkTransactionResult } from "./fixtures/transactionMaterial.js";
 
 type ChainReceiptInclude = {
   transaction: true;
@@ -25,6 +26,7 @@ const objectId = `0x${"d".repeat(64)}`;
 const digest = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
 const normalizedSuiCoinType = "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI";
 const now = new Date("2026-06-26T00:00:00.000Z");
+const sale = await guardedSaleFixture(account);
 
 function createClient(
   transaction: SuiClientTypes.Transaction<ChainReceiptInclude>,
@@ -39,7 +41,7 @@ function createClient(
       },
       async getTransaction(options) {
         calls.push(options);
-        return { $kind: "Transaction", Transaction: transaction };
+        return sdkTransactionResult(transaction);
       }
     }
   };
@@ -338,14 +340,36 @@ describe("public chain receipt reader", () => {
   });
 });
 
+function failedSale(at: "swapCommand" | "outputSplit" | "fundingSplit") {
+  const { moduleOrigin, module, code } = sale.guard.protocolAbort;
+  return createClient({ ...failedSaleTransaction(sale, sale[at],
+    at === "swapCommand" ? { packageId: moduleOrigin, module, code } : undefined), events: [] });
+}
+
+it.each([
+  ["the pool's minimum abort", "swapCommand", "MoveAbort", true],
+  ["the split that takes the minimum", "outputSplit", "InsufficientCoinBalance", true],
+  ["the split that funds the sale", "fundingSplit", "InsufficientCoinBalance", false]
+] as const)("reads a failure at %s against the review of the same transaction", async (_label, at, errorKind, matched) => {
+  const client = failedSale(at), requested: string[][] = [];
+  const result = await readPublicChainReceipt({ client, network: "mainnet", expectedChainIdentifier: "mainnet-chain",
+    reviewedOutputGuard(...input) { requested.push(input); return sale.guard; } }, { digest: sale.digest, now });
+  if (result.status !== "found") throw new Error("reader did not return a receipt");
+  expect(requested).toEqual([[sale.digest, account]]);
+  const { packageId, module, function: name } = sale.guard.protocolAbort;
+  expect(result.receipt.packageCalls).toEqual([{ commandIndex: sale.swapCommand, packageId, module, function: name, target: `${packageId}::${module}::${name}` }]);
+  expect(result.receipt.effectsStatus).toEqual({ success: false, errorKind, failedCommand: sale[at],
+    ...(matched ? { minimumReceiveFailure: true } : {}) });
+});
+
 it("preserves a verified failed receipt when private review context cannot be read", async () => {
-  const tx = transactionFixture();
-  tx.effects!.status = { success: false, error: { message: "InsufficientCoinBalance in command 3" } } as typeof tx.effects.status;
   const result = await readPublicChainReceipt({
-    client: createClient(tx), network: "mainnet", expectedChainIdentifier: "mainnet-chain",
+    client: failedSale("outputSplit"), network: "mainnet", expectedChainIdentifier: "mainnet-chain",
     reviewedOutputGuard() { throw new Error("Private store unavailable."); }
-  }, {digest, now});
-  expect(result).toMatchObject({ status: "found", receipt: { txDigest: digest, effectsStatus: { success: false },
-    gas: { computationMist: "100" }, balanceChanges: [{ amountRaw: "-1000" }, { amountRaw: "999" }, { amountRaw: "0" }] } });
+  }, { digest: sale.digest, now });
+  if (result.status !== "found") throw new Error("reader did not return a receipt");
+  expect(result.receipt.effectsStatus).toEqual({ success: false, errorKind: "InsufficientCoinBalance", failedCommand: sale.outputSplit });
+  expect(result.receipt).toMatchObject({ txDigest: sale.digest,
+    gas: { computationMist: "100" }, balanceChanges: [{ address: account, amountRaw: "-130" }] });
   expect(JSON.stringify(result)).not.toContain("Private store");
 });

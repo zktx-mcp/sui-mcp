@@ -9,7 +9,7 @@ import {
   verifyReviewTimeSimulationEvidence
 } from "../src/core/action/reviewTimeSimulationEvidence.js";
 import { InMemoryLocalTransactionMaterialStore } from "../src/core/session/transactionMaterialStore.js";
-import { recordTestTransactionMaterial } from "./fixtures/transactionMaterial.js";
+import { buildTestTransactionBytes, guardedSaleFixture, recordTestTransactionMaterial } from "./fixtures/transactionMaterial.js";
 import {
   createFailedReviewTimeSimulationClient,
   createSuccessfulReviewTimeSimulationClient
@@ -17,6 +17,7 @@ import {
 
 const account = `0x${"a".repeat(64)}`;
 const chainIdentifier = "mainnet-chain";
+const sale = await guardedSaleFixture(account);
 
 describe("review-time simulation evidence", () => {
   it("simulates stored transaction material with required fields and keeps public summary redacted", async () => {
@@ -210,8 +211,8 @@ describe("review-time simulation evidence", () => {
   it.each([
     "transaction", "effects", "status", "success", "non_boolean_success",
     "gasUsed", "computationCost", "storageCost", "storageRebate", "nonRefundableStorageFee",
-    "changedObjects_deleted_after_decode"
-  ] as const)("blocks incomplete or malformed %s without claiming transaction rejection", async (fault) => {
+    "changedObjects_deleted_after_decode", "other_effects_digest", "other_result_digest", "other_bytes"
+  ] as const)("blocks a successful result with incomplete, malformed or unrelated %s without claiming transaction rejection", async (fault) => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
     const material = await recordTestTransactionMaterial({
       materialStore, reviewSessionId: "review_1", planId: "plan_1", account,
@@ -231,6 +232,9 @@ describe("review-time simulation evidence", () => {
         case "success": delete tx.effects!.status!.success; break;
         case "non_boolean_success": tx.effects!.status!.success = "false" as never; break;
         case "gasUsed": delete tx.effects!.gasUsed; break;
+        case "other_effects_digest": tx.effects!.transactionDigest = "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"; break;
+        case "other_result_digest": tx.digest = "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"; break;
+        case "other_bytes": tx.transaction!.bcs!.value = await buildTestTransactionBytes(account, { includeSharedObject: true }); break;
         case "changedObjects_deleted_after_decode":
           // Real protobuf omission decodes to []; this models a malformed JS source.
           Reflect.deleteProperty(tx.effects!, "changedObjects"); break;
@@ -252,29 +256,33 @@ describe("review-time simulation evidence", () => {
     });
   });
 
-  it.each([["guard", true], ["pool", true], ["different_digest", false], ["different_command", false]] as const)(
-    "qualifies the minimum failure against returned effects and bytes for %s", async (scenario, expected) => {
+  // Each failure names a command the reviewed sale contains. A failure of
+  // another transaction or other bytes says nothing about this one.
+  it.each([["output_split", "minimum_output_not_met"], ["swap_abort", "minimum_output_not_met"], ["funding_split", "review_time_simulation_result_failed"],
+    ["different_digest", "review_time_simulation_result_invalid"], ["different_result_digest", "review_time_simulation_result_invalid"], ["different_bytes", "review_time_simulation_result_invalid"]] as const)(
+    "qualifies the minimum failure against returned effects and bytes for %s", async (scenario, check) => {
     const materialStore = new InMemoryLocalTransactionMaterialStore(), now = new Date("2026-06-06T00:00:00.000Z");
-    const material = await recordTestTransactionMaterial({ materialStore, reviewSessionId: "review_1", planId: "plan_1", account, now, expiresAt: new Date(now.getTime() + 30000) });
-    const guard = { commandFailure: "InsufficientCoinBalance" as const, commandIndex: 3, transactionDigest: material.digest.transactionDigest,
-      protocolAbort: { commandIndex: 2, packageId: account, moduleOrigin: account, module: "pool", code: "12" } };
+    const { protocolAbort } = sale.guard;
+    const material = await recordTestTransactionMaterial({ transactionBytes: sale.bytes, materialStore, reviewSessionId: "review_1", planId: "plan_1", account, now, expiresAt: new Date(now.getTime() + 30000) });
+    expect(sale.data.commands[sale.swapCommand]!.MoveCall).toMatchObject({ package: protocolAbort.packageId, module: protocolAbort.module, function: protocolAbort.function });
     const source = createFailedReviewTimeSimulationClient();
     const producer = createReviewTimeSimulationProducer({ materialStore, network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier,
       client: { transactionExecutionService: { async simulateTransaction(request) {
         const result = await source.transactionExecutionService.simulateTransaction(request);
         const tx = result.response.transaction!, effects = tx.effects!;
         if (scenario === "different_digest") effects.transactionDigest = "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR";
-        tx.transaction = GrpcTypes.Transaction.create({ bcs: { value: request.transaction!.bcs!.value! } });
-        effects.status!.error = GrpcTypes.ExecutionError.create(scenario === "pool" ? {
-          command: 2n, kind: GrpcTypes.ExecutionError_ExecutionErrorKind.MOVE_ABORT,
-          errorDetails: { oneofKind: "abort", abort: { location: { package: account, module: "pool" }, abortCode: 12n } }
-        } : { command: scenario === "different_command" ? 1n : 3n, kind: GrpcTypes.ExecutionError_ExecutionErrorKind.INSUFFICIENT_COIN_BALANCE });
+        if (scenario === "different_result_digest") tx.digest = "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR";
+        if (scenario === "different_bytes") tx.transaction!.bcs!.value = await buildTestTransactionBytes(account, { includeSharedObject: true });
+        effects.status!.error = GrpcTypes.ExecutionError.create(scenario === "swap_abort" ? {
+          command: BigInt(sale.swapCommand), kind: GrpcTypes.ExecutionError_ExecutionErrorKind.MOVE_ABORT,
+          errorDetails: { oneofKind: "abort", abort: { location: { package: protocolAbort.moduleOrigin, module: "pool" }, abortCode: 12n } }
+        } : { command: BigInt(scenario === "funding_split" ? sale.fundingSplit : sale.outputSplit), kind: GrpcTypes.ExecutionError_ExecutionErrorKind.INSUFFICIENT_COIN_BALANCE });
         return result;
       } } } });
     const outcome = await producer({ transactionMaterial: material.handle, transactionMaterialDigest: material.digest, now,
-      minimumOutputGuard: guard });
-    expect(outcome.status).toBe(expected ? "refresh_required" : "blocked");
-    expect(outcome.checks[0]?.id).toBe(expected ? "minimum_output_not_met" : "review_time_simulation_result_failed");
+      minimumOutputGuard: sale.guard });
+    expect(outcome.status).toBe(check === "minimum_output_not_met" ? "refresh_required" : "blocked");
+    expect(outcome.checks[0]?.id).toBe(check);
   });
 
   it.each([

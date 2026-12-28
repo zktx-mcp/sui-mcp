@@ -1,7 +1,9 @@
 import Database from "better-sqlite3";
 import { EXTERNAL_ACTIVITY_SCAN_MAX_LIMIT } from "./activityStore.js";
 import { ActivityDatabaseFormatError, type SqliteDatabase } from "./sqliteActivityStoreTypes.js";
+import { LOCAL_DATA_EXPORT_FORMAT } from "./localDataTypes.js";
 import { SETTINGS_RESET_PREPARATION_SQL } from "../session/settingsPreparationSql.js";
+import { EXECUTION_ORIGINS } from "../session/transactionRequest.js";
 import { WALLET_CHAINS } from "../session/chainAccounts.js";
 import {
   LIVE_REVIEW_SESSION_INSERT_TRIGGER,
@@ -118,6 +120,7 @@ const CURRENT_SCHEMA_SQL = `
       result_json TEXT NOT NULL,
       recorded_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
+      origin TEXT NOT NULL CHECK (origin IN (${EXECUTION_ORIGINS.map((origin) => `'${origin}'`).join(",")})),
       CHECK ((status = 'failure' AND failure_reason IS NOT NULL) OR (status = 'success' AND failure_reason IS NULL))
     );
     CREATE INDEX IF NOT EXISTS idx_review_executions_account_updated ON review_executions(account_id, updated_at);
@@ -299,6 +302,7 @@ const CURRENT_SCHEMA_SQL = `
     CREATE INDEX IF NOT EXISTS idx_live_read_cards_owner_state ON live_read_cards(owner_id, state);
     CREATE TABLE IF NOT EXISTS settings_control (
       id INTEGER PRIMARY KEY CHECK (id=1),
+      data_format TEXT NOT NULL DEFAULT '${LOCAL_DATA_EXPORT_FORMAT}' CHECK (data_format='${LOCAL_DATA_EXPORT_FORMAT}'),
       data_epoch INTEGER NOT NULL DEFAULT 0 CHECK (data_epoch BETWEEN 0 AND 9007199254740991),
       user_data_revision INTEGER NOT NULL DEFAULT 0 CHECK (user_data_revision BETWEEN 0 AND 9007199254740991),
       active_operation_id TEXT,
@@ -393,7 +397,9 @@ export function configureDatabase(db: SqliteDatabase): void {
 }
 
 // SQLite normalizes its own DDL. Compare only schema metadata, never user rows.
-// The reference is built once from the single current schema, not from the DB being checked.
+// The schema carries the data format value, so a database whose tables match but
+// whose stored values have another meaning is refused as well. The reference is
+// built once from the single current schema, not from the DB being checked.
 let currentSchemaSignature: string | undefined;
 function schemaSignature(db: SqliteDatabase): string {
   return JSON.stringify(db.prepare(
@@ -444,7 +450,9 @@ function externalActivityScansTableSql(): string {
     limit_count INTEGER NOT NULL CHECK (limit_count >= 1 AND limit_count <= ${EXTERNAL_ACTIVITY_SCAN_MAX_LIMIT}),
     request_cursor TEXT,
     response_cursor TEXT,
+    predecessor_scan_id TEXT,
     endpoint_host TEXT NOT NULL,
+    endpoint_sha256 TEXT NOT NULL CHECK (length(endpoint_sha256) = 64),
     chain_identifier TEXT NOT NULL,
     fetched_at TEXT NOT NULL,
     stored_count INTEGER NOT NULL CHECK (stored_count >= 0),

@@ -32,7 +32,8 @@ import {
   formatRawAmount,
   normalizeCoinType,
   parseDisplayAmountToRaw,
-  type CoinMetadataCache
+  type CoinMetadataCache,
+  type SuiCoinInfoClient
 } from "../src/core/read/coinMetadata.js";
 import {
   FORBIDDEN_USD_SETTLEMENT_RESPONSE_INFERENCES as forbiddenUsdSettlementResponseInferences,
@@ -42,7 +43,7 @@ import {
   scenarioInputForUserPrompt,
   type IntentEvidenceScenarioPrompt
 } from "./fixtures/intentEvidenceScenarios.js";
-import { MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
+import { coinInfoService, MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
 
 const now = () => new Date("2026-05-11T00:00:00.000Z");
 const accountAddress = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -59,7 +60,9 @@ function primaryResponseEvidence(result: IntentEvidenceSummary): Record<string, 
 function createService(
   options: {
     listBalances?: (options: SuiClientTypes.ListBalancesOptions) => Promise<SuiClientTypes.ListBalancesResponse>;
+    // The metadata the node holds; `coinInfo` replaces the whole RPC answer.
     getCoinMetadata?: (options: SuiClientTypes.GetCoinMetadataOptions) => Promise<SuiClientTypes.GetCoinMetadataResponse>;
+    coinInfo?: SuiCoinInfoClient["stateService"]["getCoinInfo"];
     listOwnedObjects?: (
       options: SuiClientTypes.ListOwnedObjectsOptions<{ display: true }>
     ) => Promise<SuiClientTypes.ListOwnedObjectsResponse<{ display: true }>>;
@@ -154,18 +157,6 @@ function createService(
             cursor: null
           };
         },
-        async getCoinMetadata(metadataOptions) {
-          return options.getCoinMetadata?.(metadataOptions) ?? {
-            coinMetadata: {
-              id: null,
-              decimals: 9,
-              name: "Sui",
-              symbol: "SUI",
-              description: "",
-              iconUrl: null
-            }
-          };
-        },
         async listOwnedObjects(listOptions) {
           if (options.listOwnedObjects) {
             return options.listOwnedObjects(listOptions);
@@ -180,7 +171,9 @@ function createService(
           }
           return { data: { name: null } };
         }
-      }
+      },
+      stateService: options.coinInfo ? { getCoinInfo: options.coinInfo } : coinInfoService(async request =>
+        options.getCoinMetadata?.(request) ?? { coinMetadata: { decimals: 9, name: "Sui", symbol: "SUI" } })
     }
   });
 }
@@ -783,23 +776,22 @@ describe("SuiReadService", () => {
     ).rejects.toThrow("DeepBook token scalar is not a power of ten");
   });
 
-  it("inherits corrupt coin metadata decimal failures for wallet asset classification", async () => {
-    await expect(
-      createService({
-        async getCoinMetadata() {
-          return {
-            coinMetadata: {
-              id: null,
-              decimals: 300,
-              name: "Broken",
-              symbol: "BRK",
-              description: "",
-              iconUrl: null
-            }
-          };
-        }
-      }).classifyWalletAssets({ account: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
-    ).rejects.toThrow("Coin metadata decimals must be an integer from 0 to 255");
+  it.each([
+    ["out of range", { decimals: 300 }],
+    ["different from the pinned registry's", { decimals: 6 }],
+    ["not stated", {}]
+  ])("keeps the raw balance without a unit when the node's decimals are %s", async (_case, metadata) => {
+    const cache = new MemoryCoinMetadataCache();
+    const result = await createService({
+      coinMetadataCache: cache,
+      coinInfo: ({ coinType }) => ({ response: Promise.resolve({ coinType, metadata: { ...metadata, symbol: "SUI", name: "Sui" } }) })
+    }).classifyWalletAssets({ account: accountAddress });
+    expect(result.classifiedAssets[0]).toMatchObject({
+      balance: { balance: "100", unit: { status: "unavailable", reason: "no_verified_decimals" } },
+      classification: { balanceStatus: "nonzero" }
+    });
+    expect(result.classifiedAssets[0]?.balance).not.toHaveProperty("display");
+    expect(cache.records.size).toBe(0);
   });
 
   it("inherits coin metadata cache write failures for wallet asset classification", async () => {
@@ -840,15 +832,13 @@ describe("SuiReadService", () => {
       }),
       "read"
     );
-    await expectReadServiceCacheError(
-      createService({ coinMetadataCache: cache }).previewIntentEvidence({
-        account: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        intentKind: "cover_payment_like_amount",
-        denomination: "dollar",
-        requiredDisplayAmount: "1"
-      }),
-      "read"
-    );
+    // Settlement totals use the pinned registry's units and raw amounts only.
+    await expect(createService({ coinMetadataCache: cache }).previewIntentEvidence({
+      account: accountAddress,
+      intentKind: "cover_payment_like_amount",
+      denomination: "dollar",
+      requiredDisplayAmount: "1"
+    })).resolves.toMatchObject({ aggregate: { status: "available", currentRawAmount: "0", shortfallRawAmount: "1000000" } });
   });
 
   it("lists the pinned Sui USD-denominated settlement asset group", () => {
@@ -1866,10 +1856,11 @@ describe("SuiReadService", () => {
       denomination: "dollar",
       requiredDisplayAmount: "1"
     });
-    // The existing single reason keeps its value; the list keeps both facts in
-    // the order the scan observed them: the second page's conflicting amount,
-    // then the cursor that did not advance after it.
-    expect(intent.aggregate).toMatchObject({ status: "unavailable_wallet_balance_scan_incomplete", reason: "wallet_balance_conflict" });
+    // SUI is outside the settlement group, so the group's reason is the stopped
+    // enumeration. The list keeps both facts in the order the scan observed
+    // them: the second page's conflicting amount, then the cursor that did not
+    // advance after it.
+    expect(intent.aggregate).toMatchObject({ status: "unavailable_wallet_balance_scan_incomplete", reason: "wallet_balance_pagination_did_not_advance" });
     expect(intent.blockedReasons).toEqual(["wallet_balance_conflict", "wallet_balance_pagination_did_not_advance"]);
     const account = await createService({ listBalances } as never).summarizeAccountInventory({ account: managerAddress });
     expect(account).toMatchObject({ balancesIncompleteReason: "wallet_balance_conflict", conflictingBalanceTypes: 1,
@@ -1881,6 +1872,27 @@ describe("SuiReadService", () => {
         : { balances: [coin("70")], hasNextPage: true, cursor: "second" }
     }).summarizeAccountInventory({ account: managerAddress });
     expect(conflictOnly.balancesIncompleteReasons).toEqual(["wallet_balance_conflict"]);
+  });
+
+  it.each([
+    ["an asset outside the settlement group", "0x2::sui::SUI", "available"],
+    ["an asset of the settlement group", mainnetCoins.USDT!.type, "unavailable_wallet_balance_scan_incomplete"]
+  ] as const)("answers the settlement group total by its own assets when %s conflicts", async (_label, conflicting, status) => {
+    const row = (coinType: string, amount: string) => ({ coinType, balance: amount, coinBalance: amount, addressBalance: "0" });
+    const intent = await createService({
+      listBalances: async ({ cursor }) => cursor === "second"
+        ? { balances: [row(conflicting, "71")], hasNextPage: false, cursor: null }
+        : { balances: [row(mainnetCoins.USDC!.type, "2000000"), row(conflicting, "70")], hasNextPage: true, cursor: "second" }
+    }).previewIntentEvidence({
+      account: accountAddress,
+      intentKind: "cover_payment_like_amount",
+      denomination: "dollar",
+      requiredDisplayAmount: "1"
+    });
+    expect(intent.blockedReasons).toEqual(["wallet_balance_conflict"]);
+    expect(intent.aggregate).toMatchObject(status === "available"
+      ? { status, currentRawAmount: "2000000" }
+      : { status, reason: "wallet_balance_conflict" });
   });
 
   it("fails intent evidence for unsupported denominations or non-group targets", async () => {
@@ -1992,28 +2004,20 @@ describe("SuiReadService", () => {
     });
   });
 
-  it("inherits intent evidence unit failures from wallet reads", async () => {
-    await expect(
-      createService({
-        async getCoinMetadata() {
-          return {
-            coinMetadata: {
-              id: null,
-              decimals: 300,
-              name: "Broken",
-              symbol: "BRK",
-              description: "",
-              iconUrl: null
-            }
-          };
-        }
-      }).previewIntentEvidence({
-        account: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        intentKind: "cover_payment_like_amount",
-        denomination: "dollar",
-        requiredDisplayAmount: "1"
-      })
-    ).rejects.toThrow("Coin metadata decimals must be an integer from 0 to 255");
+  it("totals the settlement group from raw amounts when display metadata cannot be read", async () => {
+    const usdc = (mainnetCoins as DeepBookCoinRegistry).USDC!;
+    const result = await createService({
+      async listBalances() {
+        return { balances: [{ coinType: usdc.type, balance: "2500000", coinBalance: "2500000", addressBalance: "0" }], hasNextPage: false, cursor: null };
+      },
+      async getCoinMetadata() { throw new Error("metadata failed"); }
+    }).previewIntentEvidence({
+      account: accountAddress,
+      intentKind: "cover_payment_like_amount",
+      denomination: "dollar",
+      requiredDisplayAmount: "3"
+    });
+    expect(result.aggregate).toMatchObject({ status: "available", currentRawAmount: "2500000", shortfallRawAmount: "500000" });
   });
 
   it("uses fresh cached coin metadata without calling the Sui metadata endpoint", async () => {
@@ -2119,41 +2123,39 @@ describe("SuiReadService", () => {
   });
 
   it("keeps metadata lookup failures isolated to the affected asset", async () => {
+    const cache = new MemoryCoinMetadataCache();
+    const custom = normalizeCoinType("0x2::custom::COIN"), metadata = { decimals: 2, name: "Custom", symbol: "CST" };
+    const answers: Record<string, () => Promise<{ coinType: string; metadata?: typeof metadata }>> = {
+      "0x2::sui::SUI": async () => { throw new Error("metadata failed"); },
+      "0x2::custom::COIN": async () => ({ coinType: custom, metadata }),
+      "0x2::failed::COIN": async () => { throw new Error("metadata failed"); },
+      "0x2::absent::COIN": async () => { throw Object.assign(new Error("coin not found"), { code: "NOT_FOUND" }); },
+      "0x2::other::COIN": async () => ({ coinType: custom, metadata })
+    };
     const result = await createService({
+      coinMetadataCache: cache,
       async listBalances() {
         return {
-          balances: [
-            { coinType: "0x2::sui::SUI", balance: "100", coinBalance: "100", addressBalance: "100" },
-            { coinType: "0x2::custom::COIN", balance: "5", coinBalance: "5", addressBalance: "5" }
-          ],
+          balances: Object.keys(answers).map(coinType => ({ coinType, balance: "5", coinBalance: "5", addressBalance: "5" })),
           hasNextPage: false,
           cursor: null
         };
       },
-      async getCoinMetadata({ coinType }) {
-        if (coinType === normalizeCoinType("0x2::sui::SUI")) {
-          throw new Error("metadata failed");
-        }
-        return {
-          coinMetadata: {
-            id: null,
-            decimals: 2,
-            name: "Custom",
-            symbol: "CST",
-            description: "",
-            iconUrl: null
-          }
-        };
-      }
-    }).summarizeWalletAssets({ account: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
+      coinInfo: ({ coinType }) => ({
+        response: Object.entries(answers).find(([type]) => normalizeCoinType(type) === coinType)![1]()
+      })
+    }).summarizeWalletAssets({ account: accountAddress });
 
-    expect(result.balances[0]).toMatchObject({
-      unit: { status: "unavailable", reason: "metadata_lookup_failed" }
-    });
-    expect(result.balances[1]).toMatchObject({
-      unit: { status: "available", symbol: "CST" },
-      display: { amount: "0.05" }
-    });
+    expect(result.balances.map(({ balance, unit }) => ({ balance, unit }))).toMatchObject([
+      // A registered coin keeps its pinned unit when the node cannot be read.
+      { balance: "5", unit: { status: "available", source: DEEPBOOK_SCALAR_UNIT_SOURCE, decimals: 9 } },
+      { balance: "5", unit: { status: "available", symbol: "CST", decimals: 2 } },
+      { balance: "5", unit: { status: "unavailable", reason: "metadata_lookup_failed" } },
+      { balance: "5", unit: { status: "unavailable", reason: "metadata_not_found" } },
+      // An answer about another coin says nothing about this one.
+      { balance: "5", unit: { status: "unavailable", reason: "metadata_lookup_failed" } }
+    ]);
+    expect([...cache.records.values()].map(record => record.coinType)).toEqual([custom]);
   });
 
   it("marks unresolved or unverified coin units without guessing decimals", async () => {
@@ -2698,35 +2700,29 @@ describe("SuiReadService", () => {
     expect(calls.candles).toEqual([]);
   });
 
-  it("fails closed when DeepBook mid price is unavailable", async () => {
-    for (const midPrice of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-      const service = createService({
-        deepbook: {
-          async midPrice() {
-            return midPrice;
-          }
-        }
+  it("fails a mid-price read without a usable price and keeps an orderbook's own levels", async () => {
+    const reads: Array<() => Promise<number>> = [
+      ...[0, -1, Number.NaN, Number.POSITIVE_INFINITY].map(price => async () => price),
+      async () => { throw new Error("mid price aborted"); }
+    ];
+    for (const midPrice of reads) {
+      const service = createService({ deepbook: { midPrice } });
+      const input = { poolKey: "SUI_USDC", simulationSender: accountAddress };
+
+      await expect(service.getDeepbookMidPrice(input)).rejects.toThrow();
+      const book = await service.inspectDeepbookOrderbook({ ...input, ticks: 5 });
+      expect(book).toMatchObject({
+        poolBookParams: { tickSize: 0.01 }, level2TicksFromMid: { bid_prices: [12.4], ask_prices: [12.6] }
       });
-
-      const expectedError = {
-        kind: "quote_unavailable",
-        details: { poolKey: "SUI_USDC", source: "midPrice" }
-      };
-
-      await expect(
-        service.getDeepbookMidPrice({
-          poolKey: "SUI_USDC",
-          simulationSender: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        })
-      ).rejects.toMatchObject(expectedError);
-      await expect(
-        service.inspectDeepbookOrderbook({
-          poolKey: "SUI_USDC",
-          ticks: 5,
-          simulationSender: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        })
-      ).rejects.toMatchObject(expectedError);
+      expect(book).not.toHaveProperty("midPrice");
+      expect(book.userAnswerUse.answerFields).not.toContain("midPrice");
     }
+    await expect(createService({ deepbook: { midPrice: async () => 0 } }).getDeepbookMidPrice({
+      poolKey: "SUI_USDC", simulationSender: accountAddress
+    })).rejects.toMatchObject({ kind: "quote_unavailable", details: { poolKey: "SUI_USDC", source: "midPrice" } });
+    // A failed level read is not an empty book.
+    await expect(createService({ deepbook: { getLevel2TicksFromMid: async () => { throw new Error("levels aborted"); } } })
+      .inspectDeepbookOrderbook({ poolKey: "SUI_USDC", ticks: 5, simulationSender: accountAddress })).rejects.toThrow("levels aborted");
   });
 
   it.each(["quote first", "policy first"] as const)("dates a public quote at the raw response (%s)", async order => {
@@ -2824,9 +2820,6 @@ describe("SuiReadService", () => {
         core: {
           async listBalances() {
             return { balances: [], hasNextPage: false, cursor: null };
-          },
-          async getCoinMetadata() {
-            return { coinMetadata: null };
           },
           async simulateTransaction(options: { include?: { commandResults?: boolean } }) {
             simulatedTransactionSeen = options.include?.commandResults === true;
@@ -3545,11 +3538,9 @@ describe("SuiReadService", () => {
         core: {
           async listBalances() {
             return { balances: [], hasNextPage: false, cursor: null };
-          },
-          async getCoinMetadata() {
-            return { coinMetadata: null };
           }
-        }
+        },
+        stateService: coinInfoService(async () => ({ coinMetadata: null }))
       }
     });
 

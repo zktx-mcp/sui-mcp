@@ -1,4 +1,3 @@
-import { windowCompletion } from "./transactionActivityScanPolicy.js";
 import { REVIEW_PREPARATION_STATUSES } from "../action/types.js";
 import { requestProgress, TRANSACTION_REQUEST_STATUSES, type RequestWorkFacts, type TransactionRequest } from "../session/transactionRequest.js";
 import { actionPlanSchema } from "../action/schemas.js";
@@ -25,7 +24,8 @@ import type {
   ReviewActivityRow,
   ReviewRequestProgress,
   ReviewFunnelSummary,
-  ReviewFunnelSummaryResult
+  ReviewFunnelSummaryResult,
+  ScanContinuity
 } from "./activityStore.js";
 import {
   EXTERNAL_ACTIVITY_TRANSACTION_DETAIL_JSON_MAX_BYTES,
@@ -90,6 +90,7 @@ export type ExternalActivityScanRow = {
   limit_count: number;
   request_cursor: string | null;
   response_cursor: string | null;
+  predecessor_scan_id: string | null;
   endpoint_host: string;
   chain_identifier: string;
   fetched_at: string;
@@ -359,14 +360,17 @@ function dataScope(
 }
 
 export function externalActivityScanFromRow(row: ExternalActivityScanRow): ExternalActivityScanRecord {
-  const scan: ExternalActivityScanRecord = {
+  return {
     scanId: asString(row.scan_id),
     kind: asExternalActivityScanKind(row.kind),
     accountId: row.account_id,
     account: asString(row.account),
     relationship: asExternalActivityRelationship(row.relationship),
     functionTarget: row.function_target ?? undefined,
-    ...(row.continuity_json ? { continuity: JSON.parse(row.continuity_json) } : {}),
+    // The link column decides which page was continued. The record names it
+    // beside the page's proof, and only a page with a proof carries either.
+    ...(row.continuity_json ? { continuity: { ...JSON.parse(row.continuity_json) as ScanContinuity,
+      ...(row.predecessor_scan_id === null ? {} : { predecessorScanId: row.predecessor_scan_id }) } } : {}),
     sourceUpperTimestamp: row.source_upper_timestamp ?? undefined, sourceUpperCheckpoint: row.source_upper_checkpoint ?? undefined,
     inputDigest: row.input_digest === null ? undefined : asString(row.input_digest),
     fromCheckpoint: row.from_checkpoint === null ? undefined : asString(row.from_checkpoint),
@@ -389,8 +393,6 @@ export function externalActivityScanFromRow(row: ExternalActivityScanRow): Exter
       ? undefined
       : asExternalActivityIncompleteReason(row.incomplete_reason)
   };
-  if (scan.kind !== "digest_lookup" && scan.windowComplete === true) scan.windowComplete = windowCompletion(scan);
-  return scan;
 }
 
 export function externalActivityTransactionFromRow(row: ExternalActivityTransactionRow): ExternalActivityTransactionRecord {

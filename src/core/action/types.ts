@@ -224,10 +224,9 @@ export type SwapHumanReadableReviewProjection = {
     expectedIncoming: SwapHumanReadableReviewAmount[];
     minimumIncoming: SwapHumanReadableReviewAmount[];
     fees: SwapHumanReadableReviewAmount[];
-    /** Older public review snapshots predate the itemized input flow. */
-    inputFlow?: SwapQuoteInputFlow | undefined;
+    inputFlow: SwapQuoteInputFlow;
     feeTargetRaw?: string | undefined;
-    separateFeeBudgetRaw?: string | null | undefined;
+    separateFeeBudgetRaw: string | null;
   };
   targets: SwapHumanReadableReviewTarget[];
 };

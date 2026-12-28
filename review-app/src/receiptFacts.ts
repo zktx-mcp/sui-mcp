@@ -98,7 +98,7 @@ function parseEffectsStatus(value: unknown): SuiChainReceiptEffectsStatus | null
   if (r.success) {
     return { success: true };
   }
-  const status: { success: false; errorKind?: string; errorMessage?: string; failedCommand?: number; minimumReceiveFailure?: true } = { success: false };
+  const status: { success: false; errorKind?: string; failedCommand?: number; minimumReceiveFailure?: true } = { success: false };
   if (typeof r.failedCommand === "number" && Number.isSafeInteger(r.failedCommand) && r.failedCommand >= 0) status.failedCommand = r.failedCommand;
   if (r.minimumReceiveFailure === true && status.failedCommand !== undefined) status.minimumReceiveFailure = true;
   if (r.errorKind !== undefined) {
@@ -106,12 +106,6 @@ function parseEffectsStatus(value: unknown): SuiChainReceiptEffectsStatus | null
       return null;
     }
     status.errorKind = r.errorKind;
-  }
-  if (r.errorMessage !== undefined) {
-    if (typeof r.errorMessage !== "string") {
-      return null;
-    }
-    status.errorMessage = r.errorMessage;
   }
   return status;
 }

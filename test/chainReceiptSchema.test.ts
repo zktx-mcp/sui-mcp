@@ -126,10 +126,14 @@ describe("chain receipt schemas", () => {
   });
 
   it("does not reinterpret local request or receipt lookup failures as failed chain effects", () => {
-    const failed = { reviewSessionId: "session_1", attemptId: "attempt_1", planId: "plan_1", status: "failure",
-      txDigest: digest, chainReceipt: { ...chainReceiptFixture(), effectsStatus: { success: false, errorMessage: "Move abort" } },
+    const failed = { reviewSessionId: "session_1", attemptId: "attempt_1", planId: "plan_1", status: "failure", origin: "verified_here",
+      txDigest: digest, chainReceipt: { ...chainReceiptFixture(), effectsStatus: { success: false, errorKind: "MoveAbort", failedCommand: 0 } },
       failureReason: "chain_execution_failed", recordedAt: "2026-06-26T00:00:00.000Z" };
     expect(transactionExecutionSummarySchema.safeParse(failed).success).toBe(true);
+    // The SDK's free text is not a published fact, and a result states where it came from.
+    expect(transactionExecutionSummarySchema.safeParse({ ...failed, chainReceipt: { ...failed.chainReceipt,
+      effectsStatus: { success: false, errorMessage: "Move abort" } } }).success).toBe(false);
+    expect(transactionExecutionSummarySchema.safeParse({ ...failed, origin: undefined }).success).toBe(false);
     for (const reason of ["wallet_rejected", "network_error", "chain_receipt_unavailable", "receipt_verification_failed"]) {
       expect(transactionExecutionSummarySchema.safeParse({ ...failed, failureReason: reason }).success).toBe(false);
     }
@@ -139,7 +143,7 @@ describe("chain receipt schemas", () => {
     expect(
       transactionExecutionSummarySchema.safeParse({
         reviewSessionId: "session_1", attemptId: "attempt_1",
-        planId: "plan_1",
+        planId: "plan_1", origin: "verified_here",
         status: "signed_pending_result",
         txDigest: digest,
         chainReceipt: chainReceiptFixture(),
@@ -150,7 +154,7 @@ describe("chain receipt schemas", () => {
     expect(
       transactionExecutionSummarySchema.safeParse({
         reviewSessionId: "session_1", attemptId: "attempt_1",
-        planId: "plan_1",
+        planId: "plan_1", origin: "verified_here",
         status: "success",
         txDigest: digest,
         chainReceipt: chainReceiptFixture(),
@@ -161,7 +165,7 @@ describe("chain receipt schemas", () => {
     expect(
       transactionExecutionSummarySchema.safeParse({
         reviewSessionId: "session_1", attemptId: "attempt_1",
-        planId: "plan_1",
+        planId: "plan_1", origin: "verified_here",
         status: "success",
         txDigest: digest,
         recordedAt: "2026-06-26T00:00:00.000Z"
@@ -171,11 +175,11 @@ describe("chain receipt schemas", () => {
     expect(
       transactionExecutionSummarySchema.safeParse({
         reviewSessionId: "session_1", attemptId: "attempt_1",
-        planId: "plan_1",
+        planId: "plan_1", origin: "verified_here",
         status: "failure",
         txDigest: digest,
         failureReason: "chain_execution_failed",
-        chainReceipt: { ...chainReceiptFixture(), effectsStatus: { success: false, errorMessage: "Move abort" } },
+        chainReceipt: { ...chainReceiptFixture(), effectsStatus: { success: false, errorKind: "MoveAbort" } },
         recordedAt: "2026-06-26T00:00:00.000Z"
       }).success
     ).toBe(true);
@@ -183,7 +187,7 @@ describe("chain receipt schemas", () => {
     expect(
       transactionExecutionSummarySchema.safeParse({
         reviewSessionId: "session_1", attemptId: "attempt_1",
-        planId: "plan_1",
+        planId: "plan_1", origin: "verified_here",
         status: "success",
         txDigest: otherDigest,
         chainReceipt: chainReceiptFixture(),

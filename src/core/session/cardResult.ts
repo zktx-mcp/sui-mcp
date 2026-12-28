@@ -5,8 +5,6 @@ import type { ReviewSession, ReviewState } from "../action/types.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
 import { closedWalletCardSchema, closedReviewCardSchema, REVIEW_BOUNDARY } from "./workflowView.js";
 import { cardObservationStopped, fixedReviewTarget, type CardStopEffect } from "./workflowState.js";
-import { publicReviewState } from "../action/reviewStateValidation.js";
-import { withPublicEffectsStatus } from "../action/suiChainReceiptMapping.js";
 import { publicReceiptCardData } from "../read/readCardResult.js";
 
 // Pure projections of facts supplied by the domain committing the outcome.
@@ -64,18 +62,14 @@ export function reviewCardResult(record: CardRecord, at: Date, input: {
     ...(gas ? { netGasMist: (BigInt(gas.computationCostRaw) + BigInt(gas.storageCostRaw) - BigInt(gas.storageRebateRaw)).toString() } : {}) });
   assertNoForbiddenMcpFields(result); return result;
 }
-// Public form of a closed Review card saved by any version. The saved request
-// and its execution are first validated against each other by the card schema
-// (attempt, review, plan, digest and sender), and a saved receipt must be the
-// request's transaction; only then are effects statuses and review checks
-// converted. The saved record, its revision and times are not changed.
+// A closed Review card keeps the public facts it published when it closed. The
+// card schema checks its request and execution against each other (attempt,
+// review, plan, digest and sender), and its receipt must be the request's
+// transaction. Nothing is derived again from newer records.
 export function publicClosedReviewCard(data: unknown) {
   const card = closedReviewCardSchema.parse(data);
-  const request = card.request?.execution ? { ...card.request, execution: withPublicEffectsStatus(card.request.execution) } : card.request;
-  const state = card.review?.state ? publicReviewState(card.review.state) : undefined;
-  const receipt = card.receipt === undefined ? undefined : publicReceiptCardData(card.receipt, card.request?.transactionDigest);
-  return closedReviewCardSchema.parse({ ...card, ...(request ? { request } : {}),
-    ...(card.review && state ? { review: { ...card.review, state } } : {}), ...(receipt === undefined ? {} : { receipt }) });
+  if (card.receipt !== undefined) publicReceiptCardData(card.receipt, card.request?.transactionDigest);
+  return card;
 }
 export function endedCardMessage(reason: CardState["reason"]): string {
   return reason === "cancelled" ? "This card was cancelled." : reason === "expired" ? "The input period ended."

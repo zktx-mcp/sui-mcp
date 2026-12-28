@@ -264,9 +264,9 @@ export const swapHumanReadableReviewProjectionSchema = z.object({
     outgoing: z.array(swapHumanReadableReviewAmountSchema),
     expectedIncoming: z.array(swapHumanReadableReviewAmountSchema),
     minimumIncoming: z.array(swapHumanReadableReviewAmountSchema),
-    inputFlow: swapQuoteInputFlowSchema.optional(),
+    inputFlow: swapQuoteInputFlowSchema,
     feeTargetRaw: makeRawU64StringSchema("fee target").optional(),
-    separateFeeBudgetRaw: makeRawU64StringSchema("separateFeeBudgetRaw").nullable().optional(),
+    separateFeeBudgetRaw: makeRawU64StringSchema("separateFeeBudgetRaw").nullable(),
     fees: z.array(swapHumanReadableReviewAmountSchema)
   }).strict(),
   targets: z.array(swapHumanReadableReviewTargetSchema)

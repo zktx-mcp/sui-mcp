@@ -32,12 +32,12 @@ import {
   type FreshClientScenario,
   type FreshClientToolExpectation
 } from "./fixtures/freshClientScenarios.js";
-import { TestSqliteActivityStore } from "./fixtures/sqliteActivity.js";
+import { activityEndpoint, TestSqliteActivityStore } from "./fixtures/sqliteActivity.js";
 import {
   InMemoryLocalSettingsService,
   InMemoryPreferencesRepository
 } from "./fixtures/inMemoryLocalSettings.js";
-import { MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
+import { coinInfoService, MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
 
 const accountAddress = `0x${"a".repeat(64)}`;
 const fetchedAt = "2026-05-11T00:00:00.000Z";
@@ -181,7 +181,7 @@ function createUnusedTransactionActivitySource(): SuiTransactionActivitySource {
     async verifyMainnet() {
       return {
         transport: "graphql",
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: "4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S"
       };
     },
@@ -285,11 +285,9 @@ function createFreshClientReadService(): SuiReadService {
             hasNextPage: false,
             cursor: null
           };
-        },
-        async getCoinMetadata() {
-          return { coinMetadata: null };
         }
-      }
+      },
+      stateService: coinInfoService(async () => ({ coinMetadata: null }))
     }
   });
 }

@@ -1,4 +1,4 @@
-import { isFixtureSharedObject } from "./fixtures/transactionMaterial.js";
+import { fixtureObjectReference, isFixtureSharedObject } from "./fixtures/transactionMaterial.js";
 import { describe, expect, it } from "vitest";
 import { Transaction } from "@mysten/sui/transactions";
 import type { ActionPlan } from "../src/core/action/types.js";
@@ -124,6 +124,7 @@ async function readyReviewSession() {
                 return {
                   object: {
                     objectId: input.objectId,
+                    ...fixtureObjectReference,
                     owner: { $kind: "Shared", Shared: { initialSharedVersion: "1" } },
                     type: "0x2::clock::Clock"
                   }
@@ -132,6 +133,7 @@ async function readyReviewSession() {
               return {
                 object: {
                   objectId: input.objectId,
+                  ...fixtureObjectReference,
                   owner: { $kind: "AddressOwner", AddressOwner: walletAccount },
                   type: "0x2::coin::Coin<0x2::sui::SUI>"
                 }

@@ -1197,10 +1197,9 @@ export class WalletWorkflow {
       try {
         this.assertCurrent();
         const admitted = this.options.records.requestReview(id);
-        const guard = admitted?.transactionReviewData?.slippageOrMinOut.enforcement;
         const deadline = this.options.records.authority(id)?.lookup_deadline;
         const remainingMs = deadline && !explicit ? Math.max(0, Date.parse(deadline) - this.now().getTime()) : undefined;
-        result = await this.options.verifyReceipt({ guard, signal: this.owner.signal, remainingMs, txDigest: request.transactionDigest, reviewedTransactionDigest: request.transactionDigest, account: request.account, now: this.now() });
+        result = await this.options.verifyReceipt({ signal: this.owner.signal, remainingMs, txDigest: request.transactionDigest, reviewedTransactionDigest: request.transactionDigest, account: request.account, now: this.now() });
         this.assertCurrent();
         if (result.status === "verified_success" || result.status === "verified_failure") {
           let details: ReturnType<typeof projectReadCardResult> | undefined;

@@ -4,7 +4,8 @@ import type { TransactionRequest } from "../../core/session/transactionRequest.j
 import { reviewViewSchema, closedReviewCardSchema, type ReviewView, type ClosedReviewCard } from "../../core/session/workflowView.js";
 import { section, element, row, accordion, button, mono, monoShort, timeValue } from "../../../review-app/src/ui/ui.js";
 import { rawToDisplay, signedRawToDisplay, suiAmount } from "../../../review-app/src/format.js";
-import { gasRows } from "../../../review-app/src/ui/chainReceiptView.js";
+import { failureFactRows, gasRows } from "../../../review-app/src/ui/chainReceiptView.js";
+import { failureReasonRows } from "../../../review-app/src/ui/receiptSummary.js";
 import { receiptView } from "../../../review-app/src/ui/receiptView.js";
 import { transactionGraph, createTransactionGraph, disposePtbGraphs } from "../../../review-app/src/ui/ptbDiagram.js";
 import { receiptForCard } from "./receiptData.js";
@@ -305,7 +306,8 @@ function transactionFacts(request: TransactionRequest, recordedMessage?: string)
     const receipt = request.execution.chainReceipt;
     const outcome = row("Result", request.execution.status === "success" ? "Transaction succeeded on Sui" : "Transaction failed on Sui");
     outcome.setAttribute("role", "status");
-    facts.append(outcome, row("Sender", mono(receipt.sender)), row(t.common.retrievedAt, timeValue(receipt.source.fetchedAt)),
+    facts.append(outcome, ...failureReasonRows(receipt.effectsStatus), ...failureFactRows(receipt.effectsStatus),
+      row("Sender", mono(receipt.sender)), row(t.common.retrievedAt, timeValue(receipt.source.fetchedAt)),
       element("p", "ui-note", "Additional amount and fee details are unavailable. The verified result is retained."));
   }
   return facts;

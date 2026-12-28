@@ -9,6 +9,7 @@ import {
   reviewStateStructuralInvariantSchema
 } from "../src/core/action/schemas.js";
 import type { ActionPlan } from "../src/core/action/types.js";
+import { DEEPBOOK_SCALAR_UNIT_SOURCE, normalizeCoinType } from "../src/core/read/coinMetadata.js";
 import { INTENT_EVIDENCE_TARGET_ASSET_SELECTION_SOURCES } from "../src/core/read/readServiceTypes.js";
 import {
   DEEPBOOK_SWAP_REVIEW_LIFECYCLE_STAGES,
@@ -127,6 +128,9 @@ function humanReadableReviewSummary() {
         rawAmount: "122839505",
         rawAmountSource: "quote_policy_evidence"
       }],
+      inputFlow: { expectedSpendRaw: "1000000000", expectedReturnRaw: "0", fee: { kind: "separate_coin", amount: { raw: "10",
+        asset: { symbol: "DEEP", coinType: normalizeCoinType("0x2::deep::DEEP"), decimals: 6, unitSource: DEEPBOOK_SCALAR_UNIT_SOURCE } } } },
+      separateFeeBudgetRaw: "11",
       fees: [{
         role: "fee",
         symbol: "DEEP",

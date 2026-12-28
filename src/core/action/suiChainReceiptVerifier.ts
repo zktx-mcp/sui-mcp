@@ -6,16 +6,15 @@ import { assertNoForbiddenMcpFields } from "./forbiddenFields.js";
 import {
   SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE,
   type SuiChainReceiptAccountBalanceChange,
-  type SuiChainReceiptEvidence,
   type SuiChainReceiptIncludeField,
+  type SuiChainReceiptObservation,
   receiptDetailSchemas,
-  suiChainReceiptEvidenceSchema
+  suiChainReceiptObservationSchema
 } from "./suiChainReceiptEvidence.js";
 import { normalizeCoinType } from "../read/coinMetadata.js";
 import { parseSuiAddress, suiTransactionDigestSchema } from "../suiAddress.js";
 import {
-  receiptEffectsStatus,
-  type ReviewedOutputGuard,
+  observedEffectsStatus,
   isReceiptNotFoundError,
   objectTypesFromSdk,
   packageCallsFromTransaction,
@@ -49,7 +48,6 @@ export type SuiChainReceiptVerifierClient = {
 };
 
 export type VerifySuiChainReceiptInput = {
-  guard?: ReviewedOutputGuard | undefined;
   txDigest: string;
   reviewedTransactionDigest: string;
   account: string;
@@ -66,17 +64,19 @@ export type VerifySuiChainReceiptOptions = {
   includeDisplay?: boolean;
 };
 
+// The verifier reports what the chain recorded. The reviewed condition of the
+// attempt is not its input; the attempt's reader derives a cause from both.
 export type SuiChainReceiptVerificationResult =
   | {
       status: "verified_success";
-      receipt: SuiChainReceiptEvidence;
+      receipt: SuiChainReceiptObservation;
       display?: PublicChainReceiptResult;
     }
   | {
       status: "verified_failure";
       failureReason: "chain_execution_failed";
       message: string;
-      receipt: SuiChainReceiptEvidence;
+      receipt: SuiChainReceiptObservation;
       display?: PublicChainReceiptResult;
     }
   | {
@@ -129,8 +129,8 @@ export async function verifySuiChainReceipt(
 
   try {
     const transaction = result.$kind === "Transaction" ? result.Transaction : result.FailedTransaction;
-    const receipt = createSuiChainReceiptEvidenceFromTransaction({
-      transaction, guard: input.guard,
+    const receipt = createReceiptObservationFromTransaction({
+      transaction,
       txDigest: parsedInput.txDigest,
       reviewedTransactionDigest: parsedInput.reviewedTransactionDigest,
       account: parsedInput.account,
@@ -139,7 +139,8 @@ export async function verifySuiChainReceipt(
     });
     if (result.$kind === "FailedTransaction" && receipt.effectsStatus.success) throw new Error("Transaction status disagrees with its effects.");
     const display = options.includeDisplay
-      ? { display: projectPublicChainReceipt(result as SuiClientTypes.TransactionResult<ChainReceiptInclude & { events: true }>, parsedInput.txDigest, chainIdentifier, parsedInput.now, input.guard) }
+      ? { display: projectPublicChainReceipt(result as SuiClientTypes.TransactionResult<ChainReceiptInclude & { events: true }>, parsedInput.txDigest, chainIdentifier, parsedInput.now,
+          { observed: receipt.effectsStatus }) }
       : {};
     if (!receipt.effectsStatus.success) {
       return {
@@ -187,15 +188,14 @@ function parseVerifierInput(input: VerifySuiChainReceiptInput):
   };
 }
 
-function createSuiChainReceiptEvidenceFromTransaction(input: {
+function createReceiptObservationFromTransaction(input: {
   transaction: SuiClientTypes.Transaction<ChainReceiptInclude>;
-  guard?: ReviewedOutputGuard | undefined;
   txDigest: string;
   reviewedTransactionDigest: string;
   account: string;
   chainIdentifier: string;
   fetchedAt: Date;
-}): SuiChainReceiptEvidence {
+}): SuiChainReceiptObservation {
   if (input.txDigest !== input.reviewedTransactionDigest) {
     throw new Error("Signed transaction digest does not match the reviewed transaction digest.");
   }
@@ -235,10 +235,10 @@ function createSuiChainReceiptEvidenceFromTransaction(input: {
     },
     txDigest: input.txDigest,
     sender,
-    effectsStatus: receiptEffectsStatus(effects, input.txDigest, input.guard),
+    effectsStatus: observedEffectsStatus(effects, input.txDigest),
     ...(packageCalls && { packageCalls }), ...(accountBalanceChanges && { accountBalanceChanges }), ...(objectTypes && { objectTypes })
   };
-  const parsed = suiChainReceiptEvidenceSchema.parse(receipt);
+  const parsed = suiChainReceiptObservationSchema.parse(receipt);
   assertNoForbiddenMcpFields(parsed);
   return parsed;
 }

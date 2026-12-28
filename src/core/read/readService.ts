@@ -5,9 +5,9 @@ import { SuiGrpcClient } from "@mysten/sui/grpc";
 import {
   COIN_METADATA_CACHE_TTL_MS,
   DEEPBOOK_SCALAR_UNIT_SOURCE,
-  assertValidDecimals,
   parseDisplayAmountToRaw,
   normalizeCoinType,
+  readSuiCoinMetadata,
   type CoinMetadataCache,
   type CoinUnit,
   type CoinMetadataCacheLookup,
@@ -171,7 +171,7 @@ export class SuiReadService {
             : { balanceManagers: factoryOptions.balanceManagers })
         }));
     this.prices = new DeepbookUsdcPriceService(options.deepbookCandleSource, () => this.#fetchedAt());
-    this.#accounts = new AccountInventoryReader(options.client, balance => this.#withUnit(balance), () => this.#fetchedAt(),
+    this.#accounts = new AccountInventoryReader(options.client, () => this.#fetchedAt(),
       coinType => this.resolveCoinUnit(coinType));
   }
 
@@ -427,6 +427,13 @@ export class SuiReadService {
       acceptedSourceSymbols === undefined ? undefined : new Set(acceptedSourceSymbols);
 
     const scan = await this.#accounts.scanBalancePages(input.account);
+    // The group's amounts are known unless one of its own assets conflicts, or
+    // the enumeration may have missed one. A conflict in another asset is still
+    // listed in `blockedReasons` and changes nothing here.
+    const groupBlockedReason: IntentEvidenceBlockedReason | undefined =
+      assetGroup.includedAssets.some(asset => scan.conflictingTypes.has(asset.coinType))
+        ? "wallet_balance_conflict"
+        : scan.enumerationReason;
     const balances = this.#intentEvidenceAssetGroupBalances(assetGroup, scan);
     const knownBalances = balances.filter(balance => balance.walletBalanceEvidence === "current_wallet_coin_balance_snapshot");
     const commonDecimals = commonAssetGroupDecimals(assetGroup.includedAssets);
@@ -434,7 +441,7 @@ export class SuiReadService {
       requiredDisplayAmount: input.requiredDisplayAmount,
       balances: knownBalances,
       commonDecimals,
-      blockedReason: scan.blockedReason
+      blockedReason: groupBlockedReason
     });
     const settlementAssetCoverage = this.#intentEvidenceSettlementAssetCoverage(aggregate);
     const requiredDisplayAmount = input.requiredDisplayAmount;
@@ -446,7 +453,7 @@ export class SuiReadService {
       if (targetAssetSelectionSource === undefined) {
         throw new Error("target settlement evidence requires user selection provenance");
       }
-      if (scan.blockedReason === undefined) {
+      if (groupBlockedReason === undefined) {
         selectedTarget = this.#intentEvidenceSelectedTarget({
           targetAsset,
           selectionSource: targetAssetSelectionSource,
@@ -457,7 +464,7 @@ export class SuiReadService {
     }
 
     const candidateConversions =
-      input.intentKind === "cover_payment_like_amount" && scan.blockedReason === undefined
+      input.intentKind === "cover_payment_like_amount" && groupBlockedReason === undefined
         ? await this.#intentEvidenceCandidateConversions({
             targetAsset,
             balances: knownBalances,
@@ -531,7 +538,7 @@ export class SuiReadService {
       ],
       uninspectedAssetClasses: NOT_INSPECTED_ASSET_CLASSES.map(value => ({ ...value })),
       inspectedBalancePages: scan.pages,
-      inspectedCoinBalanceCount: scan.balances.length
+      inspectedCoinBalanceCount: scan.observedBalances.size
     };
   }
 
@@ -544,24 +551,28 @@ export class SuiReadService {
     assertPositiveInteger(input.ticks, "ticks", MAX_DEEPBOOK_ORDERBOOK_TICKS);
 
     const deepbook = this.#deepbookFactory(input.simulationSender);
+    // The levels and book parameters are their own reads. A mid price that could
+    // not be read, or is not a price (an empty side), is left out and does not
+    // discard them.
     const [midPrice, poolBookParams, level2TicksFromMid] = await Promise.all([
-      deepbook.midPrice(input.poolKey),
+      deepbook.midPrice(input.poolKey)
+        .then(value => assertValidDeepbookMidPrice(input.poolKey, value))
+        .catch(() => undefined),
       deepbook.poolBookParams(input.poolKey),
       deepbook.getLevel2TicksFromMid(input.poolKey, input.ticks)
     ]);
-    const checkedMidPrice = assertValidDeepbookMidPrice(input.poolKey, midPrice);
 
     return {
       status: "ok",
       poolKey: input.poolKey,
       ticks: input.ticks,
       fetchedAt: this.#fetchedAt(),
-      userAnswerUse: deepbookOrderbookUserAnswerUse(),
+      userAnswerUse: deepbookOrderbookUserAnswerUse({ midPriceReturned: midPrice !== undefined }),
       source: {
         ...DEEPBOOK_SDK_SIMULATION_SOURCE_BASE,
         methods: ["midPrice", "poolBookParams", "getLevel2TicksFromMid"]
       },
-      midPrice: checkedMidPrice,
+      ...(midPrice === undefined ? {} : { midPrice }),
       poolBookParams,
       level2TicksFromMid
     };
@@ -878,7 +889,7 @@ export class SuiReadService {
   ): IntentEvidenceSettlementAssetBalance[] {
     return assetGroup.includedAssets.map((asset) => {
       const observed = scan.observedBalances.get(asset.coinType);
-      if (!observed && (!scan.enumerationComplete || scan.conflictingTypes.has(asset.coinType))) {
+      if (!observed && (scan.enumerationReason !== undefined || scan.conflictingTypes.has(asset.coinType))) {
         return { ...asset, walletBalanceEvidence: "unavailable" };
       }
       const currentRawAmount = observed?.balance ?? "0";
@@ -1262,15 +1273,26 @@ export class SuiReadService {
       return unitFromMetadataRecord(cached.record, "hit");
     }
 
-    let metadata: SuiClientTypes.GetCoinMetadataResponse;
+    let registered: ReturnType<typeof deepbookUnitForCoinType>;
     try {
-      metadata = await this.#client.core.getCoinMetadata({ coinType: normalizedCoinType });
-    } catch {
-      return unavailableUnit("metadata_lookup_failed");
+      registered = deepbookUnitForCoinType(normalizedCoinType, this.#deepbookCoins);
+    } catch (error) {
+      if (error instanceof ReadServiceInputError) {
+        return unavailableUnit("no_verified_decimals");
+      }
+      throw error;
     }
-
-    if (metadata.coinMetadata !== null) {
-      const record = this.#cacheRecordFromMetadata(normalizedCoinType, metadata.coinMetadata, now);
+    const metadata = await readSuiCoinMetadata(this.#client, normalizedCoinType, registered?.decimals);
+    if (metadata.status === "found") {
+      const record: CoinMetadataCacheRecord = {
+        coinType: normalizedCoinType,
+        chainIdentifier: this.#chainIdentifier,
+        decimals: metadata.decimals,
+        symbol: metadata.symbol,
+        name: metadata.name,
+        fetchedAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + this.#coinMetadataTtlMs).toISOString()
+      };
       try {
         await this.#coinMetadataCache.setCoinMetadata(record);
       } catch (error) {
@@ -1278,36 +1300,9 @@ export class SuiReadService {
       }
       return unitFromMetadataRecord(record, cached.status === "expired" ? "expired_refetched" : "miss");
     }
-
-    try {
-      const fallback = deepbookUnitForCoinType(normalizedCoinType, this.#deepbookCoins);
-      if (fallback) {
-        return unitFromDeepbook(fallback);
-      }
-    } catch (error) {
-      if (error instanceof ReadServiceInputError) {
-        return unavailableUnit("no_verified_decimals");
-      }
-      throw error;
-    }
-    return unavailableUnit("metadata_not_found");
-  }
-
-  #cacheRecordFromMetadata(
-    coinType: string,
-    metadata: SuiClientTypes.CoinMetadata,
-    now: Date
-  ): CoinMetadataCacheRecord {
-    const decimals = assertValidDecimals(metadata.decimals);
-    return {
-      coinType,
-      chainIdentifier: this.#chainIdentifier,
-      decimals,
-      symbol: metadata.symbol,
-      name: metadata.name,
-      fetchedAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + this.#coinMetadataTtlMs).toISOString()
-    };
+    if (metadata.status === "no_verified_decimals") return unavailableUnit("no_verified_decimals");
+    if (registered) return unitFromDeepbook(registered);
+    return unavailableUnit(metadata.status === "absent" ? "metadata_not_found" : "metadata_lookup_failed");
   }
 
   listDeepbookTokenRegistry(): DeepbookTokenRegistryEntry[] {

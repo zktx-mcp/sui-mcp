@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
+import { LOCAL_DATA_EXPORT_FORMAT } from "../core/activity/localDataTypes.js";
 import { loadBootConfig } from "./config.js";
 import { createRuntimeApplication } from "./application.js";
 import { createStderrLogger, flushStderr } from "./logger.js";
@@ -37,8 +38,9 @@ async function main(): Promise<void> {
   try {
     const bootConfig = loadBootConfig();
     stage = "control_identity";
+    // Runtimes share one owner only when they also store the same data format.
     const controlReady = loadControlIdentity(bootConfig.activityDatabasePath, {
-      network: bootConfig.network, chainIdentifier: bootConfig.expectedChainIdentifier,
+      dataFormat: LOCAL_DATA_EXPORT_FORMAT, network: bootConfig.network, chainIdentifier: bootConfig.expectedChainIdentifier,
       walletConnectProjectId: WALLETCONNECT_PROJECT_ID,
       grpcOverride: process.env.SUI_MCP_GRPC_URL ?? null, graphqlOverride: process.env.SUI_MCP_GRAPHQL_URL ?? null
     });

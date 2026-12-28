@@ -1,4 +1,4 @@
-import { activityIndexGenesis } from "./fixtures/sqliteActivity.js";
+import { activityEndpoint, activityIndexGenesis } from "./fixtures/sqliteActivity.js";
 import { z } from "zod";
 import { LocalSessionStore } from "../src/core/session/sessionStore.js";
 import { seedReadAddressCleared, seedCurrentReadAccount } from "./fixtures/readAccount.js";
@@ -57,7 +57,7 @@ import {
 } from "../src/mcp/serverInfo.js";
 import { TOOL_NAMES } from "../src/mcp/toolNames.js";
 import { TestSqliteActivityStore } from "./fixtures/sqliteActivity.js";
-import { MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
+import { coinInfoService, MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
 import {
   InMemoryLocalSettingsService,
   InMemoryPreferencesRepository
@@ -199,7 +199,7 @@ function createTestTransactionActivitySource(): SuiTransactionActivitySource {
     async verifyMainnet() {
       return {
         transport: "graphql",
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: "4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S"
       };
     },
@@ -321,20 +321,9 @@ function createTestReadService(
             hasNextPage: false,
             cursor: null
           };
-        },
-        async getCoinMetadata() {
-          return {
-            coinMetadata: {
-              id: null,
-              decimals: 9,
-              name: "Sui",
-              symbol: "SUI",
-              description: "",
-              iconUrl: null
-            }
-          };
         }
-      }
+      },
+      stateService: coinInfoService(async () => ({ coinMetadata: { decimals: 9, name: "Sui", symbol: "SUI" } }))
     }
   });
 }
@@ -1836,6 +1825,16 @@ describe("MCP discoverability", () => {
         }
       });
 
+      // The orderbook read keeps the levels it did receive and names no price.
+      const book = textPayload(await unavailableClient.client.callTool({
+        name: TOOL_NAMES.readInspectDeepbookOrderbook,
+        arguments: { poolKey: "SUI_USDC", ticks: 5 }
+      })) as { ok: boolean; data: { level2TicksFromMid: unknown; userAnswerUse: { canAnswer: string[]; answerFields: string[] } } };
+      expect(book).toMatchObject({ ok: true, data: { level2TicksFromMid: { bid_prices: [1], ask_prices: [3] } } });
+      expect(book.data).not.toHaveProperty("midPrice");
+      expect(book.data.userAnswerUse.canAnswer).toEqual(["deepbook_pool_orderbook_context_at_fetchedAt"]);
+      expect(book.data.userAnswerUse.answerFields).not.toContain("midPrice");
+
       const unknown = await unavailableClient.client.callTool({
         name: TOOL_NAMES.readGetDeepbookMidPrice,
         arguments: { poolKey: "UNKNOWN_POOL" }
@@ -2722,7 +2721,11 @@ describe("MCP discoverability", () => {
           netFlowBars: [],
           scanNeeded: {
             tool: TOOL_NAMES.readScanSuiAccountActivity,
-            relationship: "affected"
+            account: walletAccount,
+            relationship: "affected",
+            // The timeline excludes its end and the scan includes its own.
+            fromTimestamp: "2026-06-26T19:40:00.000Z",
+            toTimestamp: "2026-06-26T20:09:59.999Z"
           },
           userAnswerUse: {
             canAnswer: expect.not.arrayContaining([
@@ -2778,9 +2781,9 @@ describe("MCP discoverability", () => {
         account: walletAccount,
         relationship: "affected",
         fromTimestamp: "2026-06-26T19:40:00.000Z",
-        toTimestamp: "2026-06-26T20:10:00.000Z",
+        toTimestamp: "2026-06-26T20:09:59.999Z",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: "mainnet-chain",
         fetchedAt: "2026-06-26T20:10:01.000Z",
         hasMore: false,
@@ -2923,7 +2926,7 @@ describe("MCP discoverability", () => {
     try {
       await seedCurrentReadAccount(activityStore, walletAccount, new Date("2026-06-26T19:40:00.000Z"));
       await activityStore.recordExternalActivityScan({ scanId: "excluded_scan", kind: "account_scan", account: walletAccount, relationship: "affected",
-        fromTimestamp: "2026-06-26T19:40:00.000Z", toTimestamp: "2026-06-26T20:10:00.000Z", limit: 100, endpointHost: "graphql.mainnet.sui.io",
+        fromTimestamp: "2026-06-26T19:40:00.000Z", toTimestamp: "2026-06-26T20:10:00.000Z", limit: 100, ...activityEndpoint,
         chainIdentifier: "mainnet-chain", fetchedAt: "2026-06-26T20:10:01.000Z", hasMore: false, windowComplete: null,
         unconfirmedRelationCount: 2, transactions: [] });
       const timeline = await client.callTool({ name: TOOL_NAMES.readGetAccountAssetTimeline,
@@ -3163,6 +3166,53 @@ describe("MCP discoverability", () => {
     }
   });
 
+  it.each([true, false])("names the continued page of a saved scan before and after a restore only with its proof (%s)", async (proved) => {
+    const from = "2026-05-10T02:00:00.000Z", to = "2026-05-10T04:00:00.000Z";
+    const fact = (hour: number) => ({ digest: String(hour).repeat(44), sender: walletAccount, checkpoint: String(hour),
+      timestamp: `2026-05-10T0${hour}:00:00.000Z`, status: "success" as const });
+    const sourceRange = { first: activityIndexGenesis, last: { checkpoint: "4", timestamp: to } };
+    // Without its source range the first page can still be continued, but proves no window.
+    const source: SuiTransactionActivitySource = { ...createTestTransactionActivitySource(),
+      async scanAccount({ cursor }) {
+        return cursor ? { transactions: [fact(2), fact(1)], hasMore: false, sourceRange }
+          : { transactions: [fact(4), fact(3)], hasMore: true, cursor: "older", ...(proved ? { sourceRange } : {}) };
+      } };
+    type Page = { data: { windowComplete: boolean; continuationCursor?: string; persistence: { scan: { scanId: string; continuity?: unknown } } } };
+    const origin = await settingsWorkflowFixture(), target = await settingsWorkflowFixture();
+    const first = await connectTestClient({ activityStore: origin.wallet.activity, transactionActivitySource: source, scanIdPrefix: "origin_scan" });
+    let restored: Awaited<ReturnType<typeof connectTestClient>> | undefined;
+    try {
+      const scan = async (f: typeof origin, client: Client, cursor?: string) => textPayload(await f.wallet.run(() => client.callTool({
+        name: TOOL_NAMES.readScanSuiAccountActivity, arguments: { account: walletAccount, fromTimestamp: from, toTimestamp: to,
+          ...(cursor === undefined ? {} : { cursor }) } }))) as Page;
+      await origin.wallet.run(() => seedCurrentReadAccount(origin.wallet.activity, walletAccount, new Date("2026-05-11T00:00:00.000Z")));
+      const opening = await scan(origin, first.client);
+      expect(opening.data.windowComplete).toBe(false);
+      const continued = await scan(origin, first.client, opening.data.continuationCursor);
+
+      const archive: unknown = JSON.parse(JSON.stringify(await origin.wallet.run(() => origin.localData.exportLocalData())));
+      await confirmSettingsRecords(target, archive);
+      const coverage = await target.wallet.run(() => target.wallet.activity.getExternalActivityCoverage({ account: walletAccount, from, to }));
+      expect(coverage.coverageStatus).toBe(proved ? "complete" : "partial");
+      const saved = coverage.scans.find((record) => record.scanId === continued.data.persistence.scan.scanId)!;
+      // The saved first page remains the starting point of its continuation in the restored profile.
+      restored = await connectTestClient({ activityStore: target.wallet.activity, transactionActivitySource: source, scanIdPrefix: "restored_scan" });
+      const resumed = await scan(target, restored.client, opening.data.continuationCursor);
+      for (const { windowComplete, record } of [
+        { windowComplete: continued.data.windowComplete, record: continued.data.persistence.scan },
+        { windowComplete: saved.windowComplete, record: saved },
+        { windowComplete: resumed.data.windowComplete, record: resumed.data.persistence.scan }
+      ]) {
+        expect(windowComplete).toBe(proved);
+        if (proved) expect(record.continuity).toMatchObject({ rootScanId: "origin_scan_1", predecessorScanId: "origin_scan_1" });
+        else expect(record.continuity).toBeUndefined();
+      }
+    } finally {
+      await first.server.close(); await restored?.server.close();
+      await origin.close(); await target.close();
+    }
+  });
+
   it("carries a scanned row's own account and digest into the registered detail tool", async () => {
     // One transfer: the sender loses 10 and the receiver gains 10. The receiver's
     // row must lead to the receiver's effect and storage, not the sender's.
@@ -3385,11 +3435,9 @@ describe("MCP discoverability", () => {
           core: {
             async listBalances() {
               throw new Error("provider quota exceeded");
-            },
-            async getCoinMetadata() {
-              return { coinMetadata: null };
             }
-          }
+          },
+          stateService: coinInfoService(async () => ({ coinMetadata: null }))
         }
       }),
       transactionActivityService: new TransactionActivityService({
@@ -3444,20 +3492,9 @@ describe("MCP discoverability", () => {
               hasNextPage: false,
               cursor: null
             };
-          },
-          async getCoinMetadata() {
-            return {
-              coinMetadata: {
-                id: null,
-                decimals: 9,
-                name: "Sui",
-                symbol: "SUI",
-                description: "",
-                iconUrl: null
-              }
-            };
           }
-        }
+        },
+        stateService: coinInfoService(async () => ({ coinMetadata: { decimals: 9, name: "Sui", symbol: "SUI" } }))
       }
     });
     const { client, server, activityStore } = await connectTestClient({ readService });
@@ -3914,7 +3951,7 @@ it("binds a new timeline to the current account and resumes an earlier account o
     await seedCurrentReadAccount(activityStore,walletAccount);
     await activityStore.recordExternalActivityScan({
       scanId:"pending", continuity:{sourceLower:activityIndexGenesis,rootScanId:"pending"}, account:walletAccount, kind:"account_scan", relationship:"affected",
-      fromTimestamp:input.start,toTimestamp:input.end,limit:1,endpointHost:"graphql.mainnet.sui.io",chainIdentifier:"mainnet-chain",
+      fromTimestamp:input.start,toTimestamp:input.end,limit:1,...activityEndpoint,chainIdentifier:"mainnet-chain",
       fetchedAt:input.end,hasMore:false,windowComplete:true,sourceUpperTimestamp:input.end,sourceUpperCheckpoint:"123",
       transactions:[{digest:"7".repeat(44),relationship:"affected",checkpoint:"123",timestamp:input.start,status:"success",details:transactionDetails}]
     });

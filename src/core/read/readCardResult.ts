@@ -1,7 +1,5 @@
-import { isDeepStrictEqual } from "node:util";
 import { chartMarketBindingSchema } from "./chartMarketBinding.js";
-import { publicEffectsStatus } from "../action/suiChainReceiptMapping.js";
-import { suiChainReceiptEffectsStatusSchema } from "../action/suiChainReceiptEvidence.js";
+import { suiChainReceiptEffectsStatusSchema, type SuiChainReceiptEffectsStatus } from "../action/suiChainReceiptEvidence.js";
 import { z } from "zod";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
 import { suiTransactionDigestSchema } from "../suiAddress.js";
@@ -28,12 +26,6 @@ export function projectReadCardResult(kind: CardKind, input: Record<string, unkn
     const result = chartMarketBindingSchema.parse(source);
     if (input.poolId && input.poolId !== result.pair.poolId || input.poolName && result.source.endpoint === "ohclv" && input.poolName !== result.source.poolName) throw new Error("Chart market identity mismatch.");
   }
-  if (kind === "receipt" && source && typeof source === "object" && "status" in source && source.status === "observed") {
-    const minimal = z.object({ status: z.literal("observed"), txDigest: suiTransactionDigestSchema, effectsStatus: suiChainReceiptEffectsStatusSchema,
-      fetchedAt: z.iso.datetime(), detailStatus: z.literal("unavailable") }).strict().parse(source);
-    if (minimal.txDigest !== input.digest) throw new Error("Observed outcome differs from the requested transaction.");
-    return { data: publicReceiptCardData(minimal, minimal.txDigest) };
-  }
   if (kind !== "receipt" || !source || typeof source !== "object" || !("status" in source) || source.status !== "found") {
     assertNoForbiddenMcpFields(source);
     return { data: source };
@@ -56,18 +48,36 @@ export function projectReadCardResult(kind: CardKind, input: Record<string, unkn
   return { data, receiptDisplay };
 }
 
-// Public form of receipt data (a found or observed result), shared by the live
-// receipt card, closed and saved cards and stored execution details. The
-// stored digest must equal the transaction the card or attempt is bound to
-// before its effects status is converted. Other data is returned as is, and
-// the stored record is not changed.
+const DIFFERENT_TRANSACTION = "Stored receipt differs from the bound transaction.";
+
+const receiptDetails = z.object({ status: z.literal("found"),
+  receipt: z.object({ txDigest: suiTransactionDigestSchema }).passthrough() }).passthrough();
+const publishedReceipt = receiptDetails.extend({
+  receipt: receiptDetails.shape.receipt.extend({ effectsStatus: suiChainReceiptEffectsStatusSchema }) });
+
+// Receipt data of a live, closed or saved card, as it was published. A found
+// receipt must be the transaction the card is bound to, with its effects status
+// in the public form. Other data is returned as is.
 export function publicReceiptCardData(data: unknown, digest: string | undefined): unknown {
-  if (!data || typeof data !== "object" || !("status" in data)) return data;
-  const stored = data as { status: unknown; txDigest?: unknown; effectsStatus?: unknown; receipt?: { txDigest?: unknown; effectsStatus?: unknown } };
-  const holder = stored.status === "observed" ? stored : stored.status === "found" ? stored.receipt : undefined;
-  if (!holder || holder.effectsStatus === undefined) return data;
-  if (holder.txDigest !== digest) throw new Error("Stored receipt differs from the bound transaction.");
-  const effectsStatus = publicEffectsStatus(suiChainReceiptEffectsStatusSchema.parse(holder.effectsStatus));
-  if (isDeepStrictEqual(effectsStatus, holder.effectsStatus)) return data;
-  return stored.status === "observed" ? { ...stored, effectsStatus } : { ...stored, receipt: { ...holder, effectsStatus } };
+  if (data && typeof data === "object" && "status" in data && data.status === "found" &&
+      publishedReceipt.parse(data).receipt.txDigest !== digest) throw new Error(DIFFERENT_TRANSACTION);
+  return data;
+}
+
+function boundExecutionDetails(data: unknown, digest: string) {
+  const details = receiptDetails.parse(data);
+  if (details.receipt.txDigest !== digest) throw new Error(DIFFERENT_TRANSACTION);
+  return details;
+}
+
+// Display details of a completed attempt. The attempt's execution record holds
+// its one effects status, so the stored details keep none, and a read attaches
+// the public status of that same execution.
+export function storedExecutionDetails(data: unknown, digest: string) {
+  const { receipt: { effectsStatus: _status, ...receipt }, ...details } = boundExecutionDetails(data, digest);
+  return { ...details, receipt };
+}
+export function publicExecutionDetails(data: unknown, digest: string, effectsStatus: SuiChainReceiptEffectsStatus) {
+  const details = boundExecutionDetails(data, digest);
+  return { ...details, receipt: { ...details.receipt, effectsStatus } };
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { ADAPTER_PROMPT_SURFACES } from "../../src/adapters/adapterPromptSurfaces.js";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { validateSupportedAdapterLifecycle } from "../../src/adapters/adapterLifecycleValidators.js";
@@ -7,7 +8,7 @@ import { InMemorySessionStore } from "../../src/core/session/sessionStore.js";
 import { createMcpServer, startMcp } from "../../src/mcp/server.js";
 import { SqliteActivityStore } from "../../src/core/activity/sqliteActivityStore.js";
 import { InMemoryLocalSettingsService } from "./inMemoryLocalSettings.js";
-import { MemoryCoinMetadataCache } from "./memoryCoinMetadataCache.js";
+import { coinInfoService, MemoryCoinMetadataCache } from "./memoryCoinMetadataCache.js";
 
 const deepbook: DeepBookReadClient = {
   async midPrice() {
@@ -93,11 +94,9 @@ const server = createMcpServer({
             hasNextPage: false,
             cursor: null
           };
-        },
-        async getCoinMetadata() {
-          return { coinMetadata: null };
         }
-      }
+      },
+      stateService: coinInfoService(async () => ({ coinMetadata: null }))
     }
   }),
   transactionActivityService: new TransactionActivityService({
@@ -107,6 +106,7 @@ const server = createMcpServer({
         return {
           transport: "graphql",
           endpointHost: "graphql.mainnet.sui.io",
+          endpointSha256: createHash("sha256").update("https://graphql.mainnet.sui.io/graphql").digest("hex"),
           chainIdentifier: "4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S"
         };
       },

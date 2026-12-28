@@ -637,6 +637,8 @@ export const minimumOutputEnforcementSchema = z.object({
     packageId: suiObjectIdSchema,
     moduleOrigin: suiObjectIdSchema,
     module: z.string().min(1).max(128),
+    // The approved command's own function. A nested function can raise the abort.
+    function: z.string().min(1).max(128),
     code: unsignedIntegerStringSchema
   }).strict().optional(),
   transactionDigest: z.string().min(1),

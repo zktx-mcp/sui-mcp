@@ -263,7 +263,7 @@ async function prepareQuotedSwap(
         asset: quotePolicyAmount(quote.rawQuote.directionalOutput).asset
       },
       ...(materialStage.evidence.guardCommand !== undefined ? { enforcement: {
-        protocolAbort: deepbookMinimumAbort(materialStage.evidence.guardCommand),
+        protocolAbort: deepbookMinimumAbort(materialStage.evidence.guardCommand, quotePolicy.direction),
         method: "split_and_rejoin_swap_output" as const, commandFailure: "InsufficientCoinBalance" as const, commandIndex: materialStage.evidence.guardCommand,
         transactionDigest: digestStage.evidence.transactionDigest, recipient: input.account,
         coinType: quote.rawQuote.directionalOutput.coinType, raw: quotePolicy.minOutRaw

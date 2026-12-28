@@ -1,7 +1,7 @@
 import { walletCardResult, reviewCardResult, endedCardMessage, type WalletPendingWork } from "./cardResult.js";
-import { publicReceiptCardData } from "../read/readCardResult.js";
+import { publicExecutionDetails, storedExecutionDetails } from "../read/readCardResult.js";
 import { readStoredWalletConnectionOperation } from "./sqliteWalletConnectionOperation.js";
-import { readStoredTransactionRequest } from "./sqliteTransactionRequest.js";
+import { admittedReview, readStoredTransactionRequest } from "./sqliteTransactionRequest.js";
 import type { EventLogRecord } from "../eventlog/sink.js";
 import { type WalletSnapshot, type WalletRun } from "./walletRuntime.js";
 import { withRpcDeadline } from "../suiEndpoint.js";
@@ -20,15 +20,14 @@ import { initialGrantRevisions, fixedChainAccount, approvedChainResults, walletG
 import { isDeepStrictEqual } from "node:util";
 import type { SqliteDatabase } from "../activity/sqliteActivityStoreTypes.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
-import { parseReviewStateStructuralInvariants } from "../action/reviewStateValidation.js";
 import { LIVE_REVIEW_SESSION_WRITE_CONTRACT_VERSION } from "./liveReviewSessionContract.js";
 import { SqliteCardRecordStore } from "./sqliteCardStore.js";
 import { receiptDisplaySchema, type CardRecord, type ReceiptDisplay } from "./cardSession.js";
 import { isManagedConnectedWallet, usableWalletConnection, connectionHasSuiSigningScope, walletConnectionEligibility, walletConnectionSchema, walletRecoveryImpactSchema, SUI_MAINNET_WALLET_CHAIN,
   type WalletConnection, type WalletConnectionRecord, type WalletSession, type WalletConnectionPresence, type WalletRecoveryImpact } from "./walletConnection.js";
 import { SIGNATURE_WAIT_MS, SIGN_DISPATCH_DECISION_GRACE_MS, CHAIN_RECEIPT_LOOKUP_MAX_AGE_MS, INITIAL_CHAIN_OBSERVATION_STATUSES, isInitialChainObservation,
-  userStopEffect, receiptObservationMessages, type ReceiptObservationKind, transactionExecutionSummarySchema, canTransitionRequest, type TransactionRequest,
-  type TransactionRequestStatus, type TransactionExecutionSummary, type LookupFailureReason, lookupFailureMessages } from "./transactionRequest.js";
+  userStopEffect, receiptObservationMessages, type ReceiptObservationKind, storedTransactionExecutionSchema, canTransitionRequest, type TransactionRequest,
+  type TransactionRequestStatus, type StoredTransactionExecution, type LookupFailureReason, lookupFailureMessages } from "./transactionRequest.js";
 
 export class WorkflowConflict extends Error {
   constructor(message: string, readonly events: EventLogRecord[] = [], readonly reason?: string) { super(message); }
@@ -635,19 +634,10 @@ export class SqliteWalletWorkflowStore {
     const guard = guards[0];
     return guard?.transactionDigest === digest && guards.every(item => isDeepStrictEqual(guard, item)) ? guard : undefined;
   }
-  // The admitted review is the evidence the user approved. It is returned only
-  // when it names the same review, plan, account and transaction as its request.
   requestReview(id: string) {
-    const row = this.db.prepare(`SELECT r.review_session_id,r.plan_id,r.transaction_digest,r.review_state_json,a.address FROM review_requests r
-      JOIN accounts a ON a.id=r.account_id AND a.chain_id='sui:mainnet' WHERE r.attempt_id=?`).get(id) as
-      { review_session_id: string; plan_id: string; transaction_digest: string; review_state_json: string; address: string } | undefined;
-    if (!row) return undefined;
-    const state = parseReviewStateStructuralInvariants(JSON.parse(row.review_state_json));
-    if (state.reviewSessionId !== row.review_session_id || state.planId !== row.plan_id || state.account !== row.address ||
-        state.transactionReviewData?.reviewedTransactionDigest !== row.transaction_digest) {
-      throw new SessionStoreError("session_mismatch", "The saved transaction review does not match its request.");
-    }
-    return state;
+    const row = this.db.prepare(`SELECT r.review_session_id,r.plan_id,r.transaction_digest,r.review_state_json,a.address AS account FROM review_requests r
+      JOIN accounts a ON a.id=r.account_id AND a.chain_id='sui:mainnet' WHERE r.attempt_id=?`).get(id) as Parameters<typeof admittedReview>[0] | undefined;
+    return row && admittedReview(row);
   }
   authority(id: string): RequestAuthority | undefined {
     return this.db.prepare("SELECT * FROM live_request_authority WHERE attempt_id=?").get(id) as RequestAuthority | undefined;
@@ -656,9 +646,11 @@ export class SqliteWalletWorkflowStore {
     const row = this.db.prepare(`SELECT d.model_json,d.display_json,r.transaction_digest FROM live_execution_details d
       JOIN review_requests r ON r.attempt_id=d.attempt_id WHERE d.attempt_id=?`).get(id) as
       { model_json: string; display_json: string | null; transaction_digest: string } | undefined;
-    if (!row) return undefined;
-    // The stored details are read in their public form, bound to the attempt's digest; the row is not changed.
-    const data: unknown = publicReceiptCardData(JSON.parse(row.model_json), row.transaction_digest); assertNoForbiddenMcpFields(data);
+    const execution = row && this.request(id)?.execution;
+    if (!row || !execution) return undefined;
+    // Bound to the attempt's digest, with the effects status of its own execution record.
+    const data: unknown = publicExecutionDetails(JSON.parse(row.model_json), row.transaction_digest, execution.chainReceipt.effectsStatus);
+    assertNoForbiddenMcpFields(data);
     return { data, ...(row.display_json === null ? {} : { receiptDisplay: receiptDisplaySchema.parse(JSON.parse(row.display_json)) }) };
   }
 
@@ -1459,7 +1451,7 @@ export class SqliteWalletWorkflowStore {
     this.endedApprovals.clear(); this.unresolvedObservations.length = 0; this.signingStages.clear();
   }
   transitionRequest(id: string, next: TransactionRequestStatus, now: Date, options: {
-    reason?: string; execution?: Omit<TransactionExecutionSummary, "recordedAt">; signatureVerified?: boolean; excludedCardId?: string;
+    reason?: string; execution?: Omit<StoredTransactionExecution, "recordedAt">; signatureVerified?: boolean; excludedCardId?: string;
     lookupStorageError?: string; closeReason?: "server_restarted";
     details?: { data: unknown; receiptDisplay?: ReceiptDisplay };
   } = {}): TransactionRequest | undefined {
@@ -1482,22 +1474,23 @@ export class SqliteWalletWorkflowStore {
       const recorded = new Date(Math.max(now.getTime(), Date.parse(old.updatedAt)));
       if (next === "completed") {
         this.db.prepare("UPDATE review_requests SET observation_json=NULL WHERE attempt_id=?").run(id);
-        const execution = transactionExecutionSummarySchema.parse({ ...options.execution, recordedAt: recorded.toISOString() });
+        const execution = storedTransactionExecutionSchema.parse({ ...options.execution, recordedAt: recorded.toISOString() });
         if (execution.attemptId !== id || execution.reviewSessionId !== old.reviewSessionId || execution.planId !== old.planId ||
             execution.txDigest !== old.transactionDigest || execution.chainReceipt.sender !== old.account) {
           throw new WorkflowConflict("Chain result does not match the admitted transaction.");
         }
         const account = this.db.prepare("SELECT id FROM accounts WHERE chain_id='sui:mainnet' AND address=?").get(old.account) as { id: number };
         this.db.prepare(`INSERT INTO review_executions
-          (attempt_id,review_session_id,plan_id,account_id,status,tx_digest,failure_reason,result_json,recorded_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, old.reviewSessionId, old.planId, account.id, execution.status, execution.txDigest,
+          (attempt_id,review_session_id,plan_id,account_id,status,tx_digest,failure_reason,result_json,recorded_at,updated_at,origin)
+          VALUES (?,?,?,?,?,?,?,?,?,?,'verified_here')`).run(id, old.reviewSessionId, old.planId, account.id, execution.status, execution.txDigest,
             execution.failureReason ?? null, JSON.stringify(execution), recorded.toISOString(), recorded.toISOString());
         if (options.details) {
-          assertNoForbiddenMcpFields(options.details.data);
+          const data = storedExecutionDetails(options.details.data, old.transactionDigest);
+          assertNoForbiddenMcpFields(data);
           const display = options.details.receiptDisplay ? receiptDisplaySchema.parse(options.details.receiptDisplay) : undefined;
           if (display && display.transactionDigest !== old.transactionDigest) throw new WorkflowConflict("Receipt display digest differs from the request.");
           this.db.prepare("INSERT INTO live_execution_details VALUES (?,?,?)")
-            .run(id, JSON.stringify(options.details.data), display ? JSON.stringify(display) : null);
+            .run(id, JSON.stringify(data), display ? JSON.stringify(display) : null);
         }
       }
       this.db.prepare(`UPDATE review_requests SET request_status=?, reason=?, revision=revision+1, updated_at=?,

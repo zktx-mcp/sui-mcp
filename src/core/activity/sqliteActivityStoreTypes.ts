@@ -12,8 +12,10 @@ export class ActivityDatabaseFormatError extends ActivityStoreError {
   static readonly recoveryMessage =
     "Local database format does not match this runtime. Data migration is not supported. " +
     "The existing database was not modified or deleted. Stop Sui MCP in every app, then follow " +
-    "docs/MCP_SETUP.md#database-format-mismatch. Keep the old data and use a new empty SUI_MCP_DATA_DIR, " +
-    "or explicitly choose to delete the old local data and settings before restarting.";
+    "docs/MCP_SETUP.md#database-format-mismatch. Keep the old directory: the Sui MCP version that created it " +
+    "is the one that can read its records and finish its open wallet requests or disconnection. After that, " +
+    "use a new empty SUI_MCP_DATA_DIR for this version. Remove the old data only if you explicitly choose to delete " +
+    "those records and settings.";
 
   constructor() {
     super(ActivityDatabaseFormatError.recoveryMessage);

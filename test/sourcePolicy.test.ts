@@ -986,8 +986,6 @@ describe("source policy", () => {
     expect(simulationSource).toContain('"transaction.effects"');
     expect(simulationSource).toContain('"transaction.balance_changes"');
     expect(simulationSource).toContain('"transaction.objects.objects.object_type"');
-    expect(simulationSource).toMatch(/Buffer\.from\(input\.submittedBytes\)\.equals\(returnedBytes\)/);
-    expect(simulationSource).toMatch(/tx\.effects\.transactionDigest !== input\.recomputedTransactionDigest/);
     const publicProjection = simulationSource.slice(simulationSource.indexOf("export function publicTransactionSimulationSummaryFromEvidence"), simulationSource.indexOf("export function createReviewTimeSimulationProducer"));
     expect(publicProjection).not.toMatch(/returnedBytes|submittedBytes|\.bcs/);
     expect(simulationSource).not.toMatch(/signAndExecute|executeTransaction|requestSignature|ready_for_wallet_review/);

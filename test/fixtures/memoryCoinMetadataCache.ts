@@ -1,7 +1,8 @@
 import type {
   CoinMetadataCache,
   CoinMetadataCacheLookup,
-  CoinMetadataCacheRecord
+  CoinMetadataCacheRecord,
+  SuiCoinInfoClient
 } from "../../src/core/read/coinMetadata.js";
 
 export class MemoryCoinMetadataCache implements CoinMetadataCache {
@@ -24,6 +25,23 @@ export class MemoryCoinMetadataCache implements CoinMetadataCache {
   async setCoinMetadata(record: CoinMetadataCacheRecord): Promise<void> {
     this.records.set(keyFor(record.coinType, record.chainIdentifier), record);
   }
+}
+
+// The node's coin RPC. `read` gives the metadata the node holds for the coin,
+// null when it holds none, and throws when the call fails.
+export function coinInfoService(
+  read: (request: { coinType: string }) => Promise<{
+    coinMetadata: { decimals?: number; symbol?: string; name?: string } | null;
+  }>
+): SuiCoinInfoClient["stateService"] {
+  return {
+    getCoinInfo: request => ({
+      response: read(request).then(({ coinMetadata }) => ({
+        coinType: request.coinType,
+        ...(coinMetadata ? { metadata: coinMetadata } : {})
+      }))
+    })
+  };
 }
 
 function keyFor(coinType: string, chainIdentifier: string): string {

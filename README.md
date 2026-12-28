@@ -6,11 +6,11 @@ For a supported DeepBook swap, the Review card shows your account, how much you 
 
 ## Install
 
-> **Upgrading from 0.8.2?** The database format changed in 0.9.0. If the server opens the old database, it stops at startup and your app may show no Sui MCP tools. Resolve pending wallet requests or unconfirmed transactions first, then stop Sui MCP in every app.
+> **Upgrading an existing installation?** The local database format has changed. This version opens only data written in its own format, `sui-mcp.local-data.2`. If it finds older data, it leaves that data unchanged and stops at startup, and your app may show no Sui MCP tools. Before you switch, use the installation you have now to resolve pending wallet requests or unconfirmed transactions. Then stop Sui MCP in every app.
 >
-> To keep your old records, move the entire old Sui MCP data folder aside. If you choose to discard them, delete only that old folder. When you restart with default settings, Sui MCP creates its data folder automatically. No version-named folder or app configuration change is required for a default installation. [Find your data folder and review what deletion removes](docs/MCP_SETUP.md#database-format-mismatch).
+> To keep your old records, move the entire old Sui MCP data folder aside. Only the installation that wrote them can read them, and this version cannot import its backup files. If you choose to discard them, delete only that old folder. When you restart with default settings, Sui MCP creates a new, empty data folder automatically. No version-named folder or app configuration change is required for a default installation. [Find your data folder and review what deletion removes](docs/MCP_SETUP.md#database-format-mismatch).
 >
-> Skip this step for a fresh install or an upgrade from a working installation of versions 0.9.0 through 0.9.4.
+> Skip this step for a fresh install, or if your data folder was already created in this format.
 
 **If your assistant cannot find `read_get_server_status`:** An empty tool list alone does not explain why. Check the app’s existing local registration and its Sui MCP startup log. The message `Local database format does not match this runtime` confirms a database mismatch. If the assistant cannot see the log, it should ask for the startup error line before suggesting a fix. [Troubleshoot a missing server](docs/MCP_SETUP.md#server-does-not-appear-in-the-client)
 

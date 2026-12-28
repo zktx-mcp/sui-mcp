@@ -21,8 +21,7 @@ import { BUILD_CHAIN, createDeepbookBuildClient } from "./fixtures/deepbookBuild
 import { MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
 import { DEFAULT_SUI_GRPC_URL, DEFAULT_SUI_GRAPHQL_URL } from "../src/runtime/config.js";
 import { SuiEndpointError } from "../src/core/suiEndpoint.js";
-import { projectLocalDataExport } from "../src/core/activity/localDataValidation.js";
-import { SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE } from "../src/core/action/suiChainReceiptEvidence.js";
+import { bcs } from "@mysten/sui/bcs";
 
 const resources: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const close of resources.splice(0).reverse()) await close(); });
@@ -356,32 +355,73 @@ it("accepts valid backups and rejects invalid backups on both sides of the worke
   }
 });
 
-it("exports a stored failed execution in its public form without changing the stored row", async () => {
-  const f = await fixture();
-  const envelope = await f.wallet.run(() => f.localData.exportLocalData());
-  const digest = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi", recordedAt = "2026-06-26T00:00:00.000Z";
-  const result = { reviewSessionId: "session_1", attemptId: "attempt_1", planId: "plan_1", status: "failure", txDigest: digest,
-    failureReason: "chain_execution_failed", recordedAt,
-    chainReceipt: { kind: "sui_chain_receipt_v1", source: { method: "client.core.getTransaction", network: "sui:mainnet",
-      chainIdentifier: "mainnet-chain", fetchedAt: recordedAt, include: [...SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE] },
-      txDigest: digest, sender: `0x${"a".repeat(64)}`,
-      effectsStatus: { success: false, errorKind: "MoveAbort", failedCommand: 1, errorMessage: "MoveAbort(...) in command 1" },
-      packageCalls: [], accountBalanceChanges: [], objectTypes: {} } };
-  const stored = { attempt_id: "attempt_1", review_session_id: "session_1", plan_id: "plan_1", account_id: 1, status: "failure",
-    tx_digest: digest, explorer_url: null, failure_reason: "chain_execution_failed", result_json: JSON.stringify(result),
-    recorded_at: recordedAt, updated_at: recordedAt };
-  const withRow = (row: typeof stored) => ({ ...envelope, data: { ...envelope.data, reviewExecutions: [row] } });
-  const source = withRow({ ...stored });
-  const exported = projectLocalDataExport(source, () => undefined);
-  expect(JSON.parse(exported.data.reviewExecutions[0]!.result_json).chainReceipt.effectsStatus)
-    .toEqual({ success: false, errorKind: "MoveAbort", failedCommand: 1 });
-  // The stored row itself is not rewritten.
-  expect(JSON.parse(source.data.reviewExecutions[0]!.result_json).chainReceipt.effectsStatus.errorMessage).toBe("MoveAbort(...) in command 1");
-  // Control: a stored failure without source text leaves the exported bytes unchanged.
-  const { errorMessage: _text, ...facts } = result.chainReceipt.effectsStatus;
-  const plain = JSON.stringify({ ...result, chainReceipt: { ...result.chainReceipt, effectsStatus: facts } });
-  expect(projectLocalDataExport(withRow({ ...stored, result_json: plain }), () => undefined).data.reviewExecutions[0]!.result_json).toBe(plain);
-});
+// The default fixture sells SUI. This source quotes the other direction.
+function purchaseQuotes(now: () => Date) {
+  const client = createDeepbookBuildClient({ expectedChainIdentifier: BUILD_CHAIN });
+  const raw = async () => ({ baseOutRaw: "1500000000", quoteOutRaw: "0", deepRequiredRaw: "0",
+    poolTerms: { lotSizeRaw: "100000000", minBaseRaw: "1000000000", takerFeeRaw: "200000",
+      assetIsBase: true, deepPerAssetRaw: "125000000", whitelisted: false } });
+  return new SuiReadService({ network: "mainnet", chainIdentifier: BUILD_CHAIN, client, coinMetadataCache: new MemoryCoinMetadataCache(), now,
+    deepbookFactory: (sender) => ({ ...createDeepBookReadClient({ client, network: "mainnet", simulationSender: sender }),
+      getBaseQuantityOutRaw: raw, getBaseQuantityOutInputFeeRaw: raw,
+      gasFeePolicy: async () => ({ enabled: false, additionalTakerFeeRaw: "1000000" }) }) });
+}
+
+it.each([["output split", "sell"], ["protocol abort", "sell"], ["protocol abort", "buy"], ["other abort code", "sell"]] as const)(
+  "carries a verified failure (%s, %s) through another profile's history and its own backup", async (kind, side) => {
+    const quotes = purchaseQuotes(() => w.now());
+    const source: Awaited<ReturnType<typeof fixture>> = await fixture(side === "buy" ? { quoteSource: quotes, availableDeepRaw: "0" } : {});
+    const target = await fixture(), w = source.wallet;
+    const { connection } = await w.approve();
+    const ready = await w.prepare(connection.connectionId, side === "buy" ? createDeepbookSwapActionPlan({ type: "swap",
+      from: { symbol: "USDC", amount: "200" }, to: { symbol: "SUI" }, maxSlippageBps: 50 }, w.now()) : undefined);
+    const approved = ready.session.reviewState!.transactionReviewData!.slippageOrMinOut.enforcement!, abort = approved.protocolAbort!;
+    expect(abort.function).toBe(side === "buy" ? "swap_exact_quote_for_base" : "swap_exact_base_for_quote");
+    const command = kind === "output split" ? approved.commandIndex : abort.commandIndex;
+    const errorKind = kind === "output split" ? "InsufficientCoinBalance" : "MoveAbort";
+    w.setChainOutcome("failure");
+    const failed = w.chainRead.getMockImplementation()!;
+    w.chainRead.mockImplementation(async () => {
+      const response = await failed();
+      if (response.$kind !== "FailedTransaction") throw new Error("Expected the failed fixture transaction");
+      const { digest, effects } = response.FailedTransaction;
+      effects.bcs = bcs.TransactionEffects.serialize({ V2: {
+        status: { Failure: { command, error: kind === "output split" ? { InsufficientCoinBalance: true } : { MoveAbort: [
+          { module: { address: abort.moduleOrigin, name: abort.module }, function: 0, instruction: 0, functionName: null },
+          kind === "protocol abort" ? abort.code : (BigInt(abort.code) + 1n).toString()] } } },
+        executedEpoch: 1, gasUsed: effects.gasUsed, transactionDigest: digest, gasObjectIndex: null, eventsDigest: null,
+        dependencies: [], lamportVersion: 1, changedObjects: [], unchangedConsensusObjects: [], auxDataDigest: null
+      } }).toBytes();
+      return response;
+    });
+    expect((await w.act(ready.card, { action: "request_signature", connectionId: connection.connectionId,
+      account: w.account, reviewRevision: ready.session.reviewRevision })).error).toBeUndefined();
+    await vi.waitFor(() => expect(w.run(() => w.records.currentRequest(ready.session.id))?.requestStatus).toBe("completed"));
+    const { attemptId, execution } = w.run(() => w.records.currentRequest(ready.session.id))!;
+    // Only the reviewed condition itself names the cause; another code keeps the failure and its place.
+    const published = { success: false, errorKind, failedCommand: command,
+      ...(kind === "other abort code" ? {} : { minimumReceiveFailure: true }) };
+    expect(execution).toMatchObject({ status: "failure", origin: "verified_here" });
+    expect(execution!.chainReceipt.effectsStatus).toEqual(published);
+
+    const bytes = await receiveBackup(source), incoming: LocalDataEnvelope = JSON.parse(bytes.toString());
+    // A backup carries the observation. It cannot state the cause or who verified the result.
+    for (const change of [
+      (result: Record<string, any>) => { result.chainReceipt.effectsStatus.minimumReceiveFailure = true; },
+      (result: Record<string, any>) => { result.origin = "verified_here"; }
+    ]) {
+      const asserted = structuredClone(incoming), row = asserted.data.reviewExecutions[0]!, result = JSON.parse(row.result_json);
+      expect(() => target.localData.validateBackupBytes(Buffer.from(JSON.stringify(asserted)))).not.toThrow();
+      change(result); row.result_json = JSON.stringify(result);
+      expect(() => target.localData.validateBackupBytes(Buffer.from(JSON.stringify(asserted)))).toThrow(
+        expect.objectContaining({ kind: "input_invalid" }));
+    }
+    expect((await target.confirm(await uploadBackup(target, bytes))).error).toBeUndefined();
+    const restored = target.wallet.run(() => target.wallet.records.request(attemptId))!.execution!;
+    expect(restored).toEqual({ ...execution, origin: "imported" });
+    expect(target.wallet.run(() => target.wallet.records.authority(attemptId))).toBeUndefined();
+    expect((await target.wallet.run(() => target.localData.exportLocalData())).data).toEqual(incoming.data);
+  });
 
 it("serves an independent Settings card while the worker validates a populated backup", async () => {
   const started = deferred<void>();
@@ -499,10 +539,11 @@ it("restores expired review history and a later admitted revision through Settin
     },
     data => { data.reviewRequests[0]!.signature_verified_at = null; },
     data => { data.reviewRequests[0]!.submission_admitted_at = null; },
-    data => {
+    // The result and its row are written with one recording time.
+    ...[-1000, 1].map(offset => (data: LocalDataEnvelope["data"]) => {
       const row = data.reviewExecutions[0]!;
-      row.result_json = JSON.stringify({ ...JSON.parse(row.result_json), recordedAt: new Date(Date.parse(row.recorded_at) - 1000).toISOString() });
-    }
+      row.result_json = JSON.stringify({ ...JSON.parse(row.result_json), recordedAt: new Date(Date.parse(row.recorded_at) + offset).toISOString() });
+    })
   ];
   for (const change of rejectChanges) {
     const invalid = structuredClone(incoming);
@@ -510,12 +551,6 @@ it("restores expired review history and a later admitted revision through Settin
     expect(() => target.localData.validateBackupBytes(Buffer.from(JSON.stringify(invalid)))).toThrow(
       expect.objectContaining({ kind: "input_invalid" }));
   }
-  const laterSample = structuredClone(incoming);
-  const earlierWriter = laterSample.data.reviewExecutions[0]!;
-  earlierWriter.result_json = JSON.stringify({ ...JSON.parse(earlierWriter.result_json),
-    recordedAt: new Date(Date.parse(earlierWriter.recorded_at) + 1).toISOString() });
-  const verified = target.localData.validateBackupBytes(Buffer.from(JSON.stringify(laterSample)));
-  expect(JSON.parse(verified.data.reviewExecutions[0]!.result_json).recordedAt).toBe(earlierWriter.recorded_at);
   const wrongChain = structuredClone(incoming);
   const row = wrongChain.data.reviewExecutions[0]!, result = JSON.parse(row.result_json);
   result.chainReceipt.source.chainIdentifier = "another-chain";
@@ -1785,7 +1820,7 @@ it("prepares one full download snapshot; repeated admission and file reads do no
   const details = view(completed).file!;
   const data = await readFile(downloadPath(f, prepared));
   const parsed = JSON.parse(data.toString("utf8"));
-  expect(parsed).toMatchObject({ format: "sui-mcp.local-data", network: "mainnet" });
+  expect(parsed).toMatchObject({ format: "sui-mcp.local-data.2", network: "mainnet" });
   expect(parsed).not.toHaveProperty("schemaVersion");
   expect(parsed.data).toHaveProperty("localSettings"); expect(JSON.stringify(parsed)).not.toContain(prepared.permission);
   const ownRecord = f.wallet.run(() => f.wallet.cardRecords.get(prepared.snapshot.cardId))!;

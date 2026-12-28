@@ -95,7 +95,9 @@ The public quote and the account-bound Review date each quote when its final raw
 
 Swap policy evidence v3 binds these facts to the material. The requested tolerance in basis points sets the raw minimum to `expected − floor(expected × bps / 10000)`. The adapter evaluates the selected quote after receipt and the 30-second deadline is exclusive. The installed adapter verifies its enforcement method against the decoded final transaction, including the payment asset and destination, principal, positive output floor, fee cap, and return of change. The minimum failure display requires a matching digest and guarded command or the precise protocol abort. Preserve the observed outcome when optional details fail validation. Public historical reviews retain the values recorded when prepared.
 
-For the installed swap adapter, `slippageOrMinOut.enforcement` identifies the checked output coin, recipient, raw floor, split command and exact reviewed digest. The quote supplies the expected amount. The adapter verifies the finalized commands and compares the selected account's simulated net changes after separating network gas. A quote-only historical contract can lack enforcement evidence.
+For the installed swap adapter, `slippageOrMinOut.enforcement` identifies the checked output coin, recipient, raw floor, split command and exact reviewed digest. The quote supplies the expected amount. The adapter verifies the finalized commands and compares the selected account's simulated net changes after separating network gas. An installed swap review without this evidence is refused with `swap_output_guard_missing`.
+
+`enforcement` freezes the two conditions that can show a missed minimum. One is the failure of the split command. The other is `protocolAbort`, the protocol's own lower-bound abort with its command, package, module, function and code. Review-time simulation reports `minimum_output_not_met`, and a verified receipt states `minimumReceiveFailure`, only when the observed failure of the same transaction matches one of them. An observed call other than the approved one rules it out. A failed call that the source did not return does not. A matching digest alone never states the cause. Receipts store the observed facts, and the cause is derived from them and this frozen evidence at each read.
 
 This gate is enforced at the contract-schema layer. `transactionReviewDataSchema`
 requires a `reviewedTransactionDigest` (the Sui transaction digest of the
@@ -369,6 +371,15 @@ selection. The private ownership evidence verifies the stored transaction's
 sender, gas payer, real object references, address withdrawals, and gas funding
 against the reviewed account and verified mainnet source. The same description
 must match the checks-enabled simulation and the material rechecked for admission.
+
+`transaction-object-ownership-v3` records the reference of every real object as
+the stored bytes name it: the exact version and digest, or the initial shared
+version of a shared object. The mainnet read must return the same reference
+before its owner is accepted. A different reference returns `refresh_required`
+with `quote_stale` and the check `transaction_object_reference_mismatch`. An
+unreadable or incomplete object read is `object_resolution_failed`. A simulation
+result, successful or failed, is used only when it names the reviewed digest and
+returns exactly the submitted bytes.
 
 An empty gas payment array means address-balance gas; it is not missing gas
 evidence. It requires a `ValidDuring` or `Validity` epoch window bound to mainnet. It also

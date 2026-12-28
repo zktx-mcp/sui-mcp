@@ -13,6 +13,7 @@ import {
   REVIEW_ACTIVITY_LIST_MAX_LIMIT,
   REVIEW_ACTIVITY_LOW_SAMPLE_THRESHOLD
 } from "../../../core/activity/activityStore.js";
+import { lastIncludedTimestamp } from "../../../core/activity/externalActivityCoverage.js";
 import {
   externalActivityGasCostFactSchema,
   externalActivityTransactionCompactFactsSchema,
@@ -306,7 +307,7 @@ const externalActivityScanRecordSchema = z.object({
   account: z.string(),
   relationship: externalActivityRelationshipSchema,
   inputDigest: z.string().optional(),
-  continuity: scanContinuitySchema.optional(),
+  continuity: scanContinuitySchema.extend({ predecessorScanId: z.string().min(1).optional() }).optional(),
   functionTarget: z.string().optional(), sourceUpperTimestamp: z.string().optional(), sourceUpperCheckpoint: z.string().optional(),
   fromCheckpoint: z.string().optional(),
   toCheckpoint: z.string().optional(),
@@ -803,7 +804,7 @@ export function registerTransactionActivityTools(server: McpServer, deps: McpSer
                     account: coverage.dataScope.account,
                     relationship: "affected",
                     fromTimestamp: start,
-                    toTimestamp: end
+                    toTimestamp: lastIncludedTimestamp(end)
                   }
                 }
               : {})

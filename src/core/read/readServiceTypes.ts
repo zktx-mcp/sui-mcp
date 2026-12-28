@@ -12,6 +12,7 @@ import type {
 import {
   DEEPBOOK_SCALAR_UNIT_SOURCE,
   type CoinMetadataCache,
+  type SuiCoinInfoClient,
   type WalletBalanceWithUnit
 } from "./coinMetadata.js";
 import type {
@@ -693,7 +694,8 @@ export type DeepbookOrderbookSummary = {
     simulation: typeof DEEPBOOK_SDK_SIMULATION_SOURCE_BASE.simulation;
     methods: ["midPrice", "poolBookParams", "getLevel2TicksFromMid"];
   };
-  midPrice: number;
+  // Absent when this read returned no usable mid price; the levels still stand.
+  midPrice?: number | undefined;
   poolBookParams: PoolBookParams;
   level2TicksFromMid: Level2TicksFromMid;
 };
@@ -1341,10 +1343,9 @@ export type DeepBookReadClient = {
 
 export type DeepBookCoinRegistry = Record<string, Coin>;
 
-export type SuiReadCoreClient = {
+export type SuiReadCoreClient = SuiCoinInfoClient & {
   core: {
     listBalances(options: SuiClientTypes.ListBalancesOptions): Promise<SuiClientTypes.ListBalancesResponse>;
-    getCoinMetadata(options: SuiClientTypes.GetCoinMetadataOptions): Promise<SuiClientTypes.GetCoinMetadataResponse>;
     // Optional client capabilities used only by the account inventory snapshot.
     // The production SuiGrpcClient implements both; a client without them yields an
     // empty inventory (no name, no objects) rather than failing.

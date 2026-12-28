@@ -1,4 +1,4 @@
-import { activityIndexGenesis } from "./fixtures/sqliteActivity.js";
+import { activityEndpoint, activityIndexGenesis } from "./fixtures/sqliteActivity.js";
 import { transactionFactFromNode } from "../src/runtime/suiTransactionGraphqlMapping.js";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -8,6 +8,7 @@ import {
   type SuiTransactionActivityFact,
   type SuiTransactionActivitySource
 } from "../src/core/activity/transactionActivityService.js";
+import { buildAccountAssetTimeline } from "../src/core/activity/accountAssetTimeline.js";
 import { TestSqliteActivityStore } from "./fixtures/sqliteActivity.js";
 
 const walletAccount = `0x${"a".repeat(64)}`;
@@ -75,7 +76,7 @@ function source(overrides: Partial<SuiTransactionActivitySource> = {}): SuiTrans
   return {
     async verifyMainnet() {
       return {
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: "mainnet-chain",
         transport: "graphql"
       };
@@ -375,7 +376,8 @@ describe("TransactionActivityService", () => {
       accountKnown: true,
       relationship: "affected",
       hasMore: true,
-      continuationCursor: "cursor_1",
+      // The saved page names itself; its provider position stays in the record.
+      continuationCursor: "scan:scan_1",
       windowComplete: null,
       persistence: {
         stored: true,
@@ -619,7 +621,7 @@ describe("TransactionActivityService", () => {
       relationship: "sent",
       transactions: [{ digest, sender: walletAccount }],
       hasMore: true,
-      continuationCursor: "cursor_1",
+      continuationCursor: "scan:scan_1",
       windowComplete: false,
       incompleteReason: "limit_reached",
       persistence: {
@@ -905,6 +907,64 @@ describe("TransactionActivityService", () => {
     });
   });
 
+  it("counts a digest that one page returns twice as one transaction in the answer and in storage", async () => {
+    const store = new TestSqliteActivityStore();
+    await store.seedReadAccount(walletAccount, new Date("2026-05-11T00:00:00.000Z"));
+    const page = await source().scanAccount({ account: walletAccount, relationship: "affected", limit: 2 });
+    const service = serviceFor(store, source({
+      scanAccount: async () => ({ ...page, transactions: [...page.transactions, ...page.transactions] })
+    }));
+
+    const result = await service.summarizeSuiActivityScan({ account: walletAccount });
+    expect(result.transactions).toMatchObject([{ digest, status: "success", sender: walletAccount }]);
+    expect(result.requestedAccount).toMatchObject({ sentCount: 1, balanceChangeCompleteness: "complete",
+      coinFlows: [{ coinType: "0x2::sui::SUI", decreaseRaw: "1000", netRaw: "-1000", transactionCount: 1 }] });
+    expect(result.analysis).toMatchObject({ overview: { transactionCount: 1, relationshipCounts: { affected: 1 } },
+      coinFlows: [{ decreaseRaw: "1000", netRaw: "-1000", transactionCount: 1 }] });
+    expect(result.persistence).toMatchObject({ scan: { storedCount: 1,
+      skippedReasons: { outsideFilter: 0, unconfirmedRelation: 0, repeatedDigest: 1 } } });
+    const stored = await service.summarizeSuiAccountActivity({ account: walletAccount });
+    expect(stored.accountCoinFlows).toMatchObject({ completeTransactions: 1, rows: [{ decreaseRaw: "1000", netRaw: "-1000" }] });
+  });
+
+  it("adds transactions made directly in the wallet once each to the summary and the timeline bars", async () => {
+    const store = new TestSqliteActivityStore(), start = "2026-05-11T00:00:00.000Z", end = "2026-05-11T01:00:00.000Z";
+    await store.seedReadAccount(walletAccount, new Date(start));
+    const change = (index: number, coinType: string, amountRaw: string) => ({ index, owner: walletAccount, coinType, amountRaw,
+      direction: amountRaw.startsWith("-") ? "decrease" as const : "increase" as const });
+    const sui = "0x2::sui::SUI", token = "0x3::token::TOKEN";
+    const swap = (balanceChanges: ReturnType<typeof change>[], partial = false) => ({ digest, checkpoint: "100",
+      timestamp: "2026-05-11T00:05:00.000Z", status: "success" as const, sender: walletAccount, details: { ...transactionDetails, balanceChanges,
+        truncation: { ...transactionDetails.truncation, balanceChanges: partial },
+        ...(partial ? { partialReasons: { balanceChanges: "source_truncated" as const } } : {}) } });
+    const received = { ...swap([change(0, sui, "40")]), digest: "6".repeat(44), sender: otherWalletAccount };
+    const inspected = swap([change(0, token, "50"), change(1, sui, "-1000")]);
+    let scans = 0;
+    const service = new TransactionActivityService({ activityStore: store, now: () => new Date(end), scanId: () => `scan_${++scans}`,
+      source: source({ getTransaction: async () => inspected,
+        scanAccount: async () => ({ transactions: [swap([change(0, sui, "-1000")], true), received], hasMore: false }) }) });
+    const history = async () => {
+      const { accountCoinFlows } = await service.summarizeSuiAccountActivity({ account: walletAccount });
+      const window = { account: walletAccount, from: start, to: end };
+      const timeline = buildAccountAssetTimeline({ ...window, interval: "1h", coverage: await store.getExternalActivityCoverage(window),
+        transactions: (await store.listExternalActivityEffectTransactions(window)).transactions });
+      const net = (rows: Array<{ coinType: string; netRaw: string }>) => Object.fromEntries(rows.map(row => [row.coinType, row.netRaw]));
+      return { complete: accountCoinFlows.completeTransactions, summary: net(accountCoinFlows.rows), bars: net(timeline.netFlowBars),
+        completeBars: net(timeline.completeFlowBars), balance: timeline.balanceStatus };
+    };
+    const balance = "unavailable_no_balance_anchor";
+
+    await service.scanSuiAccountActivity({ account: walletAccount });
+    expect(await history()).toEqual({ complete: 1, summary: { [sui]: "40" }, bars: { [sui]: "-960" }, completeBars: { [sui]: "40" }, balance });
+    // The user asks for the transaction itself; the complete reading fills the partial one.
+    await service.inspectSuiTransaction({ digest });
+    const flows = { [sui]: "-960", [token]: "50" }, filled = { complete: 2, summary: flows, bars: flows, completeBars: flows, balance };
+    expect(await history()).toEqual(filled);
+    // Reading the same period again adds nothing and takes nothing away.
+    await service.scanSuiAccountActivity({ account: walletAccount });
+    expect(await history()).toEqual(filled);
+  });
+
   it("returns affected-filter discoveries and stores only independently related account transactions", async () => {
     const store = new TestSqliteActivityStore();
     await store.seedReadAccount(walletAccount, new Date("2026-05-11T00:00:00.000Z"));
@@ -1000,14 +1060,19 @@ describe("TransactionActivityService", () => {
     const repeated = await service.scanSuiAccountActivity(filter);
     expect(repeated.continuationCursor).not.toBe(first.continuationCursor);
     expect(first.windowComplete).toBe(false);
-    expect((await service.scanSuiAccountActivity({ ...filter, cursor: first.continuationCursor! })).windowComplete).toBe(true);
+    expect(first).toMatchObject({ persistence: { scan: { continuity: { rootScanId: "scan_1" } } } });
+    expect(first).not.toHaveProperty("persistence.scan.continuity.predecessorScanId");
+    const completed = await service.scanSuiAccountActivity({ ...filter, cursor: first.continuationCursor! });
+    expect(completed.windowComplete).toBe(true);
+    expect(completed).toMatchObject({ persistence: { scan: { scanId: "scan_3",
+      continuity: { rootScanId: "scan_1", predecessorScanId: "scan_1" } } } });
     // scan_1 is the earlier page of the completed flow; scan_2 is an independent incomplete query.
     expect((await store.getExternalActivityCoverage({ account: walletAccount, from, to })).coverageEvidence.incompleteScanIds).toEqual(["scan_2"]);
     // All 100 visible slots must belong to later scans, leaving the completion proof off-screen.
     const visibleScans = 100;
     for (let i = 0; i < visibleScans; i++) await store.recordExternalActivityScan({ ...filter, kind: "account_scan", relationship: "sent",
       scanId: `later-${i}`, limit: 1, hasMore: false, windowComplete: null, chainIdentifier: "mainnet-chain",
-      fetchedAt: "2026-05-12T00:00:00.000Z", endpointHost: "graphql.mainnet.sui.io", transactions: [] });
+      fetchedAt: "2026-05-12T00:00:00.000Z", ...activityEndpoint, transactions: [] });
     const result = await store.getExternalActivityCoverage({ account: walletAccount, from, to });
     expect(result).toMatchObject({ coverageStatus: "complete", scanCount: 3 + visibleScans, scansTruncated: true, returnedScanCount: visibleScans,
       coverageEvidence: { completeAffectedAccountScanIds: ["scan_3"], incompleteScanIds: [] } });
@@ -1068,7 +1133,7 @@ describe("TransactionActivityService", () => {
       })
     ).resolves.toMatchObject({
       transactions: [{ digest, timestamp: "2026-05-11T00:00:00.000Z" }],
-      continuationCursor: "cursor_2",
+      continuationCursor: "scan:scan_1",
       windowComplete: false,
       persistence: {
         scan: {
@@ -1216,25 +1281,51 @@ describe("TransactionActivityService", () => {
   it("maps invalid provider cursors to input errors without writing continuation state", async () => {
     const store = new TestSqliteActivityStore();
     await store.seedReadAccount(walletAccount, new Date("2026-05-11T00:00:00.000Z"));
-    const service = serviceFor(
-      store,
-      source({
-        async scanAccount() {
-          throw new TransactionActivitySourceError("cursor_invalid", "invalid cursor");
-        }
-      })
-    );
+    const scanAccount = vi.fn<SuiTransactionActivitySource["scanAccount"]>(async ({ cursor }) => {
+      if (cursor) throw new TransactionActivitySourceError("cursor_invalid", "invalid cursor");
+      return { transactions: [], hasMore: true, cursor: "expired_position" };
+    });
+    const service = serviceFor(store, source({ scanAccount }));
+    const { continuationCursor: cursor } = await service.scanSuiAccountActivity({});
 
-    await expect(service.scanSuiAccountActivity({ cursor: "bad_cursor" })).rejects.toMatchObject({
+    await expect(service.scanSuiAccountActivity({ cursor })).rejects.toMatchObject({
       kind: "input_invalid",
       details: { reason: "cursor_invalid" }
     } satisfies Partial<TransactionActivityError>);
-    await expect(service.summarizeSuiActivityScan({ cursor: "bad_cursor" })).rejects.toMatchObject({
+    await expect(service.summarizeSuiActivityScan({ cursor })).rejects.toMatchObject({
       kind: "input_invalid",
       details: { reason: "cursor_invalid" }
     } satisfies Partial<TransactionActivityError>);
-    expect(store.externalActivityScans).toEqual([]);
+    expect(scanAccount.mock.calls.map(([input]) => input.cursor)).toEqual([undefined, "expired_position", "expired_position"]);
+    expect(store.externalActivityScans.map((scan) => scan.scanId)).toEqual(["scan_1"]);
     expect(store.storedTransactions).toEqual([]);
+  });
+
+  it.each([
+    ["a saved page", walletAccount],
+    ["an unsaved page", otherWalletAccount]
+  ] as const)("continues %s only for the request and full endpoint that returned it", async (_label, account) => {
+    const store = new TestSqliteActivityStore();
+    await store.seedReadAccount(walletAccount, new Date("2026-05-11T00:00:00.000Z"));
+    let endpointSha256 = activityEndpoint.endpointSha256;
+    const scanAccount = vi.fn<SuiTransactionActivitySource["scanAccount"]>(async () => (
+      { transactions: [], hasMore: true, cursor: "next" }));
+    const service = new TransactionActivityService({ activityStore: store, source: source({ scanAccount,
+      verifyMainnet: async () => ({ ...activityEndpoint, endpointSha256, chainIdentifier: "mainnet-chain", transport: "graphql" }) }) });
+    const { continuationCursor: cursor } = await service.scanSuiAccountActivity({ account });
+    const refused = { kind: "input_invalid", details: { reason: "cursor_invalid" } } satisfies Partial<TransactionActivityError>;
+
+    // Another filter, another address and another path on the same host are
+    // different requests; none of them reaches the provider with this position.
+    await expect(service.scanSuiAccountActivity({ account, cursor, toCheckpoint: "4" })).rejects.toMatchObject(refused);
+    await expect(service.scanSuiAccountActivity({ account: thirdWalletAccount, cursor })).rejects.toMatchObject(refused);
+    endpointSha256 = "0".repeat(64);
+    await expect(service.scanSuiAccountActivity({ account, cursor })).rejects.toMatchObject(refused);
+    expect(scanAccount).toHaveBeenCalledTimes(1);
+
+    endpointSha256 = activityEndpoint.endpointSha256;
+    await service.scanSuiAccountActivity({ account, cursor });
+    expect(scanAccount.mock.calls.at(-1)![0]).toMatchObject({ account, cursor: "next" });
   });
 
   it("maps invalid provider cursors for function scans without writing continuation state", async () => {
@@ -1243,25 +1334,29 @@ describe("TransactionActivityService", () => {
     const service = serviceFor(
       store,
       source({
-        async scanFunction() {
-          throw new TransactionActivitySourceError("cursor_invalid", "invalid cursor");
+        async scanFunction({ cursor }) {
+          if (cursor) throw new TransactionActivitySourceError("cursor_invalid", "invalid cursor");
+          return { transactions: [], hasMore: true, cursor: "expired_position" };
         }
       })
     );
+    const { continuationCursor: cursor } = await service.scanSuiFunctionActivity({ function: functionTargetInput });
 
     await expect(
-      service.scanSuiFunctionActivity({ function: functionTargetInput, cursor: "bad_cursor" })
+      service.scanSuiFunctionActivity({ function: functionTargetInput, cursor })
     ).rejects.toMatchObject({
       kind: "input_invalid",
+      message: "Function activity scan cursor was rejected by the provider",
       details: { reason: "cursor_invalid" }
     } satisfies Partial<TransactionActivityError>);
     await expect(
-      service.summarizeSuiFunctionActivityScan({ function: functionTargetInput, cursor: "bad_cursor" })
+      service.summarizeSuiFunctionActivityScan({ function: functionTargetInput, cursor })
     ).rejects.toMatchObject({
       kind: "input_invalid",
+      message: "Function activity scan cursor was rejected by the provider",
       details: { reason: "cursor_invalid" }
     } satisfies Partial<TransactionActivityError>);
-    expect(store.externalActivityScans).toEqual([]);
+    expect(store.externalActivityScans.map((scan) => scan.scanId)).toEqual(["scan_1"]);
     expect(store.storedTransactions).toEqual([]);
   });
 

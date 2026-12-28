@@ -414,51 +414,49 @@ function combineIdentifiedRows<T extends object>(
   return Array.from(rows.values());
 }
 
+// The reading whose balance list is stored, with its own rows, positions and
+// completeness. The ledger decides the facts: a complete reading replaces the
+// stored list. A partial one never replaces a complete list, and of two partial
+// lists the longer stays. Lists are never compared or added together.
+function selectBalanceReading(
+  prior: ExternalActivityTransactionDetail, next: ExternalActivityTransactionDetail
+): ExternalActivityTransactionDetail {
+  const keepPrior = next.truncation.balanceChanges && (!prior.truncation.balanceChanges ||
+    prior.balanceChanges.length > next.balanceChanges.length || next.partialReasons?.balanceChanges === "not_returned");
+  return keepPrior ? prior : next;
+}
+
 export function mergeActivityDetails(prior: ExternalActivityTransactionDetail, next: ExternalActivityTransactionDetail): ExternalActivityTransactionDetail {
-  const merged = { ...prior, ...next, truncation: { ...next.truncation } };
-  const reasons: Partial<Record<DetailField, PartialFieldReason>> = {};
+  const balances = selectBalanceReading(prior, next), balanceReason = balances.partialReasons?.balanceChanges;
+  const merged = { ...prior, ...next, balanceChanges: balances.balanceChanges,
+    truncation: { ...next.truncation, balanceChanges: balances.truncation.balanceChanges } };
+  const reasons: Partial<Record<DetailField, PartialFieldReason>> = balanceReason ? { balanceChanges: balanceReason } : {};
   const conflicts = new Set([...(prior.conflictingFields ?? []), ...(next.conflictingFields ?? [])]);
+  conflicts.delete("balanceChanges");
   const evidence = [...(prior.rowConflicts ?? []), ...(next.rowConflicts ?? [])];
   const fullLists = new Set([...(prior.observedFullLists ?? []), ...(next.observedFullLists ?? [])]);
-  for (const field of detailFieldNames) {
+  for (const field of identifiedField.options) {
     const leftComplete = !prior.truncation[field], rightComplete = !next.truncation[field];
-    const leftFull = leftComplete || field !== "balanceChanges" && !!prior.observedFullLists?.includes(field);
-    const rightFull = rightComplete || field !== "balanceChanges" && !!next.observedFullLists?.includes(field);
-    let rows;
+    const leftFull = leftComplete || !!prior.observedFullLists?.includes(field);
+    const rightFull = rightComplete || !!next.observedFullLists?.includes(field);
+    let rows: object[];
     switch (field) {
       case "moveCalls": rows = combineIdentifiedRows(prior.moveCalls, next.moveCalls, leftFull, rightFull, field, evidence, r => String(r.commandIndex)); break;
       case "events": rows = combineIdentifiedRows(prior.events, next.events, leftFull, rightFull, field, evidence, r => r.sequenceNumber); break;
       case "objectChanges": rows = combineIdentifiedRows(prior.objectChanges, next.objectChanges, leftFull, rightFull, field, evidence, r => r.objectId + "/" + r.changeKind, "index"); break;
-      case "balanceChanges": {
-        // Provider offsets are not stable identities. Preserve multiplicity and
-        // compare full observations as multisets. Never add two partial lists.
-        const amounts = (items: typeof prior.balanceChanges) => items.map(r => JSON.stringify([r.owner, r.coinType, r.amountRaw])).sort();
-        if (leftComplete || rightComplete) {
-          const complete = amounts(leftComplete ? prior.balanceChanges : next.balanceChanges);
-          const observed = amounts(leftComplete ? next.balanceChanges : prior.balanceChanges);
-          let index = 0;
-          for (const item of complete) if (item === observed[index]) index++;
-          if (index !== observed.length || leftComplete && rightComplete && complete.length !== observed.length) break;
-        }
-        rows = leftComplete || !rightComplete && prior.balanceChanges.length > next.balanceChanges.length ? prior.balanceChanges : next.balanceChanges;
-        break;
-      }
     }
-    const rowDisagreement = field !== "balanceChanges" && evidence.some(c => c.field === field);
-    if (!rows || rowDisagreement) conflicts.add(field);
+    if (evidence.some(c => c.field === field)) conflicts.add(field);
+    Object.assign(merged, { [field]: rows });
     if (conflicts.has(field)) {
-      const unknownPrior = [prior, next].some(detail => detail.conflictingFields?.includes(field) && !detail.rowConflicts?.some(c => c.field === field));
-      Object.assign(merged, { [field]: rowDisagreement && !unknownPrior ? rows : [] });
-      if (field !== "balanceChanges" && rowDisagreement && (leftFull || rightFull)) fullLists.add(field);
+      if (leftFull || rightFull) fullLists.add(field);
       merged.truncation[field] = true;
       reasons[field] = "conflicting_observations";
     } else {
-      Object.assign(merged, { [field]: rows });
       merged.truncation[field] = !leftComplete && !rightComplete;
-      if (merged.truncation[field]) {
-        const reason = next.partialReasons?.[field] ?? prior.partialReasons?.[field];
-        if (reason) reasons[field] = reason;
-      }
+      // A field one observation did return is no longer one that was not returned.
+      const given = merged.truncation[field] ? [next.partialReasons?.[field], prior.partialReasons?.[field]].filter(r => r !== undefined) : [];
+      const reason = given.find(r => r !== "not_returned") ?? given[0];
+      if (reason) reasons[field] = reason;
     }
   }
   for (const field of ["gas", "executionError"] as const) {
@@ -475,6 +473,6 @@ export function mergeActivityDetails(prior: ExternalActivityTransactionDetail, n
   if (Object.keys(reasons).length) merged.partialReasons = reasons; else delete merged.partialReasons;
   if (evidence.length) merged.rowConflicts = [...new Map(evidence.map(c => [JSON.stringify([c.field,c.id,c.property]),c])).values()];
   if (fullLists.size) merged.observedFullLists = [...fullLists];
-  if (conflicts.size) merged.conflictingFields = [...conflicts].sort();
+  if (conflicts.size) merged.conflictingFields = [...conflicts].sort(); else delete merged.conflictingFields;
   return merged;
 }

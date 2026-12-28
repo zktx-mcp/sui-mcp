@@ -418,7 +418,7 @@ describe("userAnswerUse field references", () => {
       },
       {
         name: "DeepBook orderbook",
-        userAnswerUse: deepbookOrderbookUserAnswerUse(),
+        userAnswerUse: deepbookOrderbookUserAnswerUse({ midPriceReturned: true }),
         sourceShape: {
           poolKey: "SUI_USDC",
           ticks: 5,

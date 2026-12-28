@@ -98,7 +98,7 @@ it.each(["none", "backup_unverified", "pre_dispatch_check_failed"] as const)("st
 
 it("accepts stored attempts without a not-sent reason and rejects a reason on another report", async () => {
   const { storedSettingsDownloadSchema } = await import("../src/core/session/settingsOperation.js");
-  const attempt = { attemptId: randomUUID(), cardId: "card", admittedAt: new Date().toISOString() };
+  const attempt = { attemptId: randomUUID(), cardId: "card", admittedAt: new Date().toISOString(), possibleEarlierDelivery: false };
   const download = (value: Record<string, unknown>) => ({ currentAttemptId: attempt.attemptId, attempts: [{ ...attempt, ...value }] });
   expect(storedSettingsDownloadSchema.safeParse(download({ hostReport: "not_sent" })).success).toBe(true);
   expect(storedSettingsDownloadSchema.safeParse(download({ hostReport: "not_sent", notSentReason: "pre_dispatch_check_failed" })).success).toBe(true);
@@ -354,99 +354,18 @@ it("binds the verified local-save location once so every card reads the same sav
   expect(await readFile(join(location.directory, location.filename))).toBeDefined();
 });
 
-// Records written before the location was stored with the save keep it only on
-// the closed card of the same save attempt, or not at all.
-async function legacySavedBackup(f: Awaited<ReturnType<typeof fixture>>) {
-  const publication = vi.spyOn(f.files, "publishDownload"), { card } = await start(f), current = await ready(f, card), data = view(current);
-  const other = await delivery(f, data);
+it("refuses a saved backup that does not name its verified location", async () => {
+  const { settingsViewSchema, storedSettingsDownloadSchema } = await import("../src/core/session/settingsOperation.js");
+  const f = await fixture(), { card } = await start(f), current = await ready(f, card), data = view(current);
   expect((await f.act(current, unsupportedReport(data))).error).toBeUndefined();
   const saved = view(await localResult(f, card, "saved"));
-  await vi.waitFor(async () => expect(view(await status(f, card)).temporaryFileCleanup).toBe("complete"));
-  f.wallet.run(() => {
-    const row = f.records.db.prepare("SELECT preparation_json FROM settings_operations WHERE operation_id=?").get(data.operationId) as { preparation_json: string };
-    const preparation = JSON.parse(row.preparation_json);
-    delete preparation.download.localSave.location;
-    f.records.db.prepare("UPDATE settings_operations SET preparation_json=? WHERE operation_id=?").run(JSON.stringify(preparation), data.operationId);
-  });
-  const recorded = f.wallet.run(() => f.records.get(data.operationId)!);
-  const savedAt = (recorded.preparation!.download as { localSave: { savedAt: string } }).localSave.savedAt;
-  return { card, data, saved, other, publication, recorded, savedAt };
-}
-// Closed card rows are immutable in SQLite and stay untouched. The earlier
-// format is supplied only where the saved-location interpretation reads that
-// one closed card, so every other reader keeps the stored row.
-function editClosedCard(f: Awaited<ReturnType<typeof fixture>>, cardId: string, edit: (data: Record<string, any>) => void) {
-  const cards = f.records.cards, read = cards.get.bind(cards);
-  vi.spyOn(cards, "get").mockImplementation((id: string) => {
-    const card = read(id);
-    if (id !== cardId || card?.state.state !== "closed") return card;
-    const data = structuredClone(card.state.data) as Record<string, any>; edit(data);
-    return { ...card, state: { ...card.state, data } };
-  });
-}
-
-it("reads an earlier saved location only from the closed card of the same save attempt", async () => {
-  const f = await fixture(), legacy = await legacySavedBackup(f);
-  const location = legacy.saved.backupLocation!;
-  const before = (await f.read(legacy.card)).snapshot;
-  const statusView = view(await status(f, legacy.card)), otherRead = await f.read(legacy.other);
-  expect(otherRead.snapshot.state).toBe("closed");
-  for (const value of [statusView, view(otherRead)]) {
-    expect(value.backupLocation).toEqual(location);
-    expect(value.result).toMatchObject({ outcome: "completed", completionScope: "backup_delivery", message: "Backup saved." });
-    expect(value.download).toMatchObject({ endReason: "stored_locally", localSave: { status: "saved", savedAt: legacy.savedAt } });
-    expect(value.allowedActions).toEqual([]); expect(value.observe).toBe(false);
-  }
-  expect((await f.read(legacy.card)).snapshot).toEqual(before);
-  expect(f.wallet.run(() => f.records.get(legacy.data.operationId))).toEqual(legacy.recorded);
-  expect(legacy.publication).toHaveBeenCalledOnce();
-});
-
-it.each([
-  ["legacy_location_missing", (data: Record<string, any>) => { delete data.backupLocation; delete data.download.localSave; }],
-  ["legacy_location_mismatch", (data: Record<string, any>) => { data.download.localSave.savedAt = new Date(Date.parse(data.download.localSave.savedAt) - 1000).toISOString(); }],
-  ["legacy_location_mismatch", (data: Record<string, any>) => { data.file.sha256 = "0".repeat(64); }]
-] as const)("describes an earlier save whose location cannot be verified as a limited past result (%s)", async (reason, edit) => {
-  const f = await fixture(), legacy = await legacySavedBackup(f);
-  editClosedCard(f, legacy.card.snapshot.cardId, edit);
-  f.wallet.advance(60_000);
-  const original = (await f.read(legacy.card)).snapshot;
-  const statusCard = await status(f, legacy.card), otherRead = await f.read(legacy.other);
-  expect(statusCard.snapshot.state).toBe("closed"); expect(otherRead.snapshot.state).toBe("closed");
-  for (const value of [view(statusCard), view(otherRead)]) {
-    expect(value).toMatchObject({ phase: "terminal", allowedActions: [], observe: false, draft: { kind: "download_backup" } });
-    expect(value.result).toMatchObject({ outcome: "completed", completionScope: "backup_delivery",
-      message: "A local save was recorded. Its location could not be verified." });
-    expect(value.result!.details).toEqual({ backupLocationStatus: "unverified", backupLocationReason: reason, backupSavedAt: legacy.savedAt });
-    // The read time and the original save time are separate facts.
-    expect(value.result!.recordedAt).not.toBe(legacy.savedAt);
-    for (const absent of ["backupLocation", "download", "file", "facts", "preparation"]) expect(value).not.toHaveProperty(absent);
-  }
-  // Already closed cards and the operation's recorded result keep what they stored.
-  expect((await f.read(legacy.card)).snapshot).toEqual(original);
-  expect((await f.read(legacy.other)).snapshot).toEqual(otherRead.snapshot);
-  expect(f.wallet.run(() => f.records.get(legacy.data.operationId))).toEqual(legacy.recorded);
-  // The limited read creates, sends or copies nothing.
-  expect(legacy.publication).toHaveBeenCalledOnce();
-  expect(await readdir(join(f.wallet.directory, "backups"))).toEqual([`${legacy.data.operationId}.json`]);
-});
-
-it("keeps the limited past-save result closed to location, file and download fields", async () => {
-  const { settingsViewSchema } = await import("../src/core/session/settingsOperation.js");
-  const f = await fixture(), legacy = await legacySavedBackup(f);
-  editClosedCard(f, legacy.card.snapshot.cardId, (data) => { delete data.backupLocation; delete data.download.localSave; });
-  const limited = view(await status(f, legacy.card));
-  expect(settingsViewSchema.safeParse(limited).success).toBe(true);
-  for (const extra of [{ backupLocation: legacy.saved.backupLocation }, { file: legacy.saved.file }, { download: legacy.saved.download },
-    { result: { ...limited.result!, outcome: "failed" } }, { result: { ...limited.result!, message: "Backup saved." } },
-    { result: { ...limited.result!, details: { ...limited.result!.details, backupLocationReason: "other" } } },
-    { result: { ...limited.result!, details: { ...limited.result!.details, directory: "/tmp" } } },
-    { draft: { kind: "reset_local_data" } }]) {
-    expect(settingsViewSchema.safeParse({ ...limited, ...extra }).success).toBe(false);
-  }
-  // A current save without its location remains a conflict, not a limited result.
-  const { backupLocation: _location, ...savedWithoutLocation } = legacy.saved;
-  expect(settingsViewSchema.safeParse(savedWithoutLocation).success).toBe(false);
+  expect(settingsViewSchema.safeParse(saved).success).toBe(true);
+  const { backupLocation: _location, ...withoutLocation } = saved;
+  expect(settingsViewSchema.safeParse(withoutLocation).success).toBe(false);
+  const stored = structuredClone(f.wallet.run(() => f.records.get(data.operationId)?.preparation?.download)) as { localSave: { location?: unknown } };
+  expect(storedSettingsDownloadSchema.safeParse(stored).success).toBe(true);
+  delete stored.localSave.location;
+  expect(storedSettingsDownloadSchema.safeParse(stored).success).toBe(false);
 });
 
 it("refuses an unsupported report without recording it while the shared slot is held, then accepts the same report", async () => {

@@ -90,8 +90,12 @@ export type SuiTransactionActivitySourceInfo = {
   transport: "graphql";
 };
 
+// The hash identifies the full configured endpoint, not only its host. It binds
+// continuations to that endpoint and is never part of a response.
+export type SuiTransactionActivityEndpoint = SuiTransactionActivitySourceInfo & { endpointSha256: string };
+
 export type SuiTransactionActivitySource = {
-  verifyMainnet(): Promise<SuiTransactionActivitySourceInfo>;
+  verifyMainnet(): Promise<SuiTransactionActivityEndpoint>;
   getTransaction(digest: string): Promise<SuiTransactionActivityFact | null>;
   scanAccount(input: {
     account: string;

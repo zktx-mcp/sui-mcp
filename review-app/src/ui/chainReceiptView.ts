@@ -1,6 +1,6 @@
 // Supplementary chain facts inside one disclosure, without nested disclosures.
 import type { PublicChainReceipt, PublicChainReceiptEvent, PublicChainReceiptInput } from "../../../src/core/action/suiChainReceiptReader.js";
-import type { SuiChainReceiptPackageCall } from "../../../src/core/action/suiChainReceiptEvidence.js";
+import type { SuiChainReceiptEffectsStatus, SuiChainReceiptPackageCall } from "../../../src/core/action/suiChainReceiptEvidence.js";
 import { section, detailItem, element, mono, placeholder, row, timeValue } from "./ui.js";
 import { qualifiedName, shortHex, shortType, suiAmount, typeName } from "../format.js";
 import { t } from "../i18n/i18n.js";
@@ -8,12 +8,7 @@ import { t } from "../i18n/i18n.js";
 export function chainReceiptDetails(receipt: PublicChainReceipt): HTMLElement {
   const node = section();
   node.append(row("Transaction hash", mono(receipt.txDigest)), row(t.common.retrievedAt, timeValue(receipt.fetchedAt)));
-  // Public results carry the structured failure facts, shown as received; the
-  // SDK free text is omitted before it reaches this view.
-  if (!receipt.effectsStatus.success) {
-    if (receipt.effectsStatus.errorKind !== undefined) node.append(row("Failure kind", mono(receipt.effectsStatus.errorKind)));
-    if (receipt.effectsStatus.failedCommand !== undefined) node.append(row("Failed command index", String(receipt.effectsStatus.failedCommand)));
-  }
+  node.append(...failureFactRows(receipt.effectsStatus));
   node.append(element("h3", "ui-section-title", "Network fee breakdown"));
   node.append(element("p", "ui-note", t.receipt.netFeeExplanation));
   if (receipt.gas) for (const item of gasRows(receipt.gas)) node.append(item);
@@ -35,6 +30,13 @@ export function chainReceiptDetails(receipt: PublicChainReceipt): HTMLElement {
   if (!missing.includes("events")) node.append(eventsSection(receipt.events));
   if (missing.length) node.append(row("Unavailable receipt fields", missing.join(", ")));
   return node;
+}
+
+// The structured failure facts of a public result, shown as received.
+export function failureFactRows(status: SuiChainReceiptEffectsStatus): HTMLElement[] {
+  if (status.success) return [];
+  return [...(status.errorKind === undefined ? [] : [row("Failure kind", mono(status.errorKind))]),
+    ...(status.failedCommand === undefined ? [] : [row("Failed command index", String(status.failedCommand))])];
 }
 
 // Total is already in the primary summary; this disclosure shows components.

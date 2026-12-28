@@ -1,4 +1,4 @@
-import { activityIndexGenesis } from "./fixtures/sqliteActivity.js";
+import { activityEndpoint, activityIndexGenesis } from "./fixtures/sqliteActivity.js";
 import { previewBackup, confirmLocalRecords, verifyBackup } from "./fixtures/settingsWorkflow.js";
 import { SUI_MAINNET_CHAIN_IDENTIFIER } from "../src/core/suiEndpoint.js";
 import { seedCurrentReadAccount } from "./fixtures/readAccount.js";
@@ -564,7 +564,7 @@ describe("SqliteActivityStore", () => {
           account: otherWalletAccount,
           relationship: "affected",
           limit: 100,
-          endpointHost: "graphql.mainnet.sui.io",
+          ...activityEndpoint,
           chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
           fetchedAt: "2026-05-11T00:00:00.000Z",
           hasMore: false,
@@ -583,7 +583,7 @@ describe("SqliteActivityStore", () => {
         account: walletAccount,
         relationship: "sent",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T00:00:00.000Z",
         hasMore: true,
@@ -640,7 +640,7 @@ describe("SqliteActivityStore", () => {
         account: walletAccount,
         relationship: "sent",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T00:01:00.000Z",
         hasMore: false,
@@ -695,7 +695,7 @@ describe("SqliteActivityStore", () => {
         account: walletAccount,
         relationship: "sent",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T00:00:00.000Z",
         hasMore: false,
@@ -772,7 +772,7 @@ describe("SqliteActivityStore", () => {
         fromTimestamp: "2026-05-11T00:00:00.000Z",
         toTimestamp: "2026-05-11T02:00:00.000Z",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T02:00:01.000Z",
         hasMore: false,
@@ -806,7 +806,7 @@ describe("SqliteActivityStore", () => {
       const from = "2026-05-11T00:00:00.000Z", to = "2026-05-11T02:00:00.000Z";
       await seedCurrentReadAccount(store, walletAccount, new Date(from));
       await store.recordExternalActivityScan({ scanId: "period", continuity: { sourceLower: activityIndexGenesis, rootScanId: "period" }, kind: "account_scan", account: walletAccount,
-        relationship: "affected", fromTimestamp: from, toTimestamp: to, limit: 100, endpointHost: "graphql.mainnet.sui.io",
+        relationship: "affected", fromTimestamp: from, toTimestamp: to, limit: 100, ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, sourceUpperTimestamp: to, sourceUpperCheckpoint: "100",
         fetchedAt: to, hasMore: false, windowComplete: true, transactions: [] });
       await store.createPreferencesRepository().ensureDefaultLocalSettings(localDataOptions());
@@ -832,7 +832,7 @@ describe("SqliteActivityStore", () => {
         fromTimestamp: "2026-05-11T00:00:00.000Z",
         toTimestamp: "2026-05-11T02:00:00.000Z",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T02:00:01.000Z",
         hasMore: false,
@@ -857,7 +857,7 @@ describe("SqliteActivityStore", () => {
         fromTimestamp: "2026-05-11T00:00:00.000Z",
         toTimestamp: "2026-05-11T02:00:00.000Z",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T02:00:02.000Z",
         hasMore: true,
@@ -902,7 +902,7 @@ describe("SqliteActivityStore", () => {
       await seedCurrentReadAccount(source, walletAccount, new Date("2026-05-11T00:00:00.000Z"));
       const scan = { kind: "account_scan" as const, account: walletAccount, relationship: "affected" as const,
         fromTimestamp: "2026-05-11T00:00:00.000Z", toTimestamp: "2026-05-11T02:00:00.000Z", limit: 1,
-        endpointHost: "graphql.mainnet.sui.io", chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, hasMore: false,
+        ...activityEndpoint, chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, hasMore: false,
         windowComplete: null, transactions: [] };
       await source.recordExternalActivityScan({ ...scan, scanId: "excluded", unconfirmedRelationCount: 1, fetchedAt: "2026-05-11T02:00:01.000Z" });
       for (let i = 0; i < 100; i++) {
@@ -932,7 +932,7 @@ describe("SqliteActivityStore", () => {
         fromTimestamp: "2026-05-11T00:00:00.000Z",
         toTimestamp: "2026-05-11T02:00:00.000Z",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         hasMore: false,
         sourceUpperTimestamp: "2026-05-12T00:00:00.000Z", sourceUpperCheckpoint: "10000000",
@@ -1003,7 +1003,7 @@ describe("SqliteActivityStore", () => {
         fromTimestamp: "2026-05-11T00:00:00.000Z",
         toTimestamp: "2026-05-11T01:00:00.000Z",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         hasMore: false,
         sourceUpperTimestamp: "2026-05-12T00:00:00.000Z", sourceUpperCheckpoint: "10000000",
@@ -1023,7 +1023,7 @@ describe("SqliteActivityStore", () => {
             timestamp: "2026-05-11T00:10:00.000Z",
             status: "success",
             knownSenderAccountId: active.accountId,
-            details: externalActivityDetail("-999")
+            details: externalActivityDetail("100")
           },
           {
             digest: endBoundaryDigest,
@@ -1085,7 +1085,7 @@ describe("SqliteActivityStore", () => {
             digest: sharedDigest,
             relationship: "sent",
             details: {
-              conflictingFields: ["balanceChanges"], balanceChanges: []
+              balanceChanges: [{ amountRaw: "100" }]
             }
           }
         ]
@@ -1105,7 +1105,7 @@ describe("SqliteActivityStore", () => {
           relationship: "sent",
           inputDigest: "6".repeat(44),
           limit: 1,
-          endpointHost: "graphql.mainnet.sui.io",
+          ...activityEndpoint,
           chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
           fetchedAt: "2026-05-11T00:00:00.000Z",
           hasMore: false,
@@ -1145,7 +1145,7 @@ describe("SqliteActivityStore", () => {
         relationship: "sent" as const,
         inputDigest: "7".repeat(44),
         limit: 1,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T00:00:00.000Z",
         hasMore: false,
@@ -1255,7 +1255,7 @@ describe("SqliteActivityStore", () => {
         expect(Buffer.byteLength(JSON.stringify(detail))).toBe(length);
         await source.recordExternalActivityScan({ scanId: "size-" + index, kind: "digest_lookup", inputDigest: digest,
           account: walletAccount, relationship: "affected", limit: 1, chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
-          endpointHost: "graphql.mainnet.sui.io", fetchedAt: new Date(index).toISOString(), hasMore: false, windowComplete: true,
+          ...activityEndpoint, fetchedAt: new Date(index).toISOString(), hasMore: false, windowComplete: true,
           transactions: [{ digest, status: "failure", relationship: "affected", details: detail }] });
       }
       const exported = await source.createLocalDataService(localDataOptions()).exportLocalData();
@@ -1284,7 +1284,7 @@ describe("SqliteActivityStore", () => {
       truncation: { moveCalls: false, balanceChanges: false, objectChanges: false, events: false } });
     const observe = (store: SqliteActivityStore, scanId: string, message: string, abortCodeRaw?: string) => store.recordExternalActivityScan({
       scanId, kind: "digest_lookup", inputDigest: digest, account: walletAccount, relationship: "affected", limit: 1,
-      chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, endpointHost: "graphql.mainnet.sui.io", fetchedAt: new Date(Date.parse("2026-05-11T00:00:00.000Z") + scanId.length).toISOString(),
+      chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, ...activityEndpoint, fetchedAt: new Date(Date.parse("2026-05-11T00:00:00.000Z") + scanId.length).toISOString(),
       hasMore: false, windowComplete: true, transactions: [{ digest, status: "failure", relationship: "affected", details: detail(message, abortCodeRaw) }] });
     const stored = async (store: SqliteActivityStore) => (await store.summarizeExternalActivity({ account: walletAccount })).transactions[0]?.details;
     await withTempDb(async (source) => {
@@ -1310,6 +1310,52 @@ describe("SqliteActivityStore", () => {
           await observe(third, "third", "PROVIDER-ABORT-TEXT", "8");
           expect((await stored(third))?.conflictingFields).toContain("executionError");
         });
+      });
+    });
+  });
+
+  it("keeps one actual balance list per transaction and lets a complete reading fill a partial one through a backup", async () => {
+    const digest = "6".repeat(44);
+    const balances = (partial: boolean, ...rows: Array<[asset: string, amountRaw: string]>): ExternalActivityTransactionDetail => ({
+      moveCalls: [], objectChanges: [], events: [],
+      balanceChanges: rows.map(([asset, amountRaw], index) => ({ index, owner: walletAccount, coinType: `0x2::asset::${asset}`, amountRaw,
+        direction: amountRaw.startsWith("-") ? "decrease" : "increase" })),
+      truncation: { moveCalls: false, balanceChanges: partial, objectChanges: false, events: false },
+      ...(partial ? { partialReasons: { balanceChanges: "source_truncated" as const } } : {}) });
+    const observe = async (store: SqliteActivityStore, scanId: string, details: ExternalActivityTransactionDetail) => {
+      await store.recordExternalActivityScan({ scanId, kind: "digest_lookup", inputDigest: digest, account: walletAccount, relationship: "affected",
+        limit: 1, chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, ...activityEndpoint, fetchedAt: "2026-05-11T00:00:00.000Z",
+        hasMore: false, windowComplete: true, transactions: [{ digest, status: "success", relationship: "affected", details }] });
+      return stored(store);
+    };
+    const stored = async (store: SqliteActivityStore) => {
+      const detail = (await store.summarizeExternalActivity({ account: walletAccount })).transactions[0]!.details!;
+      return { rows: detail.balanceChanges.map((row) => [row.index, row.coinType, row.amountRaw]), partial: detail.truncation.balanceChanges,
+        reason: detail.partialReasons?.balanceChanges };
+    };
+    const row = (index: number, asset: string, amountRaw: string) => [index, `0x2::asset::${asset}`, amountRaw];
+
+    await withTempDb(async (agreeing) => {
+      await seedCurrentReadAccount(agreeing, walletAccount, new Date(0));
+      const both = [row(0, "A", "-100"), row(1, "B", "50")];
+      await observe(agreeing, "partial", balances(true, ["A", "-100"], ["B", "50"]));
+      // A shorter partial reading says nothing about the asset it does not name.
+      expect(await observe(agreeing, "shorter", balances(true, ["B", "50"]))).toEqual(
+        { rows: both, partial: true, reason: "source_truncated" });
+      expect(await observe(agreeing, "complete", balances(false, ["A", "-100"], ["B", "50"]))).toEqual(
+        { rows: both, partial: false, reason: undefined });
+    });
+
+    await withTempDb(async (source) => {
+      await source.createPreferencesRepository().ensureDefaultLocalSettings(localDataOptions());
+      await seedCurrentReadAccount(source, walletAccount, new Date(0));
+      await observe(source, "first", balances(true, ["A", "-100"]));
+      const exported = await source.createLocalDataService(localDataOptions()).exportLocalData();
+      await withTempDb(async (restored) => {
+        await confirmLocalRecords(restored, restored.createLocalDataService(localDataOptions()), exported);
+        expect(await stored(restored)).toEqual({ rows: [row(0, "A", "-100")], partial: true, reason: "source_truncated" });
+        expect(await observe(restored, "complete", balances(false, ["B", "50"], ["A", "-100"]))).toEqual(
+          { rows: [row(0, "B", "50"), row(1, "A", "-100")], partial: false, reason: undefined });
       });
     });
   });
@@ -1344,7 +1390,7 @@ describe("SqliteActivityStore", () => {
         account: walletAccount,
         relationship: "sent",
         limit: 5,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T00:00:00.000Z",
         hasMore: false,
@@ -1364,7 +1410,7 @@ describe("SqliteActivityStore", () => {
       const sourceLocalData = source.createLocalDataService(localDataOptions());
       const exported = await sourceLocalData.exportLocalData(new Date("2026-05-11T00:00:00.000Z"));
       expect(exported).toMatchObject({
-        format: "sui-mcp.local-data",
+        format: "sui-mcp.local-data.2",
         network: "mainnet",
         data: {
           externalActivityScans: [
@@ -1479,39 +1525,21 @@ describe("SqliteActivityStore", () => {
         suiGraphqlUrl: "https://graphql.mainnet.sui.io/graphql"
       });
       await seedCurrentReadAccount(store, walletAccount, new Date(0));
-      const exported = await store
-        .createLocalDataService(localDataOptions())
-        .exportLocalData(new Date("2026-05-11T00:00:00.000Z"));
+      await store.recordExternalActivityScan({
+        scanId: "scan_unknown_kind", kind: "account_scan", account: walletAccount, relationship: "sent", limit: 1,
+        ...activityEndpoint, chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, fetchedAt: "2026-05-11T00:00:00.000Z",
+        hasMore: false, windowComplete: null, transactions: []
+      });
+      const service = store.createLocalDataService(localDataOptions());
+      const exported = await service.exportLocalData(new Date("2026-05-11T00:00:00.000Z"));
 
+      await expect(previewBackup(service, exported)).resolves.toMatchObject({ status: "valid" });
       await expect(
-        previewBackup(store.createLocalDataService(localDataOptions()), {
+        previewBackup(service, {
           ...exported,
           data: {
             ...exported.data,
-            externalActivityScans: [
-              {
-                scan_id: "scan_unknown_kind",
-                kind: "package_scan",
-                account_id: exported.data.accounts[0]?.id ?? 1,
-                relationship: "sent",
-                input_digest: null,
-                from_checkpoint: null,
-                to_checkpoint: null,
-                from_timestamp: null,
-                to_timestamp: null,
-                limit_count: 1,
-                request_cursor: null,
-                response_cursor: null,
-                endpoint_host: "graphql.mainnet.sui.io",
-                chain_identifier: SUI_MAINNET_CHAIN_IDENTIFIER,
-                fetched_at: "2026-05-11T00:00:00.000Z",
-                stored_count: 0,
-                skipped_count: 0,
-                has_more: 0,
-                window_complete: 1,
-                incomplete_reason: null
-              }
-            ]
+            externalActivityScans: exported.data.externalActivityScans.map((scan) => ({ ...scan, kind: "package_scan" }))
           }
         })
       ).rejects.toMatchObject({
@@ -1708,7 +1736,7 @@ describe("SqliteActivityStore", () => {
         relationship: "sent",
         inputDigest: "8".repeat(44),
         limit: 1,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T00:00:00.000Z",
         hasMore: false,
@@ -1757,7 +1785,7 @@ describe("SqliteActivityStore", () => {
         relationship: "sent",
         inputDigest: "8".repeat(44),
         limit: 1,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T00:00:00.000Z",
         hasMore: false,
@@ -1925,7 +1953,7 @@ describe("SqliteActivityStore", () => {
         account: walletAccount,
         relationship: "affected",
         limit: 100,
-        endpointHost: "graphql.mainnet.sui.io",
+        ...activityEndpoint,
         chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
         fetchedAt: "2026-05-11T00:00:00.000Z",
         hasMore: false,
@@ -2569,7 +2597,10 @@ describe("SqliteActivityStore", () => {
 });
 
 
-it("rejects a previous-package backup without replacing current data", async () => {
+it.each([
+  ["the previous package", "say-ur-intent.local-data"],
+  ["an earlier version of this product", "sui-mcp.local-data"]
+])("rejects a backup in the format of %s without replacing current data", async (_label, format) => {
   await withTempDb(async (store) => {
     await store.createPreferencesRepository().ensureDefaultLocalSettings({
       suiGrpcUrl: "https://fullnode.mainnet.sui.io:443",
@@ -2579,11 +2610,11 @@ it("rejects a previous-package backup without replacing current data", async () 
     const localData = store.createLocalDataService(localDataOptions());
     const at = new Date("2026-05-11T00:00:00.000Z");
     const exported = await localData.exportLocalData(at);
-    expect(exported.format).toBe("sui-mcp.local-data");
+    expect(exported.format).toBe("sui-mcp.local-data.2");
     await expect(previewBackup(localData, exported)).resolves.toMatchObject({ status: "valid" });
-    const previousPackage = { ...exported, format: "say-ur-intent.local-data" };
-    await expect(previewBackup(localData, previousPackage)).rejects.toMatchObject({ kind: "input_invalid", details: { reason: "invalid_backup_shape" } });
-    await expect(verifyBackup(localData, previousPackage)).rejects.toMatchObject({ kind: "input_invalid", details: { reason: "invalid_backup_shape" } });
+    const otherFormat = { ...exported, format };
+    await expect(previewBackup(localData, otherFormat)).rejects.toMatchObject({ kind: "input_invalid", details: { reason: "invalid_backup_shape" } });
+    await expect(verifyBackup(localData, otherFormat)).rejects.toMatchObject({ kind: "input_invalid", details: { reason: "invalid_backup_shape" } });
     expect(await localData.exportLocalData(at)).toEqual(exported);
   });
 });

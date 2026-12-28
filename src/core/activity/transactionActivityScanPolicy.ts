@@ -3,7 +3,7 @@ import {
   EXTERNAL_ACTIVITY_SCAN_DEFAULT_LIMIT,
   EXTERNAL_ACTIVITY_SCAN_MAX_LIMIT,
   type ExternalActivityIncompleteReason,
-  type ExternalActivityScanRecord,
+  type ExternalActivityScanInput,
   type ScanContinuity,
   type ExternalActivityRelationship
 } from "./activityStore.js";
@@ -102,8 +102,11 @@ export function compareActivityFactsDescending(
 
 const checkpointNumber = z.string().regex(/^\d+$/);
 const checkpointTime = z.iso.datetime({ precision: 3 });
+// What one page proves about its flow. Which page it continued is stored once,
+// beside the proof, because a page can be continued without proving anything. A
+// scan record names that page inside `continuity` when the page has a proof.
 export const scanContinuitySchema = z.object({
-  rootScanId: z.string().min(1), predecessorScanId: z.string().min(1).optional(),
+  rootScanId: z.string().min(1),
   sourceLower: z.object({ checkpoint: checkpointNumber, timestamp: checkpointTime }).strict().optional(),
   newestCheckpoint: checkpointNumber.optional(), oldestCheckpoint: checkpointNumber.optional(),
   newestTimestamp: checkpointTime.optional(), oldestTimestamp: checkpointTime.optional()
@@ -111,7 +114,7 @@ export const scanContinuitySchema = z.object({
 
 export type ScanPageProof = z.infer<typeof scanContinuitySchema>;
 
-type ScanWindow = Pick<ExternalActivityScanRecord, "scanId" | "requestCursor" | "hasMore" | "continuity" |
+type ScanWindow = Pick<ExternalActivityScanInput, "scanId" | "predecessorScanId" | "requestCursor" | "hasMore" | "continuity" |
   "fromTimestamp" | "toTimestamp" | "fromCheckpoint" | "toCheckpoint" | "sourceUpperTimestamp" | "sourceUpperCheckpoint">;
 
 export function validScanPageBounds(proof: ScanContinuity, upper: string, upperTime: string): boolean {
@@ -136,7 +139,7 @@ export function windowCompletion(scan: ScanWindow): boolean | null {
   const { fromTimestamp, toTimestamp, fromCheckpoint, toCheckpoint, continuity: proof } = scan;
   if (!fromTimestamp && !toTimestamp && !fromCheckpoint && !toCheckpoint) return null;
   if (!proof?.sourceLower || !scan.sourceUpperCheckpoint || !scan.sourceUpperTimestamp) return false;
-  if (scan.requestCursor ? !proof.predecessorScanId : proof.rootScanId !== scan.scanId || proof.predecessorScanId) return false;
+  if (scan.requestCursor ? !scan.predecessorScanId : proof.rootScanId !== scan.scanId || scan.predecessorScanId) return false;
 
   const first = proof.sourceLower;
   const endCheckpoint = toCheckpoint ?? fromCheckpoint;

@@ -60,8 +60,7 @@ export const walletRecoveryImpactSchema = z.object({
     request_status: transactionRequestStatusSchema, can_submit: z.number().int().min(0).max(1),
     sdk_pending: z.number().int().min(0).max(1), submit_pending: z.number().int().min(0).max(1), lookup_pending: z.number().int().min(0).max(1),
     // Whether the restart can still revoke this request's local approval.
-    // Optional: preparations stored before it was recorded omit it.
-    approval_revocable: z.boolean().optional() }).strict())
+    approval_revocable: z.boolean() }).strict())
 }).strict();
 export type WalletRecoveryImpact = z.infer<typeof walletRecoveryImpactSchema>;
 export const walletConnectionSchema = z.object({

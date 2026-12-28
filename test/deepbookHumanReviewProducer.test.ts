@@ -1,4 +1,4 @@
-import { testObjectFunding } from "./fixtures/transactionMaterial.js";
+import { fixtureObjectReference, testObjectFunding } from "./fixtures/transactionMaterial.js";
 import { describe, expect, it } from "vitest";
 import {
   createDeepbookSwapHumanReadableReviewProducer
@@ -561,6 +561,7 @@ async function buildHumanReviewFixture() {
       {
         objectId: `0x${"b".repeat(64)}`,
         roles: ["gas_object"],
+        reference: { kind: "exact_version", ...fixtureObjectReference },
         ownership: "owned_by_account",
         ownerKind: "AddressOwner",
         ownerAccount: account,
@@ -570,6 +571,7 @@ async function buildHumanReviewFixture() {
       {
         objectId: `0x${"c".repeat(64)}`,
         roles: ["shared_object"],
+        reference: { kind: "shared", initialSharedVersion: "1", mutable: false },
         ownership: "shared_object",
         ownerKind: "Shared",
         objectType: "0x2::clock::Clock",

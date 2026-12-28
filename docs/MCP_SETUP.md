@@ -357,13 +357,13 @@ This downloads the requested published package as needed. On native Windows clie
 
 ### Updating an Existing Sui MCP Installation
 
-For **0.8.2 → 0.9.5**, the database and backup formats differ. At step 3, choose whether to keep or discard the old local records. Either choice works with the default app registration.
+The local database and backup format has changed. This version opens and imports only its own format, `sui-mcp.local-data.2`. It does not convert records written in an earlier format. At step 3, choose whether to keep or discard the old local records. Either choice works with the default app registration.
 
-When updating to **0.9.5** from **0.9.0 through 0.9.4**, keep your current data directory, settings and wallet connection records. Follow the restart and version checks below and skip step 3.
+The package version alone does not tell you which format a data folder uses. Skip step 3 only when the folder was already created in this format. An earlier-format folder that is opened by mistake is refused at startup and left unchanged.
 
 1. Check that npm has the exact version you intend to install. Before closing your current installation, settle pending wallet prompts. For an admitted transaction with an unknown outcome, keep the attempt ID and look up the same transaction digest. Resending a swap could execute it twice.
 2. Disable Sui MCP in every participating app or fully quit those apps. Wait for the shared backend to exit. Closing just a chat or window can leave the old process running.
-3. **Only when upgrading from 0.8.2:** Move the entire old Sui MCP data folder aside to keep it, or delete that folder if you explicitly choose to discard its contents. On restart the server creates a fresh folder at the same path. If you prefer to leave the old folder in place, point every participating app to the same empty directory instead. See [folder locations and deletion effects](#database-format-mismatch).
+3. **When the data folder was created in an earlier format:** Move the entire old Sui MCP data folder aside to keep it, or delete that folder if you explicitly choose to discard its contents. Its records remain readable only with the installation that wrote them. On restart the server creates a fresh, empty folder at the same path. If you prefer to leave the old folder in place, point every participating app to the same empty directory instead. See [folder locations and deletion effects](#database-format-mismatch).
 4. For a global install, run `npm install -g @zktx.io/sui-mcp@0.9.5` once and keep the `sui-mcp` launch command. If you use npx, update the exact package version in each registration.
 5. Reopen the connections. In each app ask for the running package, server name, version and network. Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.9.5` and `mainnet`. A fresh data folder starts with default settings. Reapply any custom endpoints or networks you use there and connect a wallet when needed.
 
@@ -488,11 +488,14 @@ digests of submitted transactions remain available after restart. An
 unsubmitted approval needs a fresh review and explicit wallet approval; nothing
 is resent automatically. Normal initialization is not a failure warning.
 
-All clients sharing a data folder must use the same package release. Private
-parent/child and peer authentication bind that package identity; there is no
-separate internal API or database version counter. Stop the old MCP connections and confirm the backend has exited before
+All clients sharing a data folder must use the same package release and the same
+local data format. Private parent/child and peer authentication bind the package
+identity, and an app joins a running backend only when both store the same
+format. Stop the old MCP connections and confirm the backend has exited before
 starting the updated installation; an incompatible owner is refused.
-The runtime checks the current product and private SDK storage structures directly; neither has a separate numeric version.
+The product database names its own format, and the runtime also compares its
+structure with the current one. It checks the private SDK storage structure
+directly.
 
 Review requires an explicit card action and individual wallet approval. The
 backend uses Sui sign-only requests, verifies returned bytes/digest/signer and
@@ -510,7 +513,7 @@ A card accepts one read selection. Moving between chats or recreating its frame 
 
 First-time installations automatically create the default data folder and database with built-in mainnet endpoints and initial Sui connection scope. No data-directory override or custom endpoint is required. Wallet-dependent features require a connection; public-address reads do not.
 
-A mismatched existing database is refused before writes; incompatible databases and backups are not migrated or converted. A database with different table, constraint or field definitions requires an empty data folder. Startup leaves existing files in place. Follow [Database format mismatch](#database-format-mismatch) to preserve the old files or explicitly choose a fresh start. Databases and backups do not carry a separate numeric schema version. Environment overrides keep their existing precedence. See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for the current format, backup scope and card-result retention. Card results do not expire with the input period and can increase DB size. Reset/import removes them along with the affected local data; it is not a card-only space cleanup operation.
+A mismatched existing database is refused before writes; incompatible databases and backups are not migrated or converted. The current format is `sui-mcp.local-data.2`; the database and every backup file name it, and any other name is refused. A database with different table, constraint or field definitions also requires an empty data folder. Startup leaves existing files and their committed records in place. Follow [Database format mismatch](#database-format-mismatch) to preserve the old files or explicitly choose a fresh start. Environment overrides keep their existing precedence. See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for the current format, backup scope and card-result retention. Card results do not expire with the input period and can increase DB size. Reset/import removes them along with the affected local data; it is not a card-only space cleanup operation.
 
 ## Local Settings
 
@@ -538,7 +541,8 @@ Backups include chain-qualified address history, reviews, transaction and activi
 records, requested wallet networks and Sui endpoint settings. They do not contain
 the current connection, an active-account selection, read-address suppression or
 wallet approvals. Restoring records does not reconnect a wallet or activate a
-saved address. Transactions on Sui are not cancelled by a restore or reset.
+saved address. A transaction result that came from a backup is marked as imported
+history, not as a result this installation checked. Transactions on Sui are not cancelled by a restore or reset.
 Internal request IDs and file hashes appear in Details. Advanced settings names
 the Sui node connection as gRPC and the activity-data connection as GraphQL.
 Network addresses set in the app launch configuration take priority over values
@@ -802,9 +806,11 @@ separate condition and does not by itself shut down the parent read service.
 
 ### Database format mismatch
 
-The startup error `Local database format does not match this runtime` means Sui MCP refused to open the database before writing to it. Reinstalling the package leaves that database in place. This applies when opening a 0.8.2 database with 0.9.5. Databases from versions 0.9.0 through 0.9.4 can stay in place.
+The startup error `Local database format does not match this runtime` means Sui MCP refused to open the database before writing to it. The folder holds records in another format than `sui-mcp.local-data.2`, the only one this version reads. The old database and its committed records are unchanged, and reinstalling the package leaves them in place. There is no conversion or partial import.
 
-1. Resolve outstanding wallet requests and recheck any unconfirmed submission using its original digest. Stop Sui MCP in every participating app and wait for the shared backend to exit.
+An empty tool list by itself does not show this cause. Use the startup error to confirm it.
+
+1. Use the installation that wrote the old folder to resolve outstanding wallet requests and recheck any unconfirmed submission by its original digest. This version cannot read or finish that work. Then stop Sui MCP in every participating app and wait for the shared backend to exit.
 2. Locate the **old Sui MCP data folder**. If the old installation used `SUI_MCP_DATA_DIR`, that setting identifies the folder. Otherwise use your platform’s default:
 
    | Platform | Default Sui MCP data folder |
@@ -814,7 +820,7 @@ The startup error `Local database format does not match this runtime` means Sui 
    | Linux | `$XDG_DATA_HOME/sui-mcp`, or `~/.local/share/sui-mcp` when `XDG_DATA_HOME` is unset |
 
 3. Choose what happens to the old records:
-   - **Keep them:** Move or rename the entire old folder to an unused location. Keeping it together preserves the database, its companion files and backups for use with the old version. To leave it exactly where it is, set the [optional per-app data path](#updating-an-existing-sui-mcp-installation) to the same empty directory in every app instead. An old-format backup cannot be imported into 0.9.5.
+   - **Keep them:** Move or rename the entire old folder to an unused location. Keeping it together preserves the database, its companion files and backups for use with the installation that wrote them. To leave it exactly where it is, set the [optional per-app data path](#updating-an-existing-sui-mcp-installation) to the same empty directory in every app instead. A backup in another format cannot be imported.
    - **Discard them:** Delete only that old Sui MCP folder. This removes its activity history, saved cards, addresses, network and endpoint settings, WalletConnect sessions and keys, and backups stored inside it. An agent may delete it only when the user explicitly chooses to discard those records.
 4. Reopen the apps with the same data path and review port. Sui MCP creates a fresh database automatically. Existing default registrations need no edits if you moved or deleted the old folder.
 5. Ask for the [running package and version](#1-confirm-the-running-server) in each app. Wallet-dependent features require a new connection in the fresh profile.

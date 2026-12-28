@@ -1,4 +1,4 @@
-import { activityIndexGenesis } from "./fixtures/sqliteActivity.js";
+import { activityEndpoint, activityIndexGenesis } from "./fixtures/sqliteActivity.js";
 import { describe, expect, it } from "vitest";
 import { buildAccountAssetTimeline } from "../src/core/activity/accountAssetTimeline.js";
 import {
@@ -374,7 +374,7 @@ function scan(input: {
     toTimestamp: "2026-05-11T01:00:00.000Z",
     limit: 100,
     sourceUpperTimestamp: "2026-12-01T00:00:00.000Z", sourceUpperCheckpoint: "10000000",
-    endpointHost: "graphql.mainnet.sui.io",
+    ...activityEndpoint,
     chainIdentifier: "mainnet-chain",
     fetchedAt: "2026-05-11T01:00:01.000Z",
     storedCount: 0,

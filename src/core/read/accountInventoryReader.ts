@@ -20,32 +20,26 @@ const ACCOUNT_DISPLAY_LIMIT = 60;
 
 export class AccountInventoryReader {
   constructor(private readonly client: SuiReadCoreClient,
-    private readonly withUnit: (balance: SuiClientTypes.Balance) => Promise<WalletBalanceWithUnit>,
     private readonly fetchedAt: () => string,
     private readonly resolveUnit: (coinType: string) => Promise<CoinUnit>) {}
 
   async summarizeAccountInventory(input: WalletBalanceInput): Promise<AccountInventorySummary> {
     const [walletSummary, identity, owned] = await Promise.all([
-      this.scanBalancePages(input.account, input.cursor ?? undefined, true),
+      this.#accountBalances(input.account, input.cursor ?? undefined),
       this.#resolveAccountName(input.account),
       this.#scanOwnedObjects(input.account)
     ]);
+    const conflicts = walletSummary.conflictingTypes.size;
+    const balancesIncompleteReason = conflicts ? "wallet_balance_conflict" as const : walletSummary.enumerationReason;
     return {
       status: "ok",
       account: input.account,
       fetchedAt: this.fetchedAt(),
       ...identity,
-      balancePages: walletSummary.pages, observedBalanceTypes: walletSummary.observedTypes, conflictingBalanceTypes: walletSummary.conflicts,
-      // Drop coins whose total balance is zero — an emptied coin object or
-      // accumulator residue is not a holding worth listing on the account page.
-      balances: walletSummary.balances.filter((balance) => {
-        try {
-          return BigInt(balance.balance) !== 0n;
-        } catch {
-          return true;
-        }
-      }),
-      ...(walletSummary.blockedReason ? { balancesIncompleteReason: walletSummary.blockedReason,
+      balancePages: walletSummary.pages, observedBalanceTypes: walletSummary.observedBalances.size + conflicts,
+      conflictingBalanceTypes: conflicts,
+      balances: walletSummary.balances,
+      ...(balancesIncompleteReason ? { balancesIncompleteReason,
         balancesIncompleteReasons: walletSummary.blockedReasons } : {}),
       ...(owned.reason ? { objectScanReason: owned.reason } : {}),
       objectScanStatus: owned.status, displayObjectCount: owned.displayCount, renderableDisplayCount: owned.renderableCount,
@@ -131,30 +125,46 @@ export class AccountInventoryReader {
     return { nfts, objectGroups, scanned, truncated, displayCount, renderableCount, reason, status: truncated ? (scanned ? "partial" : "unavailable") : "complete" };
   }
 
-  async scanBalancePages(account: string, startCursor?: string, keepAvailableBalances = false) {
+  // Display metadata is a separate read from the balance scan. When that read
+  // fails, the confirmed raw row stays, with its display unit marked
+  // unavailable, and the realized scan is not reported as incomplete. A failed
+  // local metadata cache keeps its existing error kind on the row; any other
+  // failure of that read is a failed metadata lookup.
+  async #accountBalances(account: string, startCursor: string | undefined) {
+    const scan = await this.scanBalancePages(account, startCursor);
+    // Drop coins whose total balance is zero — an emptied coin object or
+    // accumulator residue is not a holding worth listing on the account page.
+    const held = [...scan.observedBalances.values()].filter(balance => BigInt(balance.balance) !== 0n);
+    const balances = await Promise.all(held.map(async (balance): Promise<WalletBalanceWithUnit> =>
+      withResolvedUnit(balance, await this.resolveUnit(balance.coinType)
+        .catch((error: unknown): CoinUnit => unavailableUnit(error instanceof ReadServiceCacheError
+          ? "metadata_cache_unavailable" : "metadata_lookup_failed")))));
+    return { ...scan, balances };
+  }
+
+  // Raw amounts only, judged once for every use: a row without a resolvable coin
+  // type or an unsigned integer amount cannot be placed, so it is left out and
+  // the enumeration is not complete. Display units are the caller's own read.
+  async scanBalancePages(account: string, startCursor?: string) {
     const balances = new Map<string, SuiClientTypes.Balance>(), conflicting = new Set<string>(), requested = new Set<string>();
-    let cursor = startCursor, pages = 0, blockedReason: IntentEvidenceBlockedReason | undefined;
-    // Every reason a step of this scan observed. The single `blockedReason`
+    let cursor = startCursor, pages = 0, enumerationReason: Exclude<IntentEvidenceBlockedReason, "wallet_balance_conflict"> | undefined;
+    // Every reason a step of this scan observed. The single `enumerationReason`
     // below keeps its existing value; this list only stops a later step from
     // erasing an earlier one. It does not rank the reasons.
     const observedReasons = new Set<IntentEvidenceBlockedReason>();
-    const observe = (reason: IntentEvidenceBlockedReason) => { observedReasons.add(reason); return reason; };
-    let reachedLastPage = false;
+    const observe = <Reason extends IntentEvidenceBlockedReason>(reason: Reason) => { observedReasons.add(reason); return reason; };
     while (pages < MAX_WALLET_BALANCE_SCAN_PAGES) {
       let page;
       try { page = await this.client.core.listBalances({ owner: account, ...(cursor ? { cursor } : {}) }); }
-      catch (error) {
-        if (!keepAvailableBalances && error instanceof ReadServiceCacheError) throw error;
-        blockedReason = observe("wallet_balance_source_unavailable");
+      catch {
+        enumerationReason = observe("wallet_balance_source_unavailable");
         break;
       }
       pages++;
       for (const balance of page.balances) {
-        let type;
-        try { type = normalizeCoinType(balance.coinType); }
-        catch (error) {
-          if (!keepAvailableBalances) throw error;
-          blockedReason = observe("wallet_balance_source_unavailable");
+        const type = readableBalanceType(balance);
+        if (type === undefined) {
+          enumerationReason = observe("wallet_balance_source_unavailable");
           continue;
         }
         if (conflicting.has(type)) continue;
@@ -166,39 +176,24 @@ export class AccountInventoryReader {
           balances.delete(type);
         } else if (!prior) balances.set(type, balance);
       }
-      if (!page.hasNextPage) {
-        reachedLastPage = true;
-        break;
-      }
+      if (!page.hasNextPage) break;
       if (cursor) requested.add(cursor);
-      if (!page.cursor || requested.has(page.cursor)) { blockedReason = observe("wallet_balance_pagination_did_not_advance"); break; }
+      if (!page.cursor || requested.has(page.cursor)) { enumerationReason = observe("wallet_balance_pagination_did_not_advance"); break; }
       cursor = page.cursor;
-      if (pages === MAX_WALLET_BALANCE_SCAN_PAGES) blockedReason = observe("wallet_balance_page_limit_exceeded");
+      if (pages === MAX_WALLET_BALANCE_SCAN_PAGES) enumerationReason = observe("wallet_balance_page_limit_exceeded");
     }
-    const values = [...balances.values()];
-    let resolved: WalletBalanceWithUnit[];
-    if (keepAvailableBalances) {
-      // Display metadata is a separate read from the balance scan. When that
-      // read fails, the confirmed raw row stays, with its display unit marked
-      // unavailable, and the realized scan is not reported as incomplete. Only
-      // a raw value that cannot be formatted keeps the existing limitation:
-      // the row is left out and the scan is marked incomplete.
-      // A failed local metadata cache keeps its existing error kind on the row;
-      // any other failure of that read is a failed metadata lookup.
-      const units = await Promise.all(values.map(balance => this.resolveUnit(balance.coinType)
-        .catch((error: unknown): CoinUnit => unavailableUnit(error instanceof ReadServiceCacheError
-          ? "metadata_cache_unavailable" : "metadata_lookup_failed"))));
-      resolved = values.flatMap((balance, index) => {
-        try { return [withResolvedUnit(balance, units[index]!)]; }
-        catch { blockedReason = observe("wallet_balance_source_unavailable"); return []; }
-      });
-    } else {
-      resolved = await Promise.all(values.map(balance => this.withUnit(balance)));
-    }
-    return { balances: resolved, pages, observedBalances: balances, conflictingTypes: conflicting,
-      enumerationComplete: startCursor === undefined && reachedLastPage && blockedReason === undefined,
-      observedTypes: balances.size + conflicting.size, conflicts: conflicting.size,
-      blockedReason: conflicting.size ? "wallet_balance_conflict" as const : blockedReason,
+    // `enumerationReason` says why rows may be missing. A conflict is about the
+    // named coin type alone, so it is reported separately from it.
+    return { pages, observedBalances: balances, conflictingTypes: conflicting, enumerationReason,
       blockedReasons: [...observedReasons] };
+  }
+}
+
+function readableBalanceType(balance: SuiClientTypes.Balance): string | undefined {
+  if (!/^\d+$/.test(balance.balance)) return undefined;
+  try {
+    return normalizeCoinType(balance.coinType);
+  } catch {
+    return undefined;
   }
 }

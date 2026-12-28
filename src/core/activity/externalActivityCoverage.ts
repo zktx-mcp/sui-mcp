@@ -150,6 +150,13 @@ export function scanFlowRow(scan: ExternalActivityScanRecord): ExternalActivityS
     unconfirmedRelation: (scan.skippedReasons?.unconfirmedRelation ?? 0) > 0 };
 }
 
+// A coverage range excludes its end, while a scan includes both of its ends.
+// This is the last instant inside the range: the end to scan for that range, and
+// the earliest scan end that covers it.
+export function lastIncludedTimestamp(rangeEnd: string): string {
+  return new Date(Date.parse(rangeEnd) - 1).toISOString();
+}
+
 export function scanCompletesAffectedAccountRange(scan: ExternalActivityScanRecord, from: string, to: string): boolean {
   return scan.kind === "account_scan" &&
     scan.relationship === "affected" &&
@@ -158,5 +165,5 @@ export function scanCompletesAffectedAccountRange(scan: ExternalActivityScanReco
     scan.fromTimestamp !== undefined &&
     scan.toTimestamp !== undefined &&
     scan.fromTimestamp <= from &&
-    scan.toTimestamp >= to;
+    scan.toTimestamp >= lastIncludedTimestamp(to);
 }

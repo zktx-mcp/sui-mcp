@@ -1,4 +1,5 @@
 import { DEFAULT_WALLET_CHAINS } from "../session/chainAccounts.js";
+import type { ExecutionOrigin } from "../session/transactionRequest.js";
 import { SETTINGS_DOWNLOAD_FILE_SQL, SETTINGS_FILE_CLEANUP_SQL } from "../session/settingsFileIdentity.js";
 import { hasUnsettledWalletWork } from "../session/sqliteWalletWorkflowStore.js";
 import type Database from "better-sqlite3";
@@ -95,7 +96,9 @@ export class SqliteLocalDataService implements LocalDataService {
           reviewSessions: this.selectAll<ReviewSessionExportRow>("review_sessions"),
           reviewStateSnapshots: this.selectAll<ReviewStateSnapshotExportRow>("review_state_snapshots"),
           reviewStatusTransitions: this.selectAll<ReviewStatusTransitionExportRow>("review_status_transitions"),
-          reviewExecutions: this.selectAll<ReviewExecutionExportRow>("review_executions"),
+          // The origin is this installation's own fact and never leaves in a file.
+          reviewExecutions: this.selectAll<ReviewExecutionExportRow & { origin: ExecutionOrigin }>("review_executions")
+            .map(({ origin: _origin, ...row }) => row),
           reviewRequests: this.selectAll<ReviewRequestExportRow>("review_requests"),
           externalActivityScans: this.selectAll<ExternalActivityScanExportRow>("external_activity_scans"),
           externalActivityObservations: this.selectAll<ExternalActivityObservationExportRow>("external_activity_observations"),
@@ -310,8 +313,8 @@ export class SqliteLocalDataService implements LocalDataService {
   private insertReviewExecutions(rows: ReviewExecutionExportRow[]): void {
     const statement = this.db.prepare(
       `INSERT INTO review_executions
-        (review_session_id, plan_id, account_id, status, tx_digest, explorer_url, failure_reason, result_json, recorded_at, updated_at, attempt_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        (review_session_id, plan_id, account_id, status, tx_digest, explorer_url, failure_reason, result_json, recorded_at, updated_at, attempt_id, origin)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'imported')`
     );
     for (const row of rows) {
       statement.run(
@@ -333,10 +336,10 @@ export class SqliteLocalDataService implements LocalDataService {
     const statement = this.db.prepare(
       `INSERT INTO external_activity_scans
         (scan_id, kind, account_id, relationship, input_digest, continuity_json, source_upper_timestamp, source_upper_checkpoint, function_target, from_checkpoint, to_checkpoint,
-         from_timestamp, to_timestamp, limit_count, request_cursor, response_cursor, endpoint_host,
+         from_timestamp, to_timestamp, limit_count, request_cursor, response_cursor, predecessor_scan_id, endpoint_host, endpoint_sha256,
          chain_identifier, fetched_at, stored_count, skipped_count, outside_filter_count, unconfirmed_relation_count, has_more, window_complete,
          incomplete_reason)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const row of rows) {
       statement.run(
@@ -354,7 +357,8 @@ export class SqliteLocalDataService implements LocalDataService {
         row.limit_count,
         row.request_cursor,
         row.response_cursor,
-        row.endpoint_host,
+        row.predecessor_scan_id,
+        row.endpoint_host, row.endpoint_sha256,
         row.chain_identifier,
         row.fetched_at,
         row.stored_count,

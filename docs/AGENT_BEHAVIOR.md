@@ -299,7 +299,7 @@ When the user says only `$1000`, "1000 dollars", "stablecoins", or Korean dollar
 
 For intent evidence, report an individual balance as unknown when its row has `walletBalanceEvidence: "unavailable"`. Use the summary to answer coverage and total questions.
 
-`blockedReasons` lists every reason the wallet balance scan observed, in observation order. For example, it can hold both a stopped enumeration and a conflicting asset. The order is not a priority, and the list does not change the single `reason` that `aggregate`, `settlementAssetCoverage` and `responseSummary` already report. On the Account card, `balancesIncompleteReasons` carries the same list next to the existing `balancesIncompleteReason`.
+`blockedReasons` lists every reason the wallet balance scan observed, in observation order. For example, it can hold both a stopped enumeration and a conflicting asset. The order is not a priority, and the list does not change the single `reason` that `aggregate`, `settlementAssetCoverage` and `responseSummary` already report. A conflict in an asset outside the settlement asset group appears in the list but does not make the group's total or coverage unavailable. Answer from `responseSummary` when it holds a conclusion, even if `blockedReasons` is not empty. On the Account card, `balancesIncompleteReasons` carries the same list next to the existing `balancesIncompleteReason`.
 
 For common USD-denominated evidence questions:
 
@@ -373,7 +373,8 @@ status of `ready_for_wallet_review` is displayed as Ready for your review: the
 review details are available to inspect. It does not mean that approval can be
 requested now or that the wallet has a pending signing request. Request status is
 reported separately. A completed request has independently observed chain
-success/failure. stopped, request_failed and outcome_unknown never imply chain
+success/failure. `origin: "imported"` on a result means it came from a restored
+backup and this installation did not verify it; say so when reporting it. stopped, request_failed and outcome_unknown never imply chain
 failure or absence of execution. Use `session_get_execution_result` to read the
 known digest without resubmitting. `session_open_review_management` requires the
 exact reviewSessionId and attemptId and grants no new signing/refresh action.
@@ -385,7 +386,12 @@ balance shortfall. If the check says the transaction's epoch limits exclude
 the observed epoch, explain that the transaction needs to be prepared again.
 Point to **Retry review** when the live card offers it. Do not describe this
 as a wallet rejection, a failed trade or an expired quote. A transaction's
-epoch limits and a quote's freshness are separate checks.
+epoch limits and a quote's freshness are separate checks. The check
+`transaction_object_reference_mismatch` means the Sui read returned a different
+reference for an object than the prepared transaction names. Its `refreshReason`
+is `quote_stale`, but the quote did not have to expire. The user presses Retry
+review to prepare a new transaction. Do not infer when or why the references
+came to differ.
 
 A new Review fixes the current Sui account and connection before preparation. Its live card prepares and renews verified conditions automatically while that exact target qualifies. The user inspects the PTB and amounts, then chooses Request wallet approval. Use the exact fixed target. Reconnecting cannot retarget an existing Review; a replacement connection needs a new Review. Settings selects requested networks, default Sui; only a single valid returned address per chain is usable. Do not repeat already-determined chain/address choices in a card. Failed preparation may need Retry review. Do not ask users to manually update after normal review-detail expiry; the card updates automatically when permitted. Receipt and completed Review show the actual transaction graph when private display metadata is available, followed by observed results. Additional facts are in Details; missing metadata means the graph is unavailable, not that the transaction has no inputs.
 
@@ -456,7 +462,7 @@ Important scan boundaries:
 
 - Scans are bounded to at most 100 results per call and are not background indexing.
 - `orderingVerified: false` means provider ordering was not proven.
-- `continuationCursor` is best-effort provider pagination, not a durable index cursor.
+- `continuationCursor` is best-effort provider pagination, not a durable index cursor. Pass it back unchanged with the same account and filters. If it returns `cursor_invalid`, start a new scan for the period instead of changing the cursor.
 - Use live scan evidence for "latest N" unless the user asks for stored facts.
 
 For live wallet-specific balance evidence, use requested-account fields:

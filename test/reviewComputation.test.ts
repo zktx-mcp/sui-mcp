@@ -1,4 +1,4 @@
-import { isFixtureSharedObject } from "./fixtures/transactionMaterial.js";
+import { fixtureObjectReference, isFixtureSharedObject } from "./fixtures/transactionMaterial.js";
 import { describe, expect, it } from "vitest";
 import type { ActionPlan } from "../src/core/action/types.js";
 import { ReadServiceInputError } from "../src/core/read/readServiceTypes.js";
@@ -453,6 +453,7 @@ describe("review computation", () => {
                 return {
                   object: {
                     objectId: input.objectId,
+                    ...fixtureObjectReference,
                     owner: {
                       $kind: "Shared",
                       Shared: { initialSharedVersion: "1" }
@@ -464,6 +465,7 @@ describe("review computation", () => {
               return {
                 object: {
                   objectId: input.objectId,
+                  ...fixtureObjectReference,
                   owner: {
                     $kind: "AddressOwner",
                     AddressOwner: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -595,6 +597,7 @@ describe("review computation", () => {
                 return {
                   object: {
                     objectId: input.objectId,
+                    ...fixtureObjectReference,
                     owner: {
                       $kind: "Shared",
                       Shared: { initialSharedVersion: "1" }
@@ -606,6 +609,7 @@ describe("review computation", () => {
               return {
                 object: {
                   objectId: input.objectId,
+                  ...fixtureObjectReference,
                   owner: {
                     $kind: "AddressOwner",
                     AddressOwner: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -754,6 +758,7 @@ describe("review computation", () => {
                 return {
                   object: {
                     objectId: input.objectId,
+                    ...fixtureObjectReference,
                     owner: {
                       $kind: "Shared",
                       Shared: { initialSharedVersion: "1" }
@@ -765,6 +770,7 @@ describe("review computation", () => {
               return {
                 object: {
                   objectId: input.objectId,
+                  ...fixtureObjectReference,
                   owner: {
                     $kind: "AddressOwner",
                     AddressOwner: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

@@ -4,11 +4,13 @@ import type { BlockedReason, RefreshReason, ReviewCheck } from "./types.js";
 import {
   mapTransactionObjectOwnershipEvidenceToContractDraft,
   parseTransactionObjectOwnershipEvidence,
+  readTransactionObjectUses,
   TRANSACTION_OBJECT_OWNERSHIP_EVIDENCE_VERSION,
   type TransactionObjectOwnership,
   type TransactionObjectOwnershipEvidence,
   type TransactionObjectOwnershipFact,
-  type TransactionObjectRole
+  type TransactionObjectReference,
+  type TransactionObjectUse
 } from "./transactionObjectOwnershipEvidence.js";
 import {
   failReviewCheck,
@@ -16,7 +18,6 @@ import {
 } from "./reviewCheckResults.js";
 import { parseSuiAddress } from "../suiAddress.js";
 import {
-  LocalTransactionMaterialStoreError,
   isStaleLocalTransactionMaterialError,
   verifyLocalTransactionMaterialArtifacts,
   type LocalTransactionMaterialDigestCommitment,
@@ -63,13 +64,15 @@ export type TransactionObjectOwnershipProducerOptions = {
 export type TransactionObjectOwnershipObjectSource = {
   getObject(input: {
     objectId: string;
-  }): Promise<{
-    object: {
-      objectId: string;
-      owner: SuiObjectOwnerLike;
-      type: string;
-    };
-  }>;
+  }): Promise<{ object: SuiObjectRead }>;
+};
+
+type SuiObjectRead = {
+  objectId: string;
+  version: string;
+  digest: string;
+  owner: SuiObjectOwnerLike;
+  type: string;
 };
 
 type SuiObjectOwnerLike =
@@ -80,11 +83,6 @@ type SuiObjectOwnerLike =
   | { $kind: "ConsensusAddressOwner"; ConsensusAddressOwner: { startVersion: string; owner: string } }
   | { $kind: "Unknown" }
   | Record<string, unknown>;
-
-type ExtractedObjectRef = {
-  objectId: string;
-  role: TransactionObjectRole;
-};
 
 export function createTransactionObjectOwnershipProducer(
   options: TransactionObjectOwnershipProducerOptions
@@ -154,12 +152,13 @@ export function createTransactionObjectOwnershipProducer(
       };
     }
 
-    let objectRefs: ExtractedObjectRef[];
+    let objectUses: TransactionObjectUse[];
     let funding: TransactionFundingEvidence;
     try {
-      const description = describeTransactionFunding(Transaction.from(material.transactionBytes).getData(), materialHandle.account, options.chainIdentifier);
+      const transactionData = Transaction.from(material.transactionBytes).getData();
+      const description = describeTransactionFunding(transactionData, materialHandle.account, options.chainIdentifier);
       funding = await readTransactionFunding(description, options.fundingSource);
-      objectRefs = extractObjectRefsFromStoredTransactionBytes(material.transactionBytes, funding.gasObjectIds);
+      objectUses = readTransactionObjectUses(transactionData.inputs, description);
     } catch (error) {
       if (error instanceof TransactionFundingError) return fundingBlocked(error);
       return {
@@ -176,8 +175,7 @@ export function createTransactionObjectOwnershipProducer(
       };
     }
 
-    const objectRoles = mergeObjectRoles(objectRefs);
-    if (objectRoles.size === 0) {
+    if (objectUses.length === 0) {
       return {
         status: "blocked",
         blockedReason: "object_resolution_failed",
@@ -192,27 +190,46 @@ export function createTransactionObjectOwnershipProducer(
       };
     }
     const facts: TransactionObjectOwnershipFact[] = [];
-    for (const [objectId, roles] of objectRoles) {
-      let response: Awaited<ReturnType<TransactionObjectOwnershipObjectSource["getObject"]>>;
+    let referenceMismatch = false;
+    for (const use of objectUses) {
+      let object: SuiObjectRead;
       try {
-        response = await options.objectSource.getObject({ objectId });
+        object = (await options.objectSource.getObject({ objectId: use.objectId })).object;
       } catch {
         return objectReadBlocked();
       }
-      if (parseSuiObjectId(response.object.objectId) !== objectId) {
+      if (parseSuiAddress(object.objectId) !== use.objectId) {
         return objectReadBlocked();
       }
       const fact = classifyObjectOwnership({
-        objectId,
-        roles,
-        owner: response.object.owner,
-        objectType: response.object.type,
+        ...use,
+        owner: object.owner,
+        objectType: object.type,
         account: materialHandle.account
       });
-      if (!fact) {
+      const problem = objectReferenceProblem(use.reference, object);
+      if (!fact || problem === "unreadable") {
         return objectReadBlocked();
       }
+      if (problem === "mismatch") referenceMismatch = true;
       facts.push(fact);
+    }
+
+    // An owner read for another version says nothing about the version this
+    // transaction names, so the mismatch is reported before ownership is judged.
+    if (referenceMismatch) {
+      return {
+        status: "refresh_required",
+        refreshReason: "quote_stale",
+        checks: [
+          failReviewCheck(
+            "transaction_object_reference_mismatch",
+            "Object references",
+            "The Sui mainnet read returned a different reference for an object than the one in the prepared transaction. Nothing was signed or submitted. Retry to prepare a new transaction.",
+            "network"
+          )
+        ]
+      };
     }
 
     const invalidFact = facts.find((fact) => !isAcceptableOwnershipFact(fact));
@@ -281,105 +298,21 @@ export function createTransactionObjectOwnershipProducer(
   };
 }
 
-function extractObjectRefsFromStoredTransactionBytes(transactionBytes: Uint8Array, gasObjectIds: readonly string[]): ExtractedObjectRef[] {
-  const transaction = Transaction.from(transactionBytes);
-  const data = transaction.getData();
-  const refs: ExtractedObjectRef[] = [];
-
-  for (const objectId of gasObjectIds) refs.push({ objectId, role: "gas_object" });
-
-  for (const input of data.inputs) {
-    const inputKind = enumKind(input, [
-      "Object",
-      "Pure",
-      "UnresolvedPure",
-      "UnresolvedObject",
-      "FundsWithdrawal"
-    ]);
-    if (!inputKind) {
-      throw new LocalTransactionMaterialStoreError("unknown transaction input kind");
-    }
-    if (inputKind === "Pure" || inputKind === "UnresolvedPure" || inputKind === "FundsWithdrawal") {
-      continue;
-    }
-    if (inputKind === "UnresolvedObject") {
-      throw new LocalTransactionMaterialStoreError("transaction object refs must be resolved");
-    }
-
-    const objectInput = (input as { Object?: unknown }).Object;
-    const objectKind = enumKind(objectInput, [
-      "ImmOrOwnedObject",
-      "SharedObject",
-      "Receiving"
-    ]);
-    if (!objectKind) {
-      throw new LocalTransactionMaterialStoreError("unknown transaction object input kind");
-    }
-
-    if (objectKind === "ImmOrOwnedObject") {
-      refs.push({
-        objectId: readObjectId((objectInput as { ImmOrOwnedObject?: unknown }).ImmOrOwnedObject),
-        role: "imm_or_owned_object"
-      });
-    } else if (objectKind === "SharedObject") {
-      refs.push({
-        objectId: readObjectId((objectInput as { SharedObject?: unknown }).SharedObject),
-        role: "shared_object"
-      });
-    } else {
-      refs.push({
-        objectId: readObjectId((objectInput as { Receiving?: unknown }).Receiving),
-        role: "receiving_object"
-      });
-    }
+// Compares the reference in the transaction bytes with this mainnet read. An
+// incomplete read shows neither agreement nor a mismatch. Whether an object that
+// is not shared may fill a shared input is decided by the ownership rule.
+function objectReferenceProblem(reference: TransactionObjectReference, object: SuiObjectRead): "mismatch" | "unreadable" | undefined {
+  if (reference.kind === "exact_version") {
+    if (!object.version || !object.digest) return "unreadable";
+    return object.version === reference.version && object.digest === reference.digest ? undefined : "mismatch";
   }
-
-  return refs;
+  if (!isRecord(object.owner) || object.owner.$kind !== "Shared") return undefined;
+  const initialSharedVersion = isRecord(object.owner.Shared) ? object.owner.Shared.initialSharedVersion : undefined;
+  if (!initialSharedVersion) return "unreadable";
+  return initialSharedVersion === reference.initialSharedVersion ? undefined : "mismatch";
 }
 
-function enumKind(value: unknown, allowedKinds: readonly string[]): string | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  if ("$kind" in value) {
-    return typeof value.$kind === "string" && allowedKinds.includes(value.$kind)
-      ? value.$kind
-      : undefined;
-  }
-  const matchingKeys = allowedKinds.filter((kind) => kind in value);
-  return matchingKeys.length === 1 ? matchingKeys[0] : undefined;
-}
-
-function readObjectId(value: unknown): string {
-  if (!isRecord(value) || typeof value.objectId !== "string") {
-    throw new LocalTransactionMaterialStoreError("transaction object ref is missing objectId");
-  }
-  return parseSuiObjectId(value.objectId);
-}
-
-function parseSuiObjectId(value: string): string {
-  const objectId = parseSuiAddress(value);
-  if (!objectId) {
-    throw new LocalTransactionMaterialStoreError("transaction object ref has invalid Sui object id");
-  }
-  return objectId;
-}
-
-function mergeObjectRoles(refs: ExtractedObjectRef[]): Map<string, TransactionObjectRole[]> {
-  const merged = new Map<string, TransactionObjectRole[]>();
-  for (const ref of refs) {
-    const roles = merged.get(ref.objectId) ?? [];
-    if (!roles.includes(ref.role)) {
-      roles.push(ref.role);
-    }
-    merged.set(ref.objectId, roles);
-  }
-  return merged;
-}
-
-function classifyObjectOwnership(input: {
-  objectId: string;
-  roles: TransactionObjectRole[];
+function classifyObjectOwnership(input: TransactionObjectUse & {
   owner: SuiObjectOwnerLike;
   objectType: string;
   account: string;
@@ -401,6 +334,7 @@ function classifyObjectOwnership(input: {
     return {
       objectId: input.objectId,
       roles: input.roles,
+      reference: input.reference,
       ownership: ownerAccount === input.account ? "owned_by_account" : "not_owned_by_account",
       ownerKind: "AddressOwner",
       ownerAccount,
@@ -433,17 +367,14 @@ function classifyObjectOwnership(input: {
 }
 
 function ownershipFact(
-  input: {
-    objectId: string;
-    roles: TransactionObjectRole[];
-    objectType: string;
-  },
+  input: TransactionObjectUse & { objectType: string },
   ownership: TransactionObjectOwnership,
   ownerKind: string
 ): TransactionObjectOwnershipFact {
   return {
     objectId: input.objectId,
     roles: input.roles,
+    reference: input.reference,
     ownership,
     ownerKind,
     objectType: input.objectType,

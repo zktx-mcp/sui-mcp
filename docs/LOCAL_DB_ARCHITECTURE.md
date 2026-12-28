@@ -4,7 +4,7 @@ Sui MCP uses a local SQLite database for durable product state that must survive
 
 This document is for maintainers and contributors who change local state, import/export behavior, activity queries, or review evidence storage. Product users normally need only the README and `docs/MCP_SETUP.md`.
 
-The current format stores each observed transaction once per Sui account and digest. Each scan-to-digest observation records its own origin and whether detail was available, absent, or too large to retain. Complete conflicting balance observations are excluded from account flow totals. Public backup and replacement include these links and their account ownership. Private candidate transaction material is tied to an active preparation. The public request field `submissionAdmittedAt` records when SQLite consumed permission for a submission attempt.
+The current format stores each observed transaction once per Sui account and digest. Each scan-to-digest observation records its own origin and whether detail was available, absent, or too large to retain. A complete ledger reading supplies the stored balance changes and replaces the earlier list. An incomplete reading does not replace a complete one. Public backup and replacement include these links and their account ownership. Private candidate transaction material is tied to an active preparation. The public request field `submissionAdmittedAt` records when SQLite consumed permission for a submission attempt.
 
 ## Runtime Boundary
 
@@ -51,9 +51,10 @@ The package targets Node.js `>=22`. Node 22 or 24 LTS is recommended.
 
 The default data directory name is `sui-mcp` on each supported operating
 system. Sui MCP uses the `SUI_MCP_DATA_DIR` override and the
-`sui-mcp.local-data` backup format identifier. Material source enum values
+`sui-mcp.local-data.2` format identifier. Material source enum values
 `sui_mcp_built` and `sui_mcp_verified` identify backend-built or
-backend-verified material. Only the current `sui-mcp.local-data` backup format is accepted. This installation
+backend-verified material. The database, a backup file and the shared server all
+carry the same format identifier, and any other value is refused. This installation
 uses its own data directory and does not discover or convert another package's
 data. A new installation starts with empty state.
 
@@ -78,7 +79,7 @@ PRAGMA synchronous=NORMAL;
 PRAGMA foreign_keys=ON;
 ```
 
-Writes use SQLite's normal file-backed engine. An empty file is initialized to the current schema. An existing file is checked read-only before opening for writes: its table, column, constraint, index and trigger definitions must match the current schema. The database has no separate format identifier or numeric schema version; `sui-mcp.local-data` identifies the backup envelope. The runtime does not migrate, repair or silently reset another format.
+Writes use SQLite's normal file-backed engine. An empty file is initialized to the current schema. An existing file is checked read-only before opening for writes: its table, column, constraint, index and trigger definitions must match the current schema. The schema names its own format in the constraint on `settings_control.data_format`, so a database whose stored JSON has another meaning is refused even when its tables are otherwise the same. The identifier changes whenever a stored field, or the meaning of a stored JSON value, changes. The runtime does not migrate, repair or silently reset another format.
 
 On a first installation, the runtime creates the default data directory and database automatically; `SUI_MCP_DATA_DIR` is optional. An incompatible existing database remains untouched. Follow [Database format mismatch](MCP_SETUP.md#database-format-mismatch) to preserve it or explicitly choose a fresh start. Product reset during normal operation is a separate confirmed Settings action.
 
@@ -91,12 +92,12 @@ WAL mode can create companion files next to the main database, such as `sui-mcp.
 - `review_state_snapshots`: append-only account-bound `ReviewState` snapshots with status and reason columns for queryability.
 - `review_status_transitions`: append-only review lifecycle timing for funnel and review-timing analysis.
 - `review_requests`: admitted attempts, immutable review evidence and independent request status.
-- `review_executions`: verified chain success/failure, keyed by `attempt_id` and bound to review session, account, plan and digest. Wallet rejection and uncertainty never create a chain failure row.
-- `external_activity_scans`: user-requested digest lookups, bounded account scans, or sent-function scans, including request window, endpoint host, chain identifier, continuation metadata, coverage signals, and internal scan-kind provenance.
+- `review_executions`: verified chain success/failure, keyed by `attempt_id` and bound to review session, account, plan and digest. Wallet rejection and uncertainty never create a chain failure row. A failure keeps what was observed: the error kind, failed command, and when available the abort location and code and the failed call. It does not store a cause or the SDK's error text. Every read derives the published cause from these facts and the same attempt's admitted review. `origin` records whether this installation verified the result (`verified_here`) or restored it from a backup (`imported`). The code that writes the row sets it; a backup cannot carry or assign it.
+- `external_activity_scans`: user-requested digest lookups, bounded account scans, or sent-function scans, including request window, endpoint host, a hash of the full endpoint URL, chain identifier, continuation metadata, coverage signals, and internal scan-kind provenance. `predecessor_scan_id` records which saved page a scan continued. `continuity_json` holds only what the page itself proves and exists only when the page proves its place in the flow. A page without that proof can be continued but never completes a window.
 - `external_activity_transactions`: normalized Sui transaction facts linked to a known local account and the first/last scan that observed them. The optional detail JSON stores typed facts such as capped Move call targets, raw balance changes, object changes, event summaries, gas raw cost fields, execution errors, and truncation flags when GraphQL returns them. Each stored detail JSON value is capped at 64 KiB.
 - `external_activity_observations`: one row per scan and transaction digest, linked to the scan by `scan_id` and to the stored transaction by `(account_id, digest)`. Its `detail_status` records whether detail was available, missing, or exceeded the size limit for that observation. A second scan of the same transaction can add an observation while preserving a single transaction row. Public backups retain these links.
 - `local_settings`: allowlisted local settings. The keys are `suiGrpcUrl`, `suiGraphqlUrl` and `walletConnectionChains`, stored as JSON. Endpoints apply after restart; requested networks apply only to new connections.
-- `coin_metadata_cache`: account-independent positive cache for Sui coin metadata used only to format wallet balance display amounts. Rows are keyed by normalized coin type and verified mainnet chain identifier, expire after 24 hours, and are excluded from local data export/import. Read or write failures for this cache block affected wallet unit reads with `metadata_cache_unavailable`; they are not reported as unavailable token decimals.
+- `coin_metadata_cache`: account-independent positive cache for Sui coin metadata used only to format wallet balance display amounts. Rows are keyed by normalized coin type and verified mainnet chain identifier, expire after 24 hours, and are excluded from local data export/import. Only a coin type and decimals the mainnet node stated are kept. For a coin in the pinned DeepBook registry, decimals that differ from the registry are not kept. Read or write failures for this cache block affected wallet unit reads with `metadata_cache_unavailable`; they are not reported as unavailable token decimals.
 
 The following live session tables hold runtime session state in the shared database so the shared backend can serve cards and sessions created by participating clients (see [Shared local server](#shared-local-server)):
 
@@ -244,7 +245,7 @@ Non-terminal review session expiry is recorded lazily when the session is read o
 
 ## Shared local server
 
-Exactly one parent runtime owner per data directory binds the configured loopback port and creates the shared product services and SQLite stores. Other clients authenticate the listener before sending control credentials and forward MCP messages to it. The authentication covers database identity, the package release version, configuration (including WalletConnect project configuration) and server instance. Proof and subsequent dispatch use the same TCP connection. Host/Origin validation is separate from authentication; neither protects against a malicious process running as the same OS user.
+Exactly one parent runtime owner per data directory binds the configured loopback port and creates the shared product services and SQLite stores. Other clients authenticate the listener before sending control credentials and forward MCP messages to it. The authentication covers database identity, the package release version, the local data format, configuration (including WalletConnect project configuration) and server instance. Proof and subsequent dispatch use the same TCP connection. Host/Origin validation is separate from authentication; neither protects against a malicious process running as the same OS user.
 
 The private `runtime-control.key` file is separate from UI permissions and wallet credentials and is excluded from product backups. Stdio closure and process signals close the owned server. No client signals a peer backend. The parent may terminate only its own SDK child. A peer can acquire the port after it becomes free. Failed calls are not replayed automatically. MCP framing, cancellation and EOF handling start before backend acquisition; wallet SDK readiness does not block parent service startup.
 
@@ -516,11 +517,13 @@ updates preserve the original operation result and card input lifetime.
 
 ### Current format and backups
 
-The runtime accepts one current SQLite structure, checked against its table, column, constraint, index and trigger definitions before writes. There is no separate database version counter, migration registry or older-format decoder. All clients sharing a data directory must use the same package release.
+The runtime accepts one current SQLite structure, checked against its table, column, constraint, index and trigger definitions before writes. There is no migration registry or older-format decoder. All clients sharing a data directory must use the same package release and format.
 
-A current backup carries `format`, `network`, `exportedAt` and its product data. It has no numeric schema version. Import rejects a different format, unknown or missing fields, invalid references or invalid raw quantities. Missing settings or activity arrays are not filled from defaults. Supported `function_scan` provenance remains part of the current format. Validation failure leaves current data intact.
+A current backup carries `format`, `network`, `exportedAt` and its product data. Its `format` must be exactly `sui-mcp.local-data.2`. Import rejects a different format, unknown or missing fields, invalid references or invalid raw quantities. Missing settings or activity arrays are not filled from defaults. Supported `function_scan` provenance remains part of the current format. A file is offered for download only when the same rules accept it for import. Validation failure leaves current data intact.
 
-The first Review opening is recorded once, at or after its creation time even if the local clock moves backwards. The header and opening event use the same timestamp. Restore checks each review header against its recorded transitions and state snapshots in insertion order. A quote can expire within the same review revision. An admission must precede the reviewed expiry. Its mainnet receipt can arrive later. Each admitted request retains its revision and recorded signature-verification and submission times. Local transition times within one request are nondecreasing in stored order. Equal timestamps are valid. The completion transition owns the local recording time shown in the execution. Restore checks the execution time against that record. Earlier writers could sample the display time after the transition. Restore uses the verified transition time for those records and rejects a display time preceding the transition. The chain receipt retains its own observation time. A stopped request can have no submission, and a recovered request can have an unknown outcome. These records remain public history after restore. They convey no wallet permissions.
+A failed execution leaves in the backup as it was observed. A backup that states `minimumReceiveFailure`, an execution `origin` or another derived conclusion is rejected. After import, the same rule derives the cause from the restored review and observation, and the result is marked `imported`. A scan keeps the endpoint host and a hash of the full endpoint URL, so a restored page can be continued only against the endpoint that returned it. A restored scan completes a window only when its pages, their recorded order and their source bounds prove it.
+
+The first Review opening is recorded once, at or after its creation time even if the local clock moves backwards. The header and opening event use the same timestamp. Restore checks each review header against its recorded transitions and state snapshots in insertion order. A quote can expire within the same review revision. An admission must precede the reviewed expiry. Its mainnet receipt can arrive later. Each admitted request retains its revision and recorded signature-verification and submission times. Local transition times within one request are nondecreasing in stored order. Equal timestamps are valid. The completion transition owns the local recording time shown in the execution. The execution row and its result carry that same time, and restore rejects a record whose times differ. The chain receipt retains its own observation time. A stopped request can have no submission, and a recovered request can have an unknown outcome. These records remain public history after restore. They convey no wallet permissions.
 
 With a new empty data directory, the runtime stores the built-in mainnet endpoints and initial Sui connection scope automatically. Custom endpoint configuration is optional; environment overrides retain their existing precedence. Wallet-dependent features require a new connection, while public-address reads do not. Empty local history does not imply an absence of on-chain transactions. Existing DB and backup files are not deleted by startup.
 
@@ -538,9 +541,13 @@ Review intent capture follows one adapter convention: if an adapter wants the or
 
 ### Private funding evidence
 
-Ownership and simulation private artifacts use their v2 evidence formats to
+Ownership and simulation private artifacts use their own evidence formats
+(`transaction-object-ownership-v3`, `review-time-simulation-v2`) to
 bind transaction funding to the stored material. They cover real coin objects,
 address withdrawals, gas reservations, and their observed balance/epoch facts.
+Ownership evidence also names the exact version and digest, or the initial shared
+version, of every object in the stored bytes. Evidence that names another
+reference or another set of objects is rejected when it is read.
 They are deeply copied and revalidated before admission, and are excluded from
 public backup.
 

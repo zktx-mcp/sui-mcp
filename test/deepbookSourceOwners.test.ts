@@ -75,7 +75,7 @@ describe("DeepBook source owner contract", () => {
   });
 
   it("feeds unsupported-use rules into DeepBook read-response guidance", () => {
-    expect(deepbookOrderbookUserAnswerUse().cannotAnswer).toEqual([
+    expect(deepbookOrderbookUserAnswerUse({ midPriceReturned: true }).cannotAnswer).toEqual([
       ...DEEPBOOK_READ_RESPONSE_UNSUPPORTED.orderbook
     ]);
     expect(deepbookMidPriceUserAnswerUse().cannotAnswer).toEqual([

@@ -10,6 +10,7 @@ import type { DeepbookSwapRequestedIntent } from "../src/adapters/deepbook/deepb
 import type { ActionPlan } from "../src/core/action/types.js";
 import {
   mapTransactionObjectOwnershipEvidenceToContractDraft,
+  verifyTransactionObjectOwnershipEvidence,
   type TransactionObjectOwnershipEvidence
 } from "../src/core/action/transactionObjectOwnershipEvidence.js";
 import { resolveDeepbookPoolForSymbols } from "../src/core/read/deepbookRegistry.js";
@@ -29,6 +30,8 @@ const otherAccount = `0x${"d".repeat(64)}`;
 const gasObjectId = `0x${"b".repeat(64)}`;
 const sharedObjectId = `0x${"c".repeat(64)}`;
 const immutableObjectId = `0x${"e".repeat(64)}`;
+const gasObjectDigest = "7".repeat(44);
+const immutableObjectDigest = "8".repeat(44);
 const suiCoinObjectType = "0x2::coin::Coin<0x2::sui::SUI>";
 const usdcCoinObjectType = `0x2::coin::Coin<0x${"f".repeat(64)}::usdc::USDC>`;
 const sharedObjectType = "0x2::clock::Clock";
@@ -193,7 +196,7 @@ describe("transaction object ownership producer", () => {
     expect(outcome).toMatchObject({
       status: "completed",
       evidence: {
-        evidenceVersion: "transaction-object-ownership-v2",
+        evidenceVersion: "transaction-object-ownership-v3",
       funding: testObjectFunding(account),
         materialId: material.handle.materialId,
         account,
@@ -216,6 +219,7 @@ describe("transaction object ownership producer", () => {
         expect.objectContaining({
           objectId: gasObjectId,
           roles: ["gas_object"],
+          reference: { kind: "exact_version", version: "1", digest: gasObjectDigest },
           ownership: "owned_by_account",
           ownerKind: "AddressOwner",
           ownerAccount: account,
@@ -224,6 +228,7 @@ describe("transaction object ownership producer", () => {
         expect.objectContaining({
           objectId: sharedObjectId,
           roles: ["shared_object"],
+          reference: { kind: "shared", initialSharedVersion: "1", mutable: false },
           ownership: "shared_object",
           ownerKind: "Shared",
           objectType: expect.stringContaining("::clock::Clock")
@@ -312,6 +317,69 @@ describe("transaction object ownership producer", () => {
       blockedReason: "object_resolution_failed",
       checks: [{ id: "transaction_object_ownership_unverified", status: "fail" }]
     });
+  });
+
+  it.each([
+    ["version", gasObjectId, { version: "2" }],
+    ["digest", gasObjectId, { digest: immutableObjectDigest }],
+    ["initial shared version", sharedObjectId, { owner: { $kind: "Shared", Shared: { initialSharedVersion: "2" } } }]
+  ])("asks for a new transaction when mainnet returns another %s for a referenced object", async (_label, objectId, returned) => {
+    const materialStore = new InMemoryLocalTransactionMaterialStore();
+    const material = await recordTransactionMaterial({
+      materialStore,
+      transactionBytes: await buildTransactionBytes({ includeSharedObject: true })
+    });
+    const mainnet = {
+      [gasObjectId]: { owner: { $kind: "AddressOwner", AddressOwner: account }, type: suiCoinObjectType },
+      [sharedObjectId]: { owner: { $kind: "Shared", Shared: { initialSharedVersion: "1" } }, type: sharedObjectType }
+    };
+    const outcomeFor = (objects: Parameters<typeof objectSource>[0]) => createTransactionObjectOwnershipProducer({
+      materialStore,
+      objectSource: objectSource(objects),
+      network: "mainnet",
+      chainIdentifier,
+      expectedChainIdentifier: chainIdentifier
+    })({ materialHandle: material.handle, materialDigest: material.digest, now: new Date("2026-05-15T00:00:29.500Z") });
+
+    expect(await outcomeFor(mainnet)).toMatchObject({ status: "completed" });
+    const outcome = await outcomeFor({ ...mainnet, [objectId]: { ...mainnet[objectId]!, ...returned } });
+    expect(outcome).toMatchObject({
+      status: "refresh_required",
+      refreshReason: "quote_stale",
+      checks: [{ id: "transaction_object_reference_mismatch", status: "fail" }]
+    });
+    expect(outcome).not.toHaveProperty("evidence");
+  });
+
+  it("does not accept ownership evidence for a transaction that names other object references", async () => {
+    const materialStore = new InMemoryLocalTransactionMaterialStore();
+    const material = await recordTransactionMaterial({
+      materialStore,
+      transactionBytes: await buildTransactionBytes({ includeSharedObject: true })
+    });
+    const outcome = await createTransactionObjectOwnershipProducer({
+      materialStore,
+      objectSource: objectSource({
+        [gasObjectId]: { owner: { $kind: "AddressOwner", AddressOwner: account }, type: suiCoinObjectType },
+        [sharedObjectId]: { owner: { $kind: "Shared", Shared: { initialSharedVersion: "1" } }, type: sharedObjectType }
+      }),
+      network: "mainnet",
+      chainIdentifier,
+      expectedChainIdentifier: chainIdentifier
+    })({ materialHandle: material.handle, materialDigest: material.digest, now: new Date("2026-05-15T00:00:29.500Z") });
+    if (outcome.status !== "completed") throw new Error("object ownership producer did not complete");
+    const verify = (objects: TransactionObjectOwnershipEvidence["objects"]) => verifyTransactionObjectOwnershipEvidence({
+      transactionMaterial: material.handle, transactionMaterialDigest: material.digest,
+      transactionBytes: materialStore.getTransactionMaterial(material.handle, new Date("2026-05-15T00:00:29.500Z"))!.transactionBytes,
+      evidence: { ...outcome.evidence, objects }, now: new Date("2026-05-15T00:00:29.500Z")
+    });
+
+    const [gas, shared] = outcome.evidence.objects;
+    expect(verify([gas!, shared!])).toEqual(outcome.evidence);
+    for (const objects of [
+      [{ ...gas!, reference: { kind: "exact_version" as const, version: "2", digest: gasObjectDigest } }, shared!],
+      [gas!, { ...shared!, reference: { kind: "shared" as const, initialSharedVersion: "1", mutable: true } }]
+    ]) expect(() => verify(objects)).toThrow(/exactly the object references/);
   });
 
   it("fails closed when the gas object is not a SUI coin", async () => {
@@ -425,6 +493,8 @@ describe("transaction object ownership producer", () => {
           return {
             object: {
               objectId: sharedObjectId,
+              version: "1",
+              digest: gasObjectDigest,
               owner: { $kind: "AddressOwner", AddressOwner: account },
               type: suiCoinObjectType
             }
@@ -565,6 +635,8 @@ describe("transaction object ownership producer", () => {
           return {
             object: {
               objectId: input.objectId,
+              version: "1",
+              digest: gasObjectDigest,
               owner: { $kind: "AddressOwner", AddressOwner: account },
               type: undefined
             }
@@ -591,7 +663,7 @@ describe("transaction object ownership producer", () => {
 
   it("does not map owned ImmOrOwnedObject refs to contract input coins without coin object type evidence", async () => {
     const evidence: TransactionObjectOwnershipEvidence = {
-      evidenceVersion: "transaction-object-ownership-v2",
+      evidenceVersion: "transaction-object-ownership-v3",
       funding: testObjectFunding(account),
       materialId: "txmat_test",
       reviewSessionId: "review_1",
@@ -603,6 +675,7 @@ describe("transaction object ownership producer", () => {
         {
           objectId: immutableObjectId,
           roles: ["imm_or_owned_object"],
+          reference: { kind: "exact_version", version: "1", digest: immutableObjectDigest },
           ownership: "owned_by_account",
           ownerKind: "AddressOwner",
           ownerAccount: account,
@@ -695,7 +768,7 @@ async function buildTransactionBytes(input: {
     {
       objectId: gasObjectId,
       version: "1",
-      digest: "7".repeat(44)
+      digest: gasObjectDigest
     }
   ]);
 
@@ -718,7 +791,7 @@ async function buildTransactionBytes(input: {
       Inputs.ObjectRef({
         objectId: immutableObjectId,
         version: "1",
-        digest: "8".repeat(44)
+        digest: immutableObjectDigest
       })
     );
     transaction.moveCall({
@@ -823,10 +896,14 @@ function objectSourceForStoredBytes(
   return objects;
 }
 
+// Answers with the exact references the built transactions name, unless a case
+// states that mainnet returned another one.
 function objectSource(
   objects: Record<string, {
     owner: Awaited<ReturnType<TransactionObjectOwnershipObjectSource["getObject"]>>["object"]["owner"];
     type: string;
+    version?: string;
+    digest?: string;
   }>
 ): TransactionObjectOwnershipObjectSource {
   return {
@@ -838,6 +915,8 @@ function objectSource(
       return {
         object: {
           objectId: input.objectId,
+          version: object.version ?? "1",
+          digest: object.digest ?? (input.objectId === immutableObjectId ? immutableObjectDigest : gasObjectDigest),
           owner: object.owner,
           type: object.type
         }

@@ -7,11 +7,14 @@ import { deepbookQuoteAssets, getKnownPool } from "../../core/read/deepbookRegis
 import type { SwapQuotePolicyEvidence } from "../../core/action/swapQuotePolicyEvidence.js";
 import { isDeepStrictEqual } from "node:util";
 
+const swapFunction = (direction: Limits["direction"]) =>
+  direction === "base_to_quote" ? "swap_exact_base_for_quote" : "swap_exact_quote_for_base";
+
 // Published.toml, v9 mainnet. Move abort locations can identify the original module.
-export function deepbookMinimumAbort(guardIndex: number) {
+export function deepbookMinimumAbort(guardIndex: number, direction: Limits["direction"]) {
   return { commandIndex: guardIndex - 1, packageId: mainnetPackageIds.DEEPBOOK_PACKAGE_ID,
     moduleOrigin: "0x2c8d603bc51326b8c13cef9dd07031a408a48dddb541963357661df5d3204809",
-    module: "pool", code: "12" };
+    module: "pool", function: swapFunction(direction), code: "12" };
 }
 
 export function verifyDeepbookMinimum(data: TransactionData, quote: SwapQuotePolicyEvidence) {
@@ -23,7 +26,7 @@ export function verifyDeepbookMinimum(data: TransactionData, quote: SwapQuotePol
   const index = verifyDeepbookSwapCommands(data, { account: quote.account, poolId: getKnownPool(key).address,
     baseType: base.coinType, quoteType: counter.coinType, deepType: deep.coinType, direction,
     principal: BigInt(quote.sourceAmount.raw), minimum: BigInt(quote.minimumOutput.raw), deepBudget: BigInt(quote.separateFeeBudgetRaw ?? "0") });
-  if (guard.commandIndex !== index || !isDeepStrictEqual(guard.protocolAbort, deepbookMinimumAbort(index))) throw Error("Swap minimum proof differs from the reviewed transaction");
+  if (guard.commandIndex !== index || !isDeepStrictEqual(guard.protocolAbort, deepbookMinimumAbort(index, direction))) throw Error("Swap minimum proof differs from the reviewed transaction");
 }
 
 type Limits = {
@@ -55,8 +58,7 @@ function retainedFundingCoin(data: Pick<TransactionData, "commands" | "inputs">,
 
 export function mergeSwapRefundsIntoFunding(transaction: Transaction, direction: Limits["direction"]) {
   transaction.addBuildPlugin(async (data, _options, next) => {
-    const swap = data.commands.findIndex((c) => c.MoveCall?.module === "pool" &&
-      c.MoveCall.function === (direction === "base_to_quote" ? "swap_exact_base_for_quote" : "swap_exact_quote_for_base"));
+    const swap = data.commands.findIndex((c) => c.MoveCall?.module === "pool" && c.MoveCall.function === swapFunction(direction));
     const last = data.commands.length - 1, transfer = data.commands[last]?.TransferObjects;
     if (swap >= 0 && transfer) {
       const coins = [], merges = [];
@@ -95,8 +97,7 @@ export function verifyDeepbookSwapCommands(data: TransactionData, limits: Limits
   };
   const take = (arg: Argument) => { const value = read(arg); consumed.add(ref(arg)); return value; };
   const result = (i: number, j = 0) => `result:${i}:${j}`;
-  const swapName = limits.direction === "base_to_quote" ? "swap_exact_base_for_quote" : "swap_exact_quote_for_base";
-  const swapIndex = data.commands.findIndex(({ MoveCall: call }) => call?.module === "pool" && call.function === swapName);
+  const swapIndex = data.commands.findIndex(({ MoveCall: call }) => call?.module === "pool" && call.function === swapFunction(limits.direction));
   if (swapIndex < 0) fail("missing swap");
   for (let i = 0; i < swapIndex; i++) {
     const cmd = data.commands[i]!;

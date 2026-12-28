@@ -982,6 +982,23 @@ it("summarizes the real receipt without removing the full Review receipt display
   expect(receiptRenderer.controls().querySelectorAll("input")).toHaveLength(0);
 });
 
+it("shows a failed receipt's kind and command and not the source's error text", async () => {
+  const failure = { success: false as const, error: { $kind: "Unknown" as const, Unknown: null, message: "SOURCE ERROR TEXT" } };
+  const effects = bcs.TransactionEffects.serialize({ V2: { status: { Failure: { command: 2, error: { InsufficientCoinBalance: true } } },
+    executedEpoch: 1, gasUsed: cardReceiptTransaction.effects.gasUsed, transactionDigest: chainReceiptDigest, gasObjectIndex: null, eventsDigest: null,
+    dependencies: [], lamportVersion: 1, changedObjects: [], unchangedConsensusObjects: [], auxDataDigest: null } }).toBytes();
+  const response = await readPublicChainReceipt({ network: "mainnet", expectedChainIdentifier: "mainnet-chain", client: { core: {
+    getChainIdentifier: async () => ({ chainIdentifier: "mainnet-chain" }),
+    getTransaction: async () => ({ $kind: "FailedTransaction" as const, FailedTransaction: { ...cardReceiptTransaction, status: failure,
+      effects: { ...cardReceiptTransaction.effects, status: failure, bcs: effects } } })
+  } } }, { digest: chainReceiptDigest, now: new Date("2026-09-27T00:00:00.000Z") });
+  const snapshot = state("receipt", { state: "closed", reason: "completed",
+    data: projectReadCardResult("receipt", { digest: chainReceiptDigest }, response).data });
+  const details = chainReceiptDetails(receiptForCard(snapshot));
+  expect(factValues(details as unknown as Element, "Failure kind")).toEqual(["InsufficientCoinBalance"]);
+  expect(factValues(details as unknown as Element, "Failed command index")).toEqual(["2"]);
+  expect(details.textContent + receiptRenderer.result(snapshot, undefined).node.textContent).not.toContain("SOURCE ERROR TEXT");
+});
 
 it("shows only the recorded address-free connection result when the wallet is no longer available", async () => {
   const f = await walletWorkflowFixture();
@@ -4773,44 +4790,6 @@ it.each(["unchanged", "deadline"] as const)("records a restart preparation's sho
     reply.reject(new WalletUserRejectedError());
     await vi.waitFor(() => expect(w.run(() => w.records.currentRequest(ready.session.id)?.requestStatus)).toBe("request_failed"));
     expect(w.sign).toHaveBeenCalledOnce(); expect(w.submit).not.toHaveBeenCalled();
-  } finally { db.close(); await f.close(); }
-});
-
-it("shows no approval count for a restart preparation recorded before revocability, and refuses to confirm it", async () => {
-  const f = await settingsWorkflowFixture(), w = f.wallet, db = new Database(join(w.directory, "activity.sqlite"));
-  try {
-    const { connection } = await w.approve(), ready = await w.prepare(connection.connectionId), runId = w.runtime.runId;
-    const reply = deferred<{ transactionBytes: string; signature: string }>(); w.sign.mockImplementationOnce(() => reply.promise);
-    expect((await w.act(ready.card, { action: "request_signature", account: w.account, connectionId: connection.connectionId,
-      reviewRevision: ready.session.reviewRevision })).error).toBeUndefined();
-    await vi.waitFor(() => expect(w.sign).toHaveBeenCalledOnce());
-    const prepared = await f.prepare({ kind: "restart_wallet_service" }), operationId = (prepared.snapshot.data as SettingsView).operationId;
-    // Rewrite the stored preparation exactly as an earlier version recorded it: no approval_revocable,
-    // and the fingerprint that version computed from that impact.
-    const row = db.prepare("SELECT draft_json,data_epoch,preparation_json FROM settings_operations WHERE operation_id=?").get(operationId) as
-      { draft_json: string; data_epoch: number; preparation_json: string };
-    const preparation = JSON.parse(row.preparation_json) as { impact: { requests: Record<string, unknown>[] } };
-    for (const request of preparation.impact.requests) delete request.approval_revocable;
-    const legacyFingerprint = settingsIdentity({ draft: JSON.parse(row.draft_json), epoch: row.data_epoch, runId, impact: preparation.impact, activeId: null, activePhase: null });
-    db.prepare("UPDATE settings_operations SET preparation_json=?,fingerprint=? WHERE operation_id=?").run(JSON.stringify(preparation), legacyFingerprint, operationId);
-    db.prepare("UPDATE live_read_cards SET revision=revision+1 WHERE id=?").run(prepared.snapshot.cardId);
-    // The legacy preparation stays readable, but a waiting status alone is not shown as an approval to stop.
-    const legacy = await f.read(prepared);
-    const rendered = settingsRenderer.controls(legacy.snapshot, vi.fn(), undefined, undefined, undefined), node = rendered.node as unknown as Element;
-    expect(factValues(node, "Wallet approval requests to stop")).toEqual([]); expect(factValues(node, "Other transaction requests")).toEqual([]);
-    expect(factValues(node, "Transaction requests")).toEqual(["1"]);
-    expect(rendered.node.textContent).toContain("Check the restart again to see which wallet approvals it would stop.");
-    rendered.dispose?.();
-    // Its intent is stale against the current decision: confirmation is refused and the service keeps running.
-    expect((await f.confirm(legacy)).error?.code).toBe("card_conflict");
-    expect(w.runtime.runId).toBe(runId);
-    expect(w.run(() => w.records.authority(w.run(() => w.records.currentRequest(ready.session.id)!.attemptId)))).toMatchObject({ can_submit: 1 });
-    // Control: a fresh preparation shows the current decision.
-    const rendered2 = settingsRenderer.controls((await f.prepare({ kind: "restart_wallet_service" })).snapshot, vi.fn(), undefined, undefined, undefined);
-    expect(factValues(rendered2.node as unknown as Element, "Wallet approval requests to stop")).toEqual(["1"]); rendered2.dispose?.();
-    reply.reject(new WalletUserRejectedError());
-    await vi.waitFor(() => expect(w.run(() => w.records.currentRequest(ready.session.id)?.requestStatus)).toBe("request_failed"));
-    expect(w.submit).not.toHaveBeenCalled();
   } finally { db.close(); await f.close(); }
 });
 

@@ -1,18 +1,18 @@
-import { scanContinuitySchema, scanReachedLowerBound, scanPageFollows, validScanPageBounds, windowCompletion } from "./transactionActivityScanPolicy.js";
+import { scanContinuitySchema, scanPageFollows, validScanPageBounds, windowCompletion } from "./transactionActivityScanPolicy.js";
 import { SUI_MAINNET_CHAIN_IDENTIFIER } from "../suiEndpoint.js";
 import { parseSuiFunctionTarget } from "./suiFunctionTarget.js";
 import { isDeepStrictEqual } from "node:util";
 import { extractRequestedIntent } from "./sqliteActivityStoreRows.js";
 import { walletChainSchema, walletChainsSchema, normalizeChainAddress, SUI_MAINNET_WALLET_CHAIN } from "../session/chainAccounts.js";
 import { LOCAL_SETTING_KEYS } from "../preferences/preferencesStore.js";
-import { storedObservationParts, storedObservationSchema, canTransitionRequest, transactionRequestStatusSchema, transactionRequestSchema, type TransactionRequestStatus } from "../session/transactionRequest.js";
+import { publicTransactionExecution } from "../session/sqliteTransactionRequest.js";
+import { storedObservationParts, storedObservationSchema, storedTransactionExecutionSchema, canTransitionRequest, transactionRequestStatusSchema, transactionRequestSchema, type TransactionRequestStatus } from "../session/transactionRequest.js";
 import { REVIEW_TRANSITION_EVENTS } from "./sqliteActivityStoreRows.js";
 import { z, type ZodType } from "zod";
 import type { AdapterLifecycleValidator } from "../action/adapterLifecycleValidation.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
-import { parseLifecycleValidatedReviewState, publicReviewState } from "../action/reviewStateValidation.js";
-import { withPublicEffectsStatus } from "../action/suiChainReceiptMapping.js";
-import { actionPlanSchema, transactionExecutionSummarySchema, internalSessionStatusSchema } from "../action/schemas.js";
+import { parseLifecycleValidatedReviewState } from "../action/reviewStateValidation.js";
+import { actionPlanSchema, internalSessionStatusSchema } from "../action/schemas.js";
 import type { InternalSessionStatus, ReviewState } from "../action/types.js";
 import { canTransitionReview, interruptedReviewStatus, reviewStatusAfterBinding } from "../session/reviewTransitions.js";
 import { parseGraphqlUrl, parseGrpcUrl } from "../suiEndpoint.js";
@@ -21,8 +21,7 @@ import {
   externalActivityTransactionDetailJsonByteLength,
   externalActivityTransactionDetailSchema,
   externalActivityTransactionDetailsReferenceOnlyAccount,
-  withheldSourceTextActivityDetail,
-  type ExternalActivityTransactionDetail
+  withheldSourceTextActivityDetail
 } from "./transactionActivityDetails.js";
 import {
   LOCAL_DATA_EXPORT_FORMAT,
@@ -141,7 +140,9 @@ const externalActivityScanRowSchema: z.ZodType<ExternalActivityScanExportRow> = 
   limit_count: z.number().int().min(1).max(100),
   request_cursor: nullableString,
   response_cursor: nullableString,
+  predecessor_scan_id: z.string().min(1).nullable(),
   endpoint_host: z.string().min(1),
+  endpoint_sha256: z.string().regex(/^[0-9a-f]{64}$/),
   chain_identifier: z.string().min(1),
   fetched_at: isoTimestamp,
   stored_count: z.number().int().nonnegative(),
@@ -249,46 +250,13 @@ function parseEnvelopeRows(input: unknown): LocalDataEnvelope {
   return parsed.data;
 }
 
+// A file is offered only when the rules that accept a backup accept it. Stored
+// rows leave as recorded, except that an activity detail leaves without the
+// provider's error text.
 export function projectLocalDataExport(input: LocalDataEnvelope, validateAdapterLifecycle: AdapterLifecycleValidator): LocalDataEnvelope {
-  const envelope = parseEnvelopeRows(input);
-  const data = envelope.data;
-  for (const row of data.reviewSessions) {
-    validateJsonColumn(row.plan_json, "plan_json", actionPlanSchema);
-    if (row.intent_json !== null) validateJsonColumn(row.intent_json, "intent_json");
-  }
-  // A backup is an export path: already-stored evidence leaves in the same
-  // public form that the read paths return. The stored rows are not changed.
-  // Snapshots and admitted requests use one projection, so a request still
-  // equals its approved snapshot on restore.
-  for (const row of data.reviewStateSnapshots) {
-    row.state_json = publicReviewStateJson(row.state_json,
-      validateReviewStateJsonColumn(row.state_json, "state_json", validateAdapterLifecycle));
-  }
-  for (const row of data.reviewRequests) {
-    row.review_state_json = publicReviewStateJson(row.review_state_json,
-      validateReviewStateJsonColumn(row.review_state_json, "review_state_json", validateAdapterLifecycle));
-    if (row.observation_json !== null) validateJsonColumn(row.observation_json, "observation_json", storedObservationSchema);
-  }
-  for (const row of data.reviewExecutions) {
-    const execution = validateJsonColumn(row.result_json, "result_json", transactionExecutionSummarySchema);
-    // Older writers sampled the wall clock twice. Export the time of the
-    // committed transition, without the SDK free-text failure message.
-    const exported = withPublicEffectsStatus({ ...execution, recordedAt: row.recorded_at });
-    if (!isDeepStrictEqual(exported, execution)) row.result_json = JSON.stringify(exported);
-  }
-  for (const row of data.externalActivityScans) {
-    if (row.continuity_json !== null) {
-      const proof = validateJsonColumn(row.continuity_json, "continuity_json", scanContinuitySchema);
-      if (!proof.sourceLower && row.kind !== "digest_lookup" && row.window_complete === 1) row.window_complete = 0;
-    }
-  }
-  const accounts = new Map(data.accounts.map(row => [row.id, row.address]));
-  for (const row of data.externalActivityTransactions) {
-    validateAccountDetail(row, accounts);
-    row.detail_json = publicActivityDetailJson(row.detail_json);
-  }
-  validateSettings(data);
-  return envelope;
+  return parseLocalDataEnvelope({ ...input, data: { ...input.data,
+    externalActivityTransactions: input.data.externalActivityTransactions.map((row) => ({ ...row, detail_json: withheldActivityDetailJson(row.detail_json) }))
+  } }, { validateAdapterLifecycle });
 }
 
 function validatePayloadSemantics(
@@ -352,7 +320,7 @@ function validatePayloadSemantics(
   const latestBySession = new Map<string, LocalDataPayload["reviewRequests"][number]>();
   const executionsById = new Map(data.reviewExecutions.map((row) => [row.attempt_id, row]));
   const resultsById = new Map(data.reviewExecutions.map(row => [
-    row.attempt_id, validateJsonColumn(row.result_json, "result_json", transactionExecutionSummarySchema)
+    row.attempt_id, validateJsonColumn(row.result_json, "result_json", storedTransactionExecutionSchema)
   ]));
   for (const row of data.reviewRequests) {
     const session = sessionsById.get(row.review_session_id), account = accountAddressesById.get(row.account_id);
@@ -380,7 +348,8 @@ function validatePayloadSemantics(
         storedObservationParts(validateJsonColumn(row.observation_json, "observation_json", storedObservationSchema)))),
       requestStatus: row.request_status, revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at,
       ...(row.reason === null ? {} : { reason: row.reason }), ...(row.signature_verified_at === null ? {} : { signatureVerifiedAt: row.signature_verified_at }),
-      ...(row.submission_admitted_at === null ? {} : { submissionAdmittedAt: row.submission_admitted_at }), ...(result ? { execution: result } : {}) });
+      ...(row.submission_admitted_at === null ? {} : { submissionAdmittedAt: row.submission_admitted_at }),
+      ...(result ? { execution: publicTransactionExecution(result, "imported", state) } : {}) });
     if (!parsed.success) throw invalidBackup("invalid_review_request_state");
     if (row.updated_at < row.created_at || (row.signature_verified_at !== null && row.signature_verified_at < row.created_at) ||
         (row.submission_admitted_at !== null && (row.signature_verified_at === null || row.submission_admitted_at < row.signature_verified_at))) throw invalidBackup("invalid_review_request_time");
@@ -410,13 +379,7 @@ function validatePayloadSemantics(
     if (!request || request.review_session_id !== row.review_session_id || request.plan_id !== row.plan_id || request.account_id !== row.account_id ||
         request.transaction_digest !== row.tx_digest) throw invalidBackup("invalid_review_execution_reference");
     const result = resultsById.get(row.attempt_id)!;
-    if (result.recordedAt !== row.recorded_at) {
-      // Earlier writers built the JSON after sampling the transition time. Accept
-      // a later sample only as redundant display data. The row is checked against
-      // its terminal transition below before the validated envelope can be used.
-      if (Date.parse(result.recordedAt) < Date.parse(row.recorded_at)) throw invalidBackup("invalid_execution_recording_time");
-      row.result_json = JSON.stringify({ ...result, recordedAt: row.recorded_at });
-    }
+    if (result.recordedAt !== row.recorded_at) throw invalidBackup("invalid_execution_recording_time");
     if (result.chainReceipt.source.chainIdentifier !== SUI_MAINNET_CHAIN_IDENTIFIER) throw invalidBackup("invalid_receipt_chain");
     if (result.status !== row.status || result.txDigest !== row.tx_digest || result.failureReason !== (row.failure_reason ?? undefined) ||
         result.chainReceipt.sender !== accountAddressesById.get(row.account_id)) throw invalidBackup("invalid_review_execution_status");
@@ -620,18 +583,12 @@ function validateAccountDetail(row: ExternalActivityTransactionExportRow, accoun
 // so it carries the withheld form, not the public read wording: restored text
 // must never become a second, conflicting observation of the source. The
 // withheld form is never longer than the stored one, so a record accepted at
-// the size limit stays exportable. The stored row and import validation are
-// unchanged. Bytes are kept when nothing changes.
-function publicActivityDetailJson(value: string | null): string | null {
+// the size limit stays exportable. Bytes are kept when nothing changes.
+function withheldActivityDetailJson(value: string | null): string | null {
   if (value === null) return value;
-  const stored = JSON.parse(value) as ExternalActivityTransactionDetail;
+  const stored = validateJsonColumn(value, "external_activity_transactions.detail_json", externalActivityTransactionDetailSchema);
   const projected = withheldSourceTextActivityDetail(stored);
-  if (projected === stored) return value;
-  const json = JSON.stringify(projected);
-  if (externalActivityTransactionDetailJsonByteLength(json) > EXTERNAL_ACTIVITY_TRANSACTION_DETAIL_JSON_MAX_BYTES) {
-    throw invalidBackup("external_activity_detail_too_large", { maxBytes: EXTERNAL_ACTIVITY_TRANSACTION_DETAIL_JSON_MAX_BYTES });
-  }
-  return json;
+  return projected === stored ? value : JSON.stringify(projected);
 }
 
 function validateSettings(data: LocalDataPayload) {
@@ -662,33 +619,40 @@ function validateSettings(data: LocalDataPayload) {
 
 function validateScanLinks(data: LocalDataPayload): void {
   const scans = new Map(data.externalActivityScans.map((s) => [s.scan_id, s]));
+  // Which saved page a request continued is one fact. It must hold whether or
+  // not either page proves anything about the window.
+  for (const scan of data.externalActivityScans) {
+    if (scan.predecessor_scan_id === null) continue;
+    const previous = scans.get(scan.predecessor_scan_id);
+    if (!previous?.has_more || scan.request_cursor === null || previous.response_cursor !== scan.request_cursor ||
+        (["account_id","kind","relationship","function_target","source_upper_checkpoint","source_upper_timestamp","from_timestamp",
+          "to_timestamp","from_checkpoint","to_checkpoint","chain_identifier","endpoint_host","endpoint_sha256"] as const).some((k) => previous[k] !== scan[k])) {
+      throw invalidBackup("invalid_scan_continuation");
+    }
+  }
+  const visited = new Set<string>();
+  for (const id of scans.keys()) {
+    const chain = new Set<string>();
+    let current: string | null = id;
+    while (current !== null && !visited.has(current)) {
+      if (chain.has(current)) throw invalidBackup("cyclic_scan_continuation");
+      chain.add(current); current = scans.get(current)!.predecessor_scan_id;
+    }
+    for (const item of chain) visited.add(item);
+  }
+  // What a page proves is checked on top of that link.
   const proofs = new Map(data.externalActivityScans.filter((s) => s.continuity_json !== null).map((s) =>
     [s.scan_id, validateJsonColumn(s.continuity_json!, "continuity_json", scanContinuitySchema)]));
   for (const [id, proof] of proofs) {
     const scan = scans.get(id)!;
-    const root = scans.get(proof.rootScanId);
-    if (!root || root.request_cursor !== null || !scan.source_upper_checkpoint || !scan.source_upper_timestamp ||
+    if (scans.get(proof.rootScanId)?.request_cursor !== null || !scan.source_upper_checkpoint || !scan.source_upper_timestamp ||
         !validScanPageBounds(proof, scan.source_upper_checkpoint, scan.source_upper_timestamp)) throw invalidBackup("invalid_scan_bounds");
-    if (!proof.predecessorScanId) {
+    if (scan.predecessor_scan_id === null) {
       if (id !== proof.rootScanId || scan.request_cursor !== null) throw invalidBackup("invalid_scan_start");
     } else {
-      const previous = scans.get(proof.predecessorScanId), prevProof = proofs.get(proof.predecessorScanId);
-      if (!previous || !prevProof || prevProof.rootScanId !== proof.rootScanId || !previous.has_more || !scan.request_cursor ||
-          previous.response_cursor !== scan.request_cursor || !scanPageFollows(prevProof, proof) ||
-          (["account_id","kind","relationship","function_target","source_upper_checkpoint","source_upper_timestamp","from_timestamp",
-            "to_timestamp","from_checkpoint","to_checkpoint","chain_identifier","endpoint_host"] as const).some((k) => previous[k] !== scan[k])) throw invalidBackup("invalid_scan_continuation");
+      const previous = proofs.get(scan.predecessor_scan_id);
+      if (!previous || !scanPageFollows(previous, proof)) throw invalidBackup("invalid_scan_continuation");
     }
-    if (scan.window_complete === 1 && scan.request_cursor && !proof.predecessorScanId) throw invalidBackup("invalid_scan_completion");
-  }
-  const visited = new Set<string>();
-  for (const id of proofs.keys()) {
-    const chain = new Set<string>();
-    let current: string | undefined = id;
-    while (current && !visited.has(current)) {
-      if (chain.has(current)) throw invalidBackup("cyclic_scan_continuation");
-      chain.add(current); current = proofs.get(current)?.predecessorScanId;
-    }
-    for (const item of chain) visited.add(item);
   }
   const discovered = new Set<string>(), perScan = new Map<string, number>();
   const observedTimes = new Map<string, { first: string; last: string }>();
@@ -709,24 +673,13 @@ function validateScanLinks(data: LocalDataPayload): void {
     if (scan.kind !== "digest_lookup" && scan.window_complete === 1) {
       const proof = proofs.get(scan.scan_id);
       if (!proof) throw invalidBackup("missing_scan_continuity");
-      if (scan.request_cursor && !proof.predecessorScanId) throw invalidBackup("missing_scan_continuation");
       if (scan.to_timestamp && (!scan.source_upper_timestamp || scan.source_upper_timestamp < scan.to_timestamp)) throw invalidBackup("invalid_scan_upper_bound");
-      if (scan.incomplete_reason) throw invalidBackup("invalid_scan_completion");
-      if (proof.sourceLower) {
-        if (!windowCompletion({ scanId: scan.scan_id, requestCursor: scan.request_cursor ?? undefined, continuity: proof,
-            hasMore: !!scan.has_more, sourceUpperCheckpoint: scan.source_upper_checkpoint ?? undefined,
-            sourceUpperTimestamp: scan.source_upper_timestamp ?? undefined, fromCheckpoint: scan.from_checkpoint ?? undefined,
-            toCheckpoint: scan.to_checkpoint ?? undefined, fromTimestamp: scan.from_timestamp ?? undefined,
-            toTimestamp: scan.to_timestamp ?? undefined })) throw invalidBackup("invalid_scan_completion");
-      } else {
-        // Earlier candidates did not record the transaction index's retention floor.
-        // Preserve their observations without restoring an unsupported completion.
-        if (!scanReachedLowerBound({ hasMore: !!scan.has_more, continuity: proof,
-            fromCheckpoint: scan.from_checkpoint ?? undefined, fromTimestamp: scan.from_timestamp ?? undefined })) {
-          throw invalidBackup("invalid_scan_completion");
-        }
-        scan.window_complete = 0;
-      }
+      if (scan.incomplete_reason || !windowCompletion({ scanId: scan.scan_id, predecessorScanId: scan.predecessor_scan_id ?? undefined,
+          requestCursor: scan.request_cursor ?? undefined, continuity: proof,
+          hasMore: !!scan.has_more, sourceUpperCheckpoint: scan.source_upper_checkpoint ?? undefined,
+          sourceUpperTimestamp: scan.source_upper_timestamp ?? undefined, fromCheckpoint: scan.from_checkpoint ?? undefined,
+          toCheckpoint: scan.to_checkpoint ?? undefined, fromTimestamp: scan.from_timestamp ?? undefined,
+          toTimestamp: scan.to_timestamp ?? undefined })) throw invalidBackup("invalid_scan_completion");
     }
     if (scan.kind === "function_scan" && (!scan.function_target || parseSuiFunctionTarget(scan.function_target).target !== scan.function_target)) throw invalidBackup("invalid_scan_function");
   }
@@ -738,13 +691,6 @@ function validateScanLinks(data: LocalDataPayload): void {
     }
     if (!discovered.has(tx.first_scan_id + ":" + tx.digest) || !discovered.has(tx.last_scan_id + ":" + tx.digest)) throw invalidBackup("missing_activity_observation");
   }
-}
-
-// The column keeps its original bytes unless the validated state has a public
-// form that differs; then the exported column holds that public form.
-function publicReviewStateJson(value: string, validated: ReviewState): string {
-  const projected = publicReviewState(validated);
-  return projected === validated ? value : JSON.stringify(projected);
 }
 
 function validateReviewStateJsonColumn(

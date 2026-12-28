@@ -1,38 +1,61 @@
 import type { SqliteDatabase } from "../activity/sqliteActivityStoreTypes.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
-import { withPublicEffectsStatus } from "../action/suiChainReceiptMapping.js";
-import { storedObservationParts, storedObservationSchema, transactionRequestSchema, type TransactionRequest, type TransactionRequestStatus } from "./transactionRequest.js";
+import { parseReviewStateStructuralInvariants } from "../action/reviewStateValidation.js";
+import { publicReceiptEvidence } from "../action/suiChainReceiptMapping.js";
+import type { ReviewState } from "../action/types.js";
+import { SessionStoreError } from "./sessionErrors.js";
+import { storedObservationParts, storedObservationSchema, storedTransactionExecutionSchema, transactionRequestSchema, type ExecutionOrigin,
+  type StoredTransactionExecution, type TransactionExecutionSummary, type TransactionRequest, type TransactionRequestStatus } from "./transactionRequest.js";
 
 type RequestRow = {
   attempt_id: string; review_session_id: string; plan_id: string; review_revision: number;
-  account: string; transaction_digest: string; request_status: TransactionRequestStatus;
+  account: string; transaction_digest: string; review_state_json: string; request_status: TransactionRequestStatus;
   revision: number; created_at: string; updated_at: string; reason: string | null;
-  observation_json: string | null; signature_verified_at: string | null; submission_admitted_at: string | null; result_json: string | null; recorded_at: string | null;
+  observation_json: string | null; signature_verified_at: string | null; submission_admitted_at: string | null;
+  result_json: string | null; origin: ExecutionOrigin | null;
 };
 
-export function readStoredTransactionRequest(db: SqliteDatabase, id: string): TransactionRequest | undefined {
-    const row = db.prepare(`SELECT r.*, a.address AS account, e.result_json, e.recorded_at FROM review_requests r
-      JOIN accounts a ON a.id=r.account_id AND a.chain_id='sui:mainnet' LEFT JOIN review_executions e ON e.attempt_id=r.attempt_id
-      WHERE r.attempt_id=?`).get(id) as RequestRow | undefined;
-    if (!row) return undefined;
-    const { observation, lookupFailure } = row.observation_json === null ? {}
-      : storedObservationParts(storedObservationSchema.parse(JSON.parse(row.observation_json)));
-    // The stored reason is the request's own cause, recorded when its status
-    // changed. A later node observation is a separate fact and never rewrites
-    // that cause on read.
-    const reason = row.request_status === "completed" ? undefined : row.reason;
-    const result = transactionRequestSchema.parse({ attemptId: row.attempt_id, reviewSessionId: row.review_session_id,
-      planId: row.plan_id, reviewRevision: row.review_revision, account: row.account, transactionDigest: row.transaction_digest,
-      requestStatus: row.request_status, revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at,
-      ...(observation ? {lastObservation:observation} : {}),
-      ...(lookupFailure ? { lookupFailure } : {}),
-      ...(reason ? { reason } : {}),
-      ...(row.signature_verified_at === null ? {} : { signatureVerifiedAt: row.signature_verified_at }),
-      ...(row.submission_admitted_at === null ? {} : { submissionAdmittedAt: row.submission_admitted_at }),
-      ...(row.result_json === null ? {} : { execution: { ...JSON.parse(row.result_json), recordedAt: row.recorded_at } }) });
-    // New and earlier records are read in the same public form; the stored row
-    // is not changed.
-    const projected = result.execution ? { ...result, execution: withPublicEffectsStatus(result.execution) } : result;
-    assertNoForbiddenMcpFields(projected);
-    return projected;
+// The admitted review is the evidence the user approved. It is returned only
+// when it names the same review, plan, account and transaction as its request.
+export function admittedReview(row: Pick<RequestRow, "review_session_id" | "plan_id" | "account" | "transaction_digest" | "review_state_json">): ReviewState {
+  const state = parseReviewStateStructuralInvariants(JSON.parse(row.review_state_json));
+  if (state.reviewSessionId !== row.review_session_id || state.planId !== row.plan_id || state.account !== row.account ||
+      state.transactionReviewData?.reviewedTransactionDigest !== row.transaction_digest) {
+    throw new SessionStoreError("session_mismatch", "The saved transaction review does not match its request.");
   }
+  return state;
+}
+
+// The public form of a stored execution. Its cause is derived on every read from
+// the attempt's own approved review and the stored observation, so a restored
+// record explains a failure by the same rule and never by a saved conclusion.
+export function publicTransactionExecution(stored: StoredTransactionExecution, origin: ExecutionOrigin, admitted: ReviewState | undefined): TransactionExecutionSummary {
+  return { ...stored, origin,
+    chainReceipt: publicReceiptEvidence(stored.chainReceipt, admitted?.transactionReviewData?.slippageOrMinOut.enforcement) };
+}
+
+export function readStoredTransactionRequest(db: SqliteDatabase, id: string): TransactionRequest | undefined {
+  const row = db.prepare(`SELECT r.*, a.address AS account, e.result_json, e.origin FROM review_requests r
+    JOIN accounts a ON a.id=r.account_id AND a.chain_id='sui:mainnet' LEFT JOIN review_executions e ON e.attempt_id=r.attempt_id
+    WHERE r.attempt_id=?`).get(id) as RequestRow | undefined;
+  if (!row) return undefined;
+  const { observation, lookupFailure } = row.observation_json === null ? {}
+    : storedObservationParts(storedObservationSchema.parse(JSON.parse(row.observation_json)));
+  // The stored reason is the request's own cause, recorded when its status
+  // changed. A later node observation is a separate fact and never rewrites
+  // that cause on read.
+  const reason = row.request_status === "completed" ? undefined : row.reason;
+  const stored = row.result_json === null ? undefined : storedTransactionExecutionSchema.parse(JSON.parse(row.result_json));
+  const execution = stored && publicTransactionExecution(stored, row.origin!, stored.status === "failure" ? admittedReview(row) : undefined);
+  const result = transactionRequestSchema.parse({ attemptId: row.attempt_id, reviewSessionId: row.review_session_id,
+    planId: row.plan_id, reviewRevision: row.review_revision, account: row.account, transactionDigest: row.transaction_digest,
+    requestStatus: row.request_status, revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at,
+    ...(observation ? {lastObservation:observation} : {}),
+    ...(lookupFailure ? { lookupFailure } : {}),
+    ...(reason ? { reason } : {}),
+    ...(row.signature_verified_at === null ? {} : { signatureVerifiedAt: row.signature_verified_at }),
+    ...(row.submission_admitted_at === null ? {} : { submissionAdmittedAt: row.submission_admitted_at }),
+    ...(execution ? { execution } : {}) });
+  assertNoForbiddenMcpFields(result);
+  return result;
+}

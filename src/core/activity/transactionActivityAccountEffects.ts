@@ -18,13 +18,16 @@ type CoinFlowAccumulator = {
   digests: Set<string>;
 };
 
-export function attachRequestedAccountEffects<T extends SuiTransactionActivityFact>(
-  transactions: T[],
+// One response can return a digest more than once. A transaction is counted once:
+// its first row states it, before anything adds it up.
+export function requestedAccountTransactions(
+  rows: SuiTransactionActivityFact[],
   account: string, providerAffected = false
-): Array<T & { accountEffects: SuiTransactionAccountEffects }> {
-  return transactions.map((transaction) => ({
-    ...transaction,
-    accountEffects: requestedAccountEffectsForTransaction(transaction, account, providerAffected)
+): Array<SuiTransactionActivityFact & { accountEffects: SuiTransactionAccountEffects }> {
+  const byDigest = new Map<string, SuiTransactionActivityFact>();
+  for (const row of rows) if (!byDigest.has(row.digest)) byDigest.set(row.digest, row);
+  return [...byDigest.values()].map((transaction) => ({
+    ...transaction, accountEffects: requestedAccountEffectsForTransaction(transaction, account, providerAffected)
   }));
 }
 

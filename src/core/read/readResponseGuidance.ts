@@ -243,18 +243,18 @@ export function intentEvidenceUserAnswerUse(
   };
 }
 
-export function deepbookOrderbookUserAnswerUse(): UserAnswerUse {
+export function deepbookOrderbookUserAnswerUse(input: { midPriceReturned: boolean }): UserAnswerUse {
   return {
     canAnswer: [
       "deepbook_pool_orderbook_context_at_fetchedAt",
-      "deepbook_pool_mid_price_context_returned_with_the_orderbook_snapshot"
+      ...(input.midPriceReturned ? ["deepbook_pool_mid_price_context_returned_with_the_orderbook_snapshot"] : [])
     ],
     cannotAnswer: [...DEEPBOOK_READ_RESPONSE_UNSUPPORTED.orderbook],
     answerFields: [
       "poolKey",
       "ticks",
       "fetchedAt",
-      "midPrice",
+      ...(input.midPriceReturned ? ["midPrice"] : []),
       "poolBookParams",
       "level2TicksFromMid"
     ],

@@ -29,6 +29,10 @@ valid review revision can have another attempt; it does not overwrite history.
 `review_executions` contains only a verified chain result for an exact attempt.
 Its success/failure is distinct from request rejection, stopping or uncertainty.
 Neither a lost submit reply nor a missing receipt is stored as chain failure.
+A failed result keeps the observed error kind, failed command, Move call and
+abort location, without the SDK's error text. The row also records whether this
+installation verified the result (`verified_here`) or restored it from a backup
+(`imported`).
 
 The three review activity tools use that same distinction for filters, counts,
 timing and detail. Totals count sessions; request and execution distributions
@@ -61,7 +65,8 @@ Stored scan rows include:
 - relationship: `affected` or `sent`
 - input digest or bounded scan window
 - request and response cursor metadata
-- endpoint host and verified chain identifier
+- the scan it continued, and what the page proves about its place in that flow
+- endpoint host, SHA-256 of the full endpoint and verified chain identifier
 - fetched timestamp
 - stored/skipped counts
 - `hasMore`, `windowComplete`, and incomplete reason such as `ordering_unverified`
@@ -96,16 +101,10 @@ withheld as an empty string, so a restored record never holds product text as
 if the source had said it. When a restored record is observed again, a withheld
 message neither conflicts with nor replaces the source text; two different
 source texts, or different structured facts, are still recorded as a conflict.
-Backups from earlier releases, which carry the source text as observed in this
-field, remain readable and restorable, and that text is merged as observed text.
-A release before this behavior reads the withheld form as a valid empty
-message, but treats it as different text when merging it with a later
-observation of the same transaction.
 The structured fields beside it (abort code, identifier, location, package,
 module and function) are returned as observed. Failures in `analysis.failures`
-are therefore grouped by those structured fields. Backup import validation and
-restored records are unchanged; restored records are read through the same
-public form. Parity and candidate rows of DeepBook quote reviews carry fixed
+are therefore grouped by those structured fields. Restored records are read
+through the same public form. Parity and candidate rows of DeepBook quote reviews carry fixed
 product reasons, not the source's error text.
 
 `function_scan` is internal provenance for sent-function scans.
@@ -153,6 +152,10 @@ If `requestedAccount.balanceChangeCompleteness` or a row-level `requestedAccount
 Inspect responses and stored-summary rows can expose a derived `compact` view when full or stored details are available.
 
 Stored `transactionCount` counts distinct digests per account. `relationshipCounts` counts distinct digests within each relationship. `relationshipObservationCounts` counts scan observations, including repeated reads of the same digest. A transaction observed as both sent and affected is one transaction and contributes once to each relationship. Conflicting checkpoint, timestamp or sender observations leave that field unconfirmed across subsequent reads and backup replacement.
+
+A digest returned more than once in one page is one transaction. It adds its amounts once in the answer and is stored once. The answer uses the first of those rows. Storage checks each row on its own. The scan counts the extra rows in `skippedReasons.repeatedDigest`.
+
+Reading a stored transaction again never adds its balance changes again. The ledger decides what a transaction changed. One reading's own list is stored: a complete reading replaces the stored list, a partial reading does not replace a complete list, and the longer of two partial lists stays. Lists are never added together.
 
 Activity summary responses expose `transactionDetailAvailability` for the returned `transactions` rows. `transactions[].transactionContext`, `transactions[].compact`, and `transactions[].details` are listed in `userAnswerUse.answerFields` only when every returned transaction row has details. Mixed rows must be described from `transactionDetailAvailability` and row-specific fields, not as an all-row detail guarantee.
 
@@ -222,8 +225,10 @@ Coverage limitations (`scan_window_incomplete`, `sent_only_scan_not_full_account
 
 `unconfirmed_relation_rows_not_stored` means a relevant scan counted rows whose relation to the account was not confirmed and did not store them. It does not say how many distinct transactions, amounts or times those rows were.
 
+A continuation belongs to the account, request, filters and full GraphQL endpoint that produced it. A continued page keeps the upper bound of the flow it continues. `persistence.scan.continuity` is present only when the page proved its place in that flow. A page without that proof can be continued, but the flow cannot complete a requested window. A restored scan keeps its recorded lineage and its continuation.
+
 `scan_window_incomplete` and `coverageEvidence.incompleteScanIds` follow the recorded page lineage (`continuity.predecessorScanId`). An earlier page of a flow whose later page completed the window is not an incomplete query. An independent incomplete query, or a branch that never completed, stays incomplete. Window arithmetic is unchanged.
 
 Stored summaries return sanitized normalized details only, omit non-known party account addresses, and may include `lastScanIncompleteReason` when the last scan that touched a row had incomplete or unverified coverage.
 
-The activity classifier reports the action declared by a recognized Move call in `declaredAction` alongside `transactionStatus`. Protocol summary counts measure distinct matching transactions and include success, failure and unknown counts. Use independently observed account balance changes for amounts. Stored `accountCoinFlows.rows` includes amounts from complete returned transactions. The transaction counts describe detail completeness. `accountCoinFlows.rowsTruncated` indicates whether additional asset types were omitted from these amounts. Live scan `analysis.coinFlows` describes transaction-wide changes.
+The activity classifier reports the action declared by a recognized Move call in `declaredAction` alongside `transactionStatus`. Protocol summary counts measure distinct matching transactions and include success, failure and unknown counts. Use independently observed account balance changes for amounts. Stored `accountCoinFlows.rows` includes amounts from complete returned transactions. The transaction counts describe detail completeness. `accountCoinFlows.rowsTruncated` indicates whether additional asset types were omitted from these amounts. Live scan `requestedAccount.coinFlows` adds the observed account amounts, including rows with an incomplete balance list, so it can differ from the stored total for the same digests. Live scan `analysis.coinFlows` describes transaction-wide changes.

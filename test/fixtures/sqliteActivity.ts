@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach } from "vitest";
 import { SqliteActivityStore } from "../../src/core/activity/sqliteActivityStore.js";
 import { externalActivityScanFromRow, externalActivityTransactionFromRow } from "../../src/core/activity/sqliteActivityStoreRows.js";
@@ -33,3 +34,10 @@ export class TestSqliteActivityStore extends SqliteActivityStore {
 
 // The synthetic activity index retains its complete history from checkpoint zero.
 export const activityIndexGenesis = { checkpoint: "0", timestamp: "1970-01-01T00:00:00.000Z" };
+
+// The configured GraphQL endpoint as a scan records it: a public host label and
+// the digest of the whole address.
+export const activityEndpoint = {
+  endpointHost: "graphql.mainnet.sui.io",
+  endpointSha256: createHash("sha256").update("https://graphql.mainnet.sui.io/graphql").digest("hex")
+};

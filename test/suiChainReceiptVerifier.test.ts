@@ -1,4 +1,3 @@
-import { bcs } from "@mysten/sui/bcs";
 import { TransactionError, type SuiClientTypes } from "@mysten/sui/client";
 import { describe, expect, it } from "vitest";
 import {
@@ -8,6 +7,8 @@ import {
   verifySuiChainReceipt
 } from "../src/core/action/suiChainReceiptVerifier.js";
 import { SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE } from "../src/core/action/suiChainReceiptEvidence.js";
+import { publicReceiptEvidence } from "../src/core/action/suiChainReceiptMapping.js";
+import { failedSaleTransaction, guardedSaleFixture, sdkTransactionResult } from "./fixtures/transactionMaterial.js";
 
 type ChainReceiptInclude = {
   transaction: true;
@@ -29,10 +30,10 @@ const digest = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
 const otherDigest = "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR";
 const normalizedSuiCoinType = "0x0000000000000000000000000000000000000000000000000000000000000002::sui::SUI";
 const now = new Date("2026-06-26T00:00:00.000Z");
+const sale = await guardedSaleFixture(account);
 
 function createClient(
   transaction: SuiClientTypes.Transaction<ChainReceiptInclude>,
-  kind: "Transaction" | "FailedTransaction" = "Transaction",
   chainIdentifier = "mainnet-chain"
 ): FixtureClient {
   const calls: FixtureClient["calls"] = [];
@@ -47,9 +48,7 @@ function createClient(
       },
       async getTransaction(options) {
         calls.push(options);
-        return kind === "Transaction"
-          ? { $kind: "Transaction", Transaction: transaction }
-          : { $kind: "FailedTransaction", FailedTransaction: transaction };
+        return sdkTransactionResult(transaction);
       }
     }
   };
@@ -268,7 +267,7 @@ describe("Sui chain receipt verifier", () => {
     expect(JSON.stringify(result.receipt.accountBalanceChanges)).not.toContain(otherAccount);
   });
 
-  it("verifies failed effects from a normal transaction response", async () => {
+  it("verifies failed effects without keeping the SDK's free text", async () => {
     const failedStatus = {
       success: false,
       error: {
@@ -294,32 +293,29 @@ describe("Sui chain receipt verifier", () => {
     if (result.status !== "verified_failure") {
       throw new Error("failed effects receipt was not verified");
     }
-    expect(result.receipt.effectsStatus).toEqual({
-      success: false,
-      errorKind: "MoveAbort",
-      errorMessage: "Move abort"
-    });
+    // The SDK's free text is not kept as a fact.
+    expect(result.receipt.effectsStatus).toEqual({ success: false, errorKind: "MoveAbort" });
   });
 
+  // The observed call list, the failed command and the reviewed condition all come from one built sale.
   it.each([
-    { command: 2, code: "12", module: "pool", matched: true },
-    { command: 1, code: "12", module: "pool", matched: false },
-    { command: 2, code: "11", module: "pool", matched: false },
-    { command: 2, code: "12", module: "other", matched: false }
-  ])("attributes only the reviewed Move abort at $module/$code, command $command", async sample => {
-    const error = { MoveAbort: [{ module: { address: packageId, name: sample.module }, function: 0, instruction: 0, functionName: null }, sample.code] } as const;
-    const failure = { success: false as const, error: { $kind: "Unknown" as const, Unknown: null, message: "Move call failed" } };
-    const base = transactionFixture();
-    const bytes = bcs.TransactionEffects.serialize({ V2: {
-      status: { Failure: { command: sample.command, error: { MoveAbort: [error.MoveAbort[0], error.MoveAbort[1]] } } },
-      executedEpoch: 1, gasUsed: base.effects.gasUsed, transactionDigest: digest, gasObjectIndex: null, eventsDigest: null,
-      dependencies: [], lamportVersion: 1, changedObjects: [], unchangedConsensusObjects: [], auxDataDigest: null
-    } }).toBytes();
-    const result = await verifyWith(createClient(transactionFixture({ status: failure, effects: { ...base.effects, status: failure, bcs: bytes } })),
-      { guard: { transactionDigest: digest, commandIndex: 3, protocolAbort: { commandIndex: 2, packageId, moduleOrigin: packageId, module: "pool", code: "12" } } });
-    expect(result.status).toBe("verified_failure");
-    if (result.status !== "verified_failure" || result.receipt.effectsStatus.success) throw Error("Expected verified failed effects");
-    expect(!!result.receipt.effectsStatus.minimumReceiveFailure).toBe(sample.matched);
+    { label: "the pool's minimum abort", at: "swapCommand", raised: { module: "pool", code: "12" }, matched: true },
+    { label: "another pool abort", at: "swapCommand", raised: { module: "pool", code: "11" }, matched: false },
+    { label: "another module's abort inside the swap", at: "swapCommand", raised: { module: "other", code: "12" }, matched: false },
+    { label: "a shortfall when splitting the funds to sell", at: "fundingSplit", raised: undefined, matched: false }
+  ] as const)("records $label and attributes only the reviewed one", async sample => {
+    const { protocolAbort } = sale.guard, command = sale[sample.at];
+    const abort = sample.raised && { packageId: protocolAbort.moduleOrigin, ...sample.raised };
+    const result = await verifyWith(createClient(failedSaleTransaction(sale, command, abort)),
+      { txDigest: sale.digest, reviewedTransactionDigest: sale.digest });
+    if (result.status !== "verified_failure" || result.receipt.kind !== "sui_chain_receipt_v1") throw Error("Expected verified failed effects");
+    const { packageId, module, function: name } = protocolAbort;
+    expect(result.receipt.packageCalls).toEqual([{ commandIndex: sale.swapCommand, packageId, module, function: name, target: `${packageId}::${module}::${name}` }]);
+    const published = { success: false, errorKind: abort ? "MoveAbort" : "InsufficientCoinBalance", failedCommand: command };
+    // The verified record holds what was observed; the cause needs the review's own condition.
+    expect(result.receipt.effectsStatus).toEqual({ ...published, ...(abort ? { abort } : {}) });
+    expect(publicReceiptEvidence(result.receipt, sale.guard).effectsStatus).toEqual({ ...published,
+      ...(sample.matched ? { minimumReceiveFailure: true } : {}) });
   });
 
   it("verifies failed SDK transaction response shapes", async () => {
@@ -338,8 +334,7 @@ describe("Sui chain receipt verifier", () => {
           ...transactionFixture().effects,
           status: failedStatus
         }
-      }),
-      "FailedTransaction"
+      })
     );
 
     const result = await verifyWith(client);
@@ -351,11 +346,7 @@ describe("Sui chain receipt verifier", () => {
     if (result.status !== "verified_failure") {
       throw new Error("failed transaction shape was not verified");
     }
-    expect(result.receipt.effectsStatus).toMatchObject({
-      success: false,
-      errorKind: "CommandArgumentError",
-      errorMessage: "Command argument error"
-    });
+    expect(result.receipt.effectsStatus).toEqual({ success: false, errorKind: "CommandArgumentError" });
   });
 
   it("records the verified outcome when an object type exceeds the optional detail schema", async () => {
@@ -457,7 +448,7 @@ describe("Sui chain receipt verifier", () => {
   });
 
   it("fails closed before lookup when the mainnet chain identifier is not verified", async () => {
-    const client = createClient(transactionFixture(), "Transaction", "wrong-chain");
+    const client = createClient(transactionFixture(), "wrong-chain");
 
     const result = await verifySuiChainReceipt(
       {

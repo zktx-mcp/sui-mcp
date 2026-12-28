@@ -108,19 +108,6 @@ if (fault === "source_identity_before") {
     return publish(...args);
   };
 }
-// An earlier-format closed delivery card that recorded no location. Closed
-// rows are immutable in SQLite, so the earlier content is supplied only where
-// the Settings store interprets that card; the stored row is unchanged.
-if (fault === "legacy_card_location_missing") {
-  const read = records.cards.get.bind(records.cards);
-  records.cards.get = (id) => {
-    const card = read(id), data = card?.state.data as { backupLocation?: unknown; download?: { localSave?: unknown } } | undefined;
-    if (card?.state.state !== "closed" || !data?.backupLocation) return card;
-    const { backupLocation: _location, ...rest } = data;
-    const { localSave: _save, ...download } = data.download ?? {};
-    return { ...card, state: { ...card.state, data: { ...rest, ...(data.download ? { download } : {}) } } };
-  };
-}
 if (fault === "saved_before") {
   const inspect = files.inspectDownloadPublication.bind(files);
   files.inspectDownloadPublication = async (...args) => {

@@ -332,9 +332,9 @@ export class CardStore {
       Math.max(0, Date.parse(record.state.expiresAt) - Date.parse(evaluatedAt)) : 0);
   }
   private stateSnapshot(state: CardRecord["state"], inputRemainingMs: number, pollAfterMs = WALLET_CONNECTION_POLL_SECONDS * 1000): CardSnapshot {
-    // Saved and closed cards from any version are returned in their public form
-    // after their bindings are validated; the saved card is not rewritten. The
-    // forbidden-field check applies to the saved data itself as well as the output.
+    // Saved and closed cards are returned as published after their bindings and
+    // public form are validated. The forbidden-field check applies to the saved
+    // data itself as well as the output.
     assertNoForbiddenMcpFields(state.data);
     const data = state.data === undefined ? undefined
       : state.kind === "review" && state.state === "closed" ? publicClosedReviewCard(state.data)

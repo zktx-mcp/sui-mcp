@@ -19,7 +19,7 @@ describe("pinned SDK API surface", () => {
     expect(typeof client.core.getChainIdentifier).toBe("function");
     expect(typeof client.core.simulateTransaction).toBe("function");
     expect(typeof client.core.listBalances).toBe("function");
-    expect(typeof client.core.getCoinMetadata).toBe("function");
+    expect(typeof client.stateService.getCoinInfo).toBe("function");
   });
 
   it("exposes DeepBook mainnet constants used by the generator", () => {

@@ -609,11 +609,9 @@ export class SettingsWorkflow {
             this.records.canReserveFileIO(operation.operationId) ? ["settings_store_backup" as const] : [])] : [])] : []
     } : undefined;
     if (storedDownload && !downloadExpiryPending) this.scheduleDownloadExpiry();
-    // The location verified and stored with the save (or, for an earlier
-    // format, with the closed card of the same save), never a recomputed path.
+    // The location verified and stored with the save, never a recomputed path.
+    const backupLocation = localSave?.location;
     const storedClosed = !currentOperation && record.state.state === "closed" && record.state.data !== undefined;
-    const savedLocation = storedDownload && !storedClosed ? this.records.savedBackupLocation(operation, storedDownload) : undefined;
-    const backupLocation = savedLocation?.status === "verified" ? savedLocation.location : undefined;
     const readingDownloadStatus = currentOperation && storedDownload !== undefined;
     const activeDelivery = storedDownload && !currentOperation && record.state.state !== "closed";
     const deliveryPending = storedDownload && (localSave?.status === "saving" || !downloadEnd &&
@@ -646,9 +644,6 @@ export class SettingsWorkflow {
       record = this.records.cards.get(record.state.cardId)!;
       return { record, data: settingsViewSchema.parse(record.state.data) };
     }
-    // A status read of a past save whose location cannot be shown describes
-    // only that recorded save; its read time stays separate from backupSavedAt.
-    if (savedLocation?.status === "unverified") return { record, data: this.records.limitedSaveView(operation, savedLocation) };
     return { record, data: settingsViewSchema.parse(data) };
   }
   async act(expected: CardRecord, action: SettingsAction): Promise<void> {

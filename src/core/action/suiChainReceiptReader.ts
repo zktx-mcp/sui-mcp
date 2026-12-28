@@ -4,7 +4,8 @@ import { normalizeCoinType, type CoinUnit } from "../read/coinMetadata.js";
 import { suiTransactionDigestSchema } from "../suiAddress.js";
 import { receiptPtbMermaid } from "./receiptPtbGraph.js";
 import {
-  receiptEffectsStatus,
+  observedEffectsStatus,
+  publicEffectsStatus,
   type ReviewedOutputGuard,
   isReceiptNotFoundError,
   objectTypesFromSdk,
@@ -15,6 +16,7 @@ import {
 import {
   SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE,
   type SuiChainReceiptEffectsStatus,
+  type SuiChainReceiptObservedStatus,
   type SuiChainReceiptIncludeField,
   type SuiChainReceiptPackageCall
 } from "./suiChainReceiptEvidence.js";
@@ -98,7 +100,6 @@ export type PublicChainReceipt = {
 
 export type PublicChainReceiptResult =
   | { status: "found"; receipt: PublicChainReceipt }
-  | { status: "observed"; txDigest: string; effectsStatus: SuiChainReceiptEffectsStatus; fetchedAt: string; detailStatus: "unavailable" }
   | { status: "invalid_digest" }
   | { status: "not_found" }
   | { status: "unavailable"; message: string };
@@ -164,14 +165,15 @@ export async function readPublicChainReceipt(
     try { guard = options.reviewedOutputGuard?.(digest.data, sender); }
     catch { /* Local review instructions are optional context for a verified chain failure. */ }
   }
-  const projected = projectPublicChainReceipt(result, digest.data, chainIdentifier, input.now, guard);
+  const projected = projectPublicChainReceipt(result, digest.data, chainIdentifier, input.now, { guard });
   if (projected.status !== "found" || !options.resolveCoinUnit) return projected;
   return { status: "found", receipt: { ...projected.receipt,
     balanceChanges: await withCoinDecimals(projected.receipt.balanceChanges, options.resolveCoinUnit) } };
 }
 
+// A caller that already read this response's effects passes that reading.
 export function projectPublicChainReceipt(result: SuiClientTypes.TransactionResult<ChainReceiptInclude>, digest: string,
-  chainIdentifier: string, now: Date, guard?: ReviewedOutputGuard): PublicChainReceiptResult {
+  chainIdentifier: string, now: Date, known: { observed?: SuiChainReceiptObservedStatus; guard?: ReviewedOutputGuard | undefined } = {}): PublicChainReceiptResult {
   const transaction = result.$kind === "Transaction" ? result.Transaction : result.FailedTransaction;
   const transactionData = transaction.transaction;
   const effects = transaction.effects;
@@ -180,7 +182,6 @@ export function projectPublicChainReceipt(result: SuiClientTypes.TransactionResu
   }
   if (!effects?.status || typeof effects.status.success !== "boolean") return { status: "unavailable", message: "Missing execution status." };
   if (result.$kind === "FailedTransaction" && effects.status.success) return { status: "unavailable", message: "Transaction status disagrees with its effects." };
-  const effectsStatus = receiptEffectsStatus(effects, digest, guard);
   const unavailableFields: string[] = [];
   function detail<T>(field: string, read: () => T | undefined): T | undefined {
     try {
@@ -190,10 +191,13 @@ export function projectPublicChainReceipt(result: SuiClientTypes.TransactionResu
     unavailableFields.push(field);
     return undefined;
   }
+  const sender = detail("sender", () => transactionData?.sender ? requireReceiptAddress(transactionData.sender, "Invalid sender.") : undefined);
+  const packageCalls = detail("packageCalls", () => transactionData && packageCallsFromTransaction(transactionData));
   const receipt: PublicChainReceipt = {
-    txDigest: digest, effectsStatus, chainIdentifier, fetchedAt: now.toISOString(),
-    sender: detail("sender", () => transactionData?.sender ? requireReceiptAddress(transactionData.sender, "Invalid sender.") : undefined),
-    packageCalls: detail("packageCalls", () => transactionData && packageCallsFromTransaction(transactionData)) ?? [],
+    txDigest: digest, effectsStatus: publicEffectsStatus(known.observed ?? observedEffectsStatus(effects, digest), digest, known.guard, packageCalls),
+    chainIdentifier, fetchedAt: now.toISOString(),
+    sender,
+    packageCalls: packageCalls ?? [],
     balanceChanges: detail("balanceChanges", () => transaction.balanceChanges?.flatMap((change, index) => {
       const row = detail("balanceChanges", () => balanceChangeFromSdk(change, index));
       return row ? [row] : [];

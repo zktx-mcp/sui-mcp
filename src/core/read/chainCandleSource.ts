@@ -1,4 +1,5 @@
-import { curatedChartCoinTypes } from "./deepbookRegistry.js";
+import { readSuiCoinMetadata } from "./coinMetadata.js";
+import { curatedChartCoinTypes, deepbookUnitForCoinType, PINNED_DEEPBOOK_COINS } from "./deepbookRegistry.js";
 import { bcs } from "@mysten/sui/bcs";
 import { DeepBookClient, mainnetPackageIds, mainnetPools } from "@mysten/deepbook-v3";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
@@ -206,11 +207,15 @@ export class ChainCandleSource {
     const markets: Map<string, { base: string; quote: string } | undefined> = poolId
       ? new Map([[id.parse(poolId), undefined]])
       : await this.registeredPools(signal);
-    const metadata = new Map<string, ReturnType<typeof this.rpc.core.getCoinMetadata>>();
+    const readCoin = async (coinType: string) => {
+      const registered = deepbookUnitForCoinType(coinType, PINNED_DEEPBOOK_COINS);
+      const read = await readSuiCoinMetadata(this.rpc, coinType, registered?.decimals, signal);
+      if (read.status !== "found" || !read.symbol) throw new MarketDiscoveryError("coin_metadata_unavailable");
+      return read;
+    };
+    const metadata = new Map<string, ReturnType<typeof readCoin>>();
     const coin = (coinType: string) => {
-      const call = metadata.get(coinType) ?? this.rpc.core.getCoinMetadata({ coinType, signal }).catch(() => {
-        throw new MarketDiscoveryError("coin_metadata_unavailable");
-      });
+      const call = metadata.get(coinType) ?? readCoin(coinType);
       metadata.set(coinType, call);
       return call;
     };
@@ -232,8 +237,7 @@ export class ChainCandleSource {
         if (registered && (registered.base !== base || registered.quote !== quote))
           throw new MarketDiscoveryError("pool_identity_mismatch");
         if (quote !== canonicalUsdc) return;
-        const [{ coinMetadata: b }, { coinMetadata: q }] = await Promise.all([coin(base), coin(quote)]);
-        if (!b?.symbol || !q?.symbol) throw new MarketDiscoveryError("coin_metadata_unavailable");
+        const [b, q] = await Promise.all([coin(base), coin(quote)]);
         signal.throwIfAborted();
         return {
           pool_id: address,
