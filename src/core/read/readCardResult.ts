@@ -42,8 +42,9 @@ export function projectReadCardResult(kind: CardKind, input: Record<string, unkn
     return item;
   });
   const receiptDisplay = receiptDisplaySchema.parse({ transactionDigest: facts.txDigest, pureInputs, ptbGraph });
-  const data = publicReceiptCardData({ status: "found", receipt: { ...facts, inputs: publicInputs },
-    uiDetails: { inputValues: "ui_only", ptbGraph: "ui_only" } }, facts.txDigest);
+  const data = { status: "found", receipt: { ...facts, inputs: publicInputs },
+    uiDetails: { inputValues: "ui_only", ptbGraph: "ui_only" } };
+  publishedReceipt.parse(data);
   assertNoForbiddenMcpFields(data);
   return { data, receiptDisplay };
 }

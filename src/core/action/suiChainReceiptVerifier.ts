@@ -1,25 +1,20 @@
 import { isEndpointAccessDenied, withRpcDeadline } from "../suiEndpoint.js";
 import { receiptObservationMessages } from "../session/transactionRequest.js";
-import { projectPublicChainReceipt, type PublicChainReceiptResult } from "./suiChainReceiptReader.js";
+import { publicChainReceipt, type FoundPublicChainReceipt } from "./suiChainReceiptReader.js";
 import { TransactionError, type SuiClientTypes } from "@mysten/sui/client";
 import { assertNoForbiddenMcpFields } from "./forbiddenFields.js";
 import {
   SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE,
-  type SuiChainReceiptAccountBalanceChange,
   type SuiChainReceiptIncludeField,
   type SuiChainReceiptObservation,
-  receiptDetailSchemas,
-  suiChainReceiptObservationSchema
+  suiChainReceiptReadingSchema
 } from "./suiChainReceiptEvidence.js";
-import { normalizeCoinType } from "../read/coinMetadata.js";
 import { parseSuiAddress, suiTransactionDigestSchema } from "../suiAddress.js";
 import {
-  observedEffectsStatus,
   isReceiptNotFoundError,
-  objectTypesFromSdk,
-  packageCallsFromTransaction,
-  receiptErrorMessage,
-  requireReceiptAddress
+  readReceiptResponse,
+  type ReceiptResponseFacts,
+  receiptErrorMessage
 } from "./suiChainReceiptMapping.js";
 
 type ChainReceiptInclude = { [Field in SuiChainReceiptIncludeField]: true };
@@ -70,14 +65,14 @@ export type SuiChainReceiptVerificationResult =
   | {
       status: "verified_success";
       receipt: SuiChainReceiptObservation;
-      display?: PublicChainReceiptResult;
+      display?: FoundPublicChainReceipt;
     }
   | {
       status: "verified_failure";
       failureReason: "chain_execution_failed";
       message: string;
       receipt: SuiChainReceiptObservation;
-      display?: PublicChainReceiptResult;
+      display?: FoundPublicChainReceipt;
     }
   | {
       status: "not_found" | "wait_timed_out" | "access_denied" | "source_unavailable" | "wrong_chain";
@@ -128,19 +123,10 @@ export async function verifySuiChainReceipt(
   }
 
   try {
-    const transaction = result.$kind === "Transaction" ? result.Transaction : result.FailedTransaction;
-    const receipt = createReceiptObservationFromTransaction({
-      transaction,
-      txDigest: parsedInput.txDigest,
-      reviewedTransactionDigest: parsedInput.reviewedTransactionDigest,
-      account: parsedInput.account,
-      chainIdentifier,
-      fetchedAt: parsedInput.now
-    });
-    if (result.$kind === "FailedTransaction" && receipt.effectsStatus.success) throw new Error("Transaction status disagrees with its effects.");
+    const facts = readReceiptResponse(result, parsedInput.txDigest);
+    const receipt = attemptReceiptObservation(facts, { ...parsedInput, chainIdentifier, fetchedAt: parsedInput.now });
     const display = options.includeDisplay
-      ? { display: projectPublicChainReceipt(result as SuiClientTypes.TransactionResult<ChainReceiptInclude & { events: true }>, parsedInput.txDigest, chainIdentifier, parsedInput.now,
-          { observed: receipt.effectsStatus }) }
+      ? { display: publicChainReceipt(facts, parsedInput.txDigest, chainIdentifier, parsedInput.now) }
       : {};
     if (!receipt.effectsStatus.success) {
       return {
@@ -188,8 +174,9 @@ function parseVerifierInput(input: VerifySuiChainReceiptInput):
   };
 }
 
-function createReceiptObservationFromTransaction(input: {
-  transaction: SuiClientTypes.Transaction<ChainReceiptInclude>;
+// Binds one verified response to the admitted attempt: its reviewed digest, its
+// sender and its account's own changes.
+function attemptReceiptObservation(facts: ReceiptResponseFacts, input: {
   txDigest: string;
   reviewedTransactionDigest: string;
   account: string;
@@ -199,33 +186,16 @@ function createReceiptObservationFromTransaction(input: {
   if (input.txDigest !== input.reviewedTransactionDigest) {
     throw new Error("Signed transaction digest does not match the reviewed transaction digest.");
   }
-  if (input.transaction.digest !== input.txDigest) {
-    throw new Error("Sui mainnet returned a transaction digest that does not match the signed digest.");
-  }
-  const transactionData = input.transaction.transaction;
-  if (!transactionData) {
+  if (!facts.transactionData) {
     throw new Error("Sui mainnet receipt is missing parsed transaction data.");
   }
-  const effects = input.transaction.effects;
-  if (!effects || typeof effects.status?.success !== "boolean") {
-    throw new Error("Sui mainnet receipt is missing transaction effects.");
+  if (!facts.sender) {
+    throw new Error("Sui mainnet receipt is missing a valid sender.");
   }
-  if (effects.transactionDigest !== input.txDigest) {
-    throw new Error("Sui mainnet receipt effects digest does not match the signed digest.");
-  }
-  const sender = requireReceiptAddress(transactionData.sender, "Sui mainnet receipt is missing a valid sender.");
-  if (sender !== input.account) {
+  if (facts.sender !== input.account) {
     throw new Error("Sui mainnet receipt sender does not match the reviewed account.");
   }
-  const optional = <T>(read: () => T): T | undefined => {
-    try { return read(); } catch { return undefined; }
-  };
-  const packageCalls = optional(() => receiptDetailSchemas.packageCalls.parse(packageCallsFromTransaction(transactionData)));
-  const accountBalanceChanges = input.transaction.balanceChanges && optional(() => receiptDetailSchemas.accountBalanceChanges.parse(accountBalanceChangesFromSdk(input.transaction.balanceChanges, input.account)));
-  const objectTypes = input.transaction.objectTypes && optional(() => receiptDetailSchemas.objectTypes.parse(objectTypesFromSdk(input.transaction.objectTypes)));
-  const receipt = {
-    ...(packageCalls && accountBalanceChanges && objectTypes ? { kind: "sui_chain_receipt_v1" as const } :
-      { kind: "sui_chain_receipt_outcome_v2" as const, detailStatus: "incomplete" as const }),
+  const { packageCalls, accountBalanceChanges, objectTypes, ...verified } = suiChainReceiptReadingSchema.parse({
     source: {
       method: "client.core.getTransaction",
       network: "sui:mainnet",
@@ -234,35 +204,26 @@ function createReceiptObservationFromTransaction(input: {
       include: [...SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE]
     },
     txDigest: input.txDigest,
-    sender,
-    effectsStatus: observedEffectsStatus(effects, input.txDigest),
-    ...(packageCalls && { packageCalls }), ...(accountBalanceChanges && { accountBalanceChanges }), ...(objectTypes && { objectTypes })
-  };
-  const parsed = suiChainReceiptObservationSchema.parse(receipt);
-  assertNoForbiddenMcpFields(parsed);
-  return parsed;
+    sender: facts.sender,
+    effectsStatus: facts.effectsStatus,
+    packageCalls: facts.packageCalls,
+    accountBalanceChanges: accountChanges(facts, input.account),
+    objectTypes: facts.objectTypes
+  });
+  const receipt: SuiChainReceiptObservation = packageCalls && accountBalanceChanges && objectTypes
+    ? { kind: "sui_chain_receipt_v1", ...verified, packageCalls, accountBalanceChanges, objectTypes }
+    : { kind: "sui_chain_receipt_outcome_v2", detailStatus: "incomplete", ...verified,
+        ...(packageCalls && { packageCalls }), ...(accountBalanceChanges && { accountBalanceChanges }), ...(objectTypes && { objectTypes }) };
+  assertNoForbiddenMcpFields(receipt);
+  return receipt;
 }
 
-function accountBalanceChangesFromSdk(
-  balanceChanges: SuiClientTypes.BalanceChange[],
-  account: string
-): SuiChainReceiptAccountBalanceChange[] {
-  return balanceChanges.flatMap((change, index) => {
-    const address = requireReceiptAddress(
-      change.address,
-      "Sui mainnet receipt contains a balance change with an invalid address."
-    );
-    if (address !== account) {
-      return [];
-    }
-    const amount = BigInt(change.amount);
-    return [{
-      index,
-      coinType: normalizeCoinType(change.coinType),
-      amountRaw: amount.toString(),
-      direction: amount > 0n ? "increase" : amount < 0n ? "decrease" : "zero"
-    }];
-  });
+// A row without a readable owner could belong to this account, so its list is
+// unavailable. Another account's unreadable amount says nothing about it.
+function accountChanges(facts: ReceiptResponseFacts, account: string) {
+  if (!facts.balanceRows || facts.balanceRows.some(row => row.address === undefined)) return undefined;
+  const own = facts.balanceRows.filter(row => row.address === account).map(row => row.change);
+  return own.includes(undefined) ? undefined : own;
 }
 
 function verificationFailed(message: string): SuiChainReceiptVerificationResult {

@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { Buffer } from "node:buffer";
 import { MIST_PER_SUI, SUI_DECIMALS } from "@mysten/sui/utils";
 import { z } from "zod";
@@ -22,15 +21,8 @@ export const externalActivityGasCostFactSchema = z.object({
 
 export const detailFieldNames = ["moveCalls","balanceChanges","objectChanges","events"] as const;
 type DetailField = typeof detailFieldNames[number];
-export type PartialFieldReason = "not_returned" | "source_truncated" | "unreadable_rows" | "truncated_and_unreadable" | "conflicting_observations";
-const fieldReason = z.enum(["not_returned","source_truncated","unreadable_rows","truncated_and_unreadable","conflicting_observations"]);
-const identifiedField = z.enum(["moveCalls", "events", "objectChanges"]);
-const rowConflict = z.object({
-  field: identifiedField,
-  id: z.string().min(1),
-  property: z.enum(["sender", "package", "module", "eventType", "inputType", "outputType"]).optional()
-}).strict();
-type RowConflict = z.infer<typeof rowConflict>;
+export type PartialFieldReason = "not_returned" | "source_truncated" | "unreadable_rows" | "truncated_and_unreadable";
+const fieldReason = z.enum(["not_returned","source_truncated","unreadable_rows","truncated_and_unreadable"]);
 export const externalActivityTransactionDetailSchema = z.object({
   transactionKind: z.string().optional(),
   moveCalls: z.array(z.object({
@@ -81,28 +73,13 @@ export const externalActivityTransactionDetailSchema = z.object({
   }).strict().optional(),
   accountBalanceScope: z.string().optional(),
   partialReasons: z.partialRecord(z.enum(detailFieldNames), fieldReason).optional(),
-  rowConflicts: z.array(rowConflict).optional(),
-  observedFullLists: z.array(identifiedField).optional(),
-  conflictingFields: z.array(z.enum([...detailFieldNames, "gas", "executionError", "transactionKind"])).optional(),
   truncation: z.object({
     moveCalls: z.boolean(),
     balanceChanges: z.boolean(),
     objectChanges: z.boolean(),
     events: z.boolean()
   }).strict()
-}).strict().superRefine((detail, ctx) => {
-  for (const conflict of detail.rowConflicts ?? []) {
-    const rows = conflict.field === "events" ? detail.events.filter(r => r.sequenceNumber === conflict.id)
-      : conflict.field === "objectChanges" ? detail.objectChanges.filter(r => r.objectId + "/" + r.changeKind === conflict.id)
-      : detail.moveCalls.filter(r => String(r.commandIndex) === conflict.id);
-    const optional = conflict.field === "events" ? ["eventType", "package", "sender", "module"]
-      : conflict.field === "objectChanges" ? ["inputType", "outputType"] : [];
-    if (!detail.truncation[conflict.field] || !detail.conflictingFields?.includes(conflict.field) ||
-        (conflict.property ? !optional.includes(conflict.property) || rows.some(r => Object.hasOwn(r, conflict.property!)) : rows.length > 0)) {
-      ctx.addIssue({ code: "custom", message: "A conflicting activity fact cannot be asserted as observed." });
-    }
-  }
-});
+}).strict();
 
 export const externalActivityTransactionCompactFactsSchema = z.object({
   balanceChangeScope: z.enum(["transaction", "requested_account"]),
@@ -203,7 +180,7 @@ export function externalActivityTransactionDetailsReferenceOnlyAccount(
 //   empty message: the text was withheld, so the field asserts nothing. An
 //   empty message never comes from a source (the GraphQL mapping omits
 //   `executionError` without text), it is never longer than the original, and
-//   a merge treats it as a missing observation rather than as conflicting text.
+//   a merge treats it as text the reading did not return.
 // The message field stays because the existing shapes require it.
 export const PUBLIC_EXECUTION_ERROR_MESSAGE = "The source reported an execution error. Its text is not shown.";
 const WITHHELD_EXECUTION_ERROR_MESSAGE = "";
@@ -218,19 +195,6 @@ export function publicActivityDetail(details: ExternalActivityTransactionDetail)
 export function withheldSourceTextActivityDetail(details: ExternalActivityTransactionDetail): ExternalActivityTransactionDetail {
   if (details.executionError === undefined || details.executionError.message === WITHHELD_EXECUTION_ERROR_MESSAGE) return details;
   return { ...details, executionError: { ...details.executionError, message: WITHHELD_EXECUTION_ERROR_MESSAGE } };
-}
-
-// Merge input for one execution error: a withheld message is not an
-// observation of the text, so it neither conflicts with nor replaces text a
-// source returned. Every structured field is compared as observed.
-function combineExecutionErrors(left: NonNullable<ExternalActivityTransactionDetail["executionError"]>,
-  right: NonNullable<ExternalActivityTransactionDetail["executionError"]>): ExternalActivityTransactionDetail["executionError"] {
-  const withheld = (message: string) => message === WITHHELD_EXECUTION_ERROR_MESSAGE;
-  const { message: leftMessage, ...leftFacts } = left, { message: rightMessage, ...rightFacts } = right;
-  const facts = combineProperties<object>(leftFacts, rightFacts);
-  if (!facts) return undefined;
-  if (!withheld(leftMessage) && !withheld(rightMessage) && leftMessage !== rightMessage) return undefined;
-  return { ...facts, message: withheld(leftMessage) ? rightMessage : leftMessage } as ExternalActivityTransactionDetail["executionError"];
 }
 
 export function compactExternalActivityTransactionDetails(
@@ -356,62 +320,13 @@ function addressMatches(candidate: string | undefined, account: string): candida
   return normalized !== undefined && normalized === account;
 }
 
-// Optional fields describe observations. Different defined values on the same
-// immutable fact are a conflict; a missing field can be filled by a later read.
-function combineProperties<T extends object>(left: T, right: T, position?: keyof T): T | undefined {
-  const merged = { ...left };
-  for (const key of Object.keys(right) as (keyof T)[]) {
-    const value = right[key];
-    if (key === position || value === undefined) continue;
-    if (merged[key] !== undefined && !isDeepStrictEqual(merged[key], value)) return undefined;
-    merged[key] = value;
-  }
-  return merged;
-}
-
-function combineIdentifiedRows<T extends object>(
-  left: T[], right: T[], leftFull: boolean, rightFull: boolean, field: RowConflict["field"],
-  conflicts: RowConflict[], key: (row: T) => string, ignore?: keyof T
-): T[] {
-  const rows = new Map<string, T>(), priorIds = new Set<string>();
-  const nextIds = new Set<string>();
-  const excluded = new Set(conflicts.filter(c => c.field === field && !c.property).map(c => c.id));
-  function exclude(id: string) {
-    if (!excluded.has(id)) conflicts.push({ field, id });
-    excluded.add(id);
-  }
-  for (const row of left) {
-    const id = key(row);
-    if (priorIds.has(id)) exclude(id);
-    priorIds.add(id);
-    rows.set(id, { ...row });
-  }
-  for (const row of right) {
-    const id = key(row);
-    if (nextIds.has(id) || leftFull && !priorIds.has(id)) exclude(id);
-    nextIds.add(id);
-    const combined = rows.get(id);
-    if (!combined) { rows.set(id, { ...row }); continue; }
-    for (const property of Object.keys(row) as (keyof T)[]) {
-      if (property === ignore || row[property] === undefined) continue;
-      if (combined[property] === undefined || isDeepStrictEqual(combined[property], row[property])) {
-        combined[property] = row[property];
-      } else if (field === "moveCalls") {
-        // A Move target requires all of its components.
-        exclude(id);
-      } else {
-        conflicts.push({ field, id, property: property as RowConflict["property"] });
-      }
-    }
-  }
-  if (rightFull) for (const id of priorIds) if (!nextIds.has(id)) exclude(id);
-  for (const conflict of conflicts) {
-    if (conflict.field !== field) continue;
-    const row = rows.get(conflict.id);
-    if (row && conflict.property) delete row[conflict.property as keyof T];
-    else rows.delete(conflict.id);
-  }
-  return Array.from(rows.values());
+// Rows of one identified list. The base reading's rows and values are used as
+// returned. The other reading fills only what the base lacks: an optional value,
+// or a row that a partial base did not list.
+function fillIdentifiedRows<T extends object>(base: T[], basePartial: boolean, other: T[], key: (row: T) => string): T[] {
+  const listed = new Set(base.map(key)), others = new Map(other.map(row => [key(row), row]));
+  const filled = base.map(row => ({ ...others.get(key(row)), ...row }));
+  return basePartial ? [...filled, ...other.filter(row => !listed.has(key(row)))] : filled;
 }
 
 // The reading whose balance list is stored, with its own rows, positions and
@@ -426,53 +341,34 @@ function selectBalanceReading(
   return keepPrior ? prior : next;
 }
 
+// One stored detail from two readings of the same finalized transaction. The
+// ledger decides its facts, so readings differ only in what they returned. The
+// later reading is the base, except where it is partial and the earlier one is
+// complete. A value it did not return stays as already stored.
 export function mergeActivityDetails(prior: ExternalActivityTransactionDetail, next: ExternalActivityTransactionDetail): ExternalActivityTransactionDetail {
   const balances = selectBalanceReading(prior, next), balanceReason = balances.partialReasons?.balanceChanges;
-  const merged = { ...prior, ...next, balanceChanges: balances.balanceChanges,
-    truncation: { ...next.truncation, balanceChanges: balances.truncation.balanceChanges } };
   const reasons: Partial<Record<DetailField, PartialFieldReason>> = balanceReason ? { balanceChanges: balanceReason } : {};
-  const conflicts = new Set([...(prior.conflictingFields ?? []), ...(next.conflictingFields ?? [])]);
-  conflicts.delete("balanceChanges");
-  const evidence = [...(prior.rowConflicts ?? []), ...(next.rowConflicts ?? [])];
-  const fullLists = new Set([...(prior.observedFullLists ?? []), ...(next.observedFullLists ?? [])]);
-  for (const field of identifiedField.options) {
-    const leftComplete = !prior.truncation[field], rightComplete = !next.truncation[field];
-    const leftFull = leftComplete || !!prior.observedFullLists?.includes(field);
-    const rightFull = rightComplete || !!next.observedFullLists?.includes(field);
-    let rows: object[];
-    switch (field) {
-      case "moveCalls": rows = combineIdentifiedRows(prior.moveCalls, next.moveCalls, leftFull, rightFull, field, evidence, r => String(r.commandIndex)); break;
-      case "events": rows = combineIdentifiedRows(prior.events, next.events, leftFull, rightFull, field, evidence, r => r.sequenceNumber); break;
-      case "objectChanges": rows = combineIdentifiedRows(prior.objectChanges, next.objectChanges, leftFull, rightFull, field, evidence, r => r.objectId + "/" + r.changeKind, "index"); break;
-    }
-    if (evidence.some(c => c.field === field)) conflicts.add(field);
-    Object.assign(merged, { [field]: rows });
-    if (conflicts.has(field)) {
-      if (leftFull || rightFull) fullLists.add(field);
-      merged.truncation[field] = true;
-      reasons[field] = "conflicting_observations";
-    } else {
-      merged.truncation[field] = !leftComplete && !rightComplete;
-      // A field one observation did return is no longer one that was not returned.
-      const given = merged.truncation[field] ? [next.partialReasons?.[field], prior.partialReasons?.[field]].filter(r => r !== undefined) : [];
-      const reason = given.find(r => r !== "not_returned") ?? given[0];
-      if (reason) reasons[field] = reason;
-    }
+  const truncation = { ...next.truncation, balanceChanges: balances.truncation.balanceChanges };
+  function rows<T extends object>(field: Exclude<DetailField, "balanceChanges">,
+    list: (detail: ExternalActivityTransactionDetail) => T[], key: (row: T) => string): T[] {
+    const [base, other] = next.truncation[field] && !prior.truncation[field] ? [prior, next] : [next, prior];
+    truncation[field] = base.truncation[field];
+    // A field one reading did return is no longer one that was not returned.
+    const given = truncation[field] ? [next.partialReasons?.[field], prior.partialReasons?.[field]].filter(r => r !== undefined) : [];
+    const reason = given.find(r => r !== "not_returned") ?? given[0];
+    if (reason) reasons[field] = reason;
+    return fillIdentifiedRows(list(base), truncation[field], list(other), key);
   }
-  for (const field of ["gas", "executionError"] as const) {
-    const left = prior[field], right = next[field];
-    const value = left && right ? field === "executionError" ? combineExecutionErrors(prior.executionError!, next.executionError!)
-      : combineProperties<object>(left, right) : left ?? right;
-    if (left && right && !value) conflicts.add(field);
-    if (conflicts.has(field)) delete merged[field];
-    else if (value) Object.assign(merged, { [field]: value });
+  const merged: ExternalActivityTransactionDetail = { ...prior, ...next, truncation,
+    moveCalls: rows("moveCalls", detail => detail.moveCalls, row => String(row.commandIndex)),
+    balanceChanges: balances.balanceChanges,
+    objectChanges: rows("objectChanges", detail => detail.objectChanges, row => row.objectId + "/" + row.changeKind),
+    events: rows("events", detail => detail.events, row => row.sequenceNumber) };
+  if (prior.gas && next.gas) merged.gas = { ...prior.gas, ...next.gas };
+  if (prior.executionError && next.executionError) {
+    const { message } = next.executionError.message === WITHHELD_EXECUTION_ERROR_MESSAGE ? prior.executionError : next.executionError;
+    merged.executionError = { ...prior.executionError, ...next.executionError, message };
   }
-  if (prior.transactionKind && next.transactionKind && prior.transactionKind !== next.transactionKind) conflicts.add("transactionKind");
-  if (conflicts.has("transactionKind")) delete merged.transactionKind;
-  else if (prior.transactionKind) merged.transactionKind = prior.transactionKind;
   if (Object.keys(reasons).length) merged.partialReasons = reasons; else delete merged.partialReasons;
-  if (evidence.length) merged.rowConflicts = [...new Map(evidence.map(c => [JSON.stringify([c.field,c.id,c.property]),c])).values()];
-  if (fullLists.size) merged.observedFullLists = [...fullLists];
-  if (conflicts.size) merged.conflictingFields = [...conflicts].sort(); else delete merged.conflictingFields;
   return merged;
 }

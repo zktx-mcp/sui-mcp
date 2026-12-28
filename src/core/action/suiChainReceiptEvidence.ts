@@ -135,8 +135,6 @@ const receiptShape = z.object({
   objectTypes: z.record(suiAddressStringSchema, z.string().min(1).max(512))
 }).strict();
 
-export const receiptDetailSchemas = receiptShape.shape;
-
 // A complete receipt keeps the full v1 contract. A verified outcome can also be
 // recorded when optional on-chain detail was absent or malformed. The stored and
 // public receipts have the same facts and differ only in their effects status.
@@ -155,6 +153,16 @@ function receiptKinds<Status extends z.ZodType>(effectsStatus: Status) {
 
 export const suiChainReceiptObservationSchema = receiptKinds(suiChainReceiptObservedStatusSchema);
 export const suiChainReceiptEvidenceSchema = receiptKinds(suiChainReceiptEffectsStatusSchema);
+
+// Validates one fresh reading once, before its kind is known. Required fields
+// throw. Optional detail that is absent or malformed becomes undefined, which
+// decides between the two kinds above.
+export const suiChainReceiptReadingSchema = receiptShape.omit({ kind: true }).extend({
+  effectsStatus: suiChainReceiptObservedStatusSchema,
+  packageCalls: receiptShape.shape.packageCalls.optional().catch(undefined),
+  accountBalanceChanges: receiptShape.shape.accountBalanceChanges.optional().catch(undefined),
+  objectTypes: receiptShape.shape.objectTypes.optional().catch(undefined)
+});
 
 export type SuiChainReceiptObservation = z.infer<typeof suiChainReceiptObservationSchema>;
 export type SuiChainReceiptObservedStatus = SuiChainReceiptObservation["effectsStatus"];

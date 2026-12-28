@@ -267,6 +267,24 @@ describe("Sui chain receipt verifier", () => {
     expect(JSON.stringify(result.receipt.accountBalanceChanges)).not.toContain(otherAccount);
   });
 
+  it("keeps the reviewed account's changes when only another account's amount is unreadable", async () => {
+    const own = { address: account, coinType: "0x2::sui::SUI", amount: "-1000" };
+    const readBoth = (balanceChanges: SuiClientTypes.BalanceChange[]) => verifySuiChainReceipt(
+      { client: createClient(transactionFixture({ balanceChanges })), network: "mainnet", expectedChainIdentifier: "mainnet-chain", includeDisplay: true },
+      { txDigest: digest, reviewedTransactionDigest: digest, account, now });
+    const change = { index: 0, coinType: normalizedSuiCoinType, amountRaw: "-1000", direction: "decrease" };
+    // The public receipt names the list as incomplete in both cases.
+    const display = { status: "found", receipt: { txDigest: digest, balanceChanges: [{ address: account, ...change }],
+      unavailableFields: expect.arrayContaining(["balanceChanges"]) } };
+
+    expect(await readBoth([own, { ...own, address: otherAccount, amount: "unreadable" }])).toMatchObject({ status: "verified_success",
+      receipt: { kind: "sui_chain_receipt_v1", accountBalanceChanges: [change] }, display });
+    // A row without a readable owner could be this account's own change.
+    const unattributed = await readBoth([own, { ...own, address: "unreadable" }]);
+    expect(unattributed).toMatchObject({ status: "verified_success", receipt: { kind: "sui_chain_receipt_outcome_v2", detailStatus: "incomplete" }, display });
+    expect(unattributed).not.toHaveProperty("receipt.accountBalanceChanges");
+  });
+
   it("verifies failed effects without keeping the SDK's free text", async () => {
     const failedStatus = {
       success: false,

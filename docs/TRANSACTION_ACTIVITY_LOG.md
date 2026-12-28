@@ -98,9 +98,8 @@ summaries, `analysis.failures` and local-data backup exports do not publish it.
 In reads, `executionError.message` is the neutral product message "The source
 reported an execution error. Its text is not shown." In a backup export it is
 withheld as an empty string, so a restored record never holds product text as
-if the source had said it. When a restored record is observed again, a withheld
-message neither conflicts with nor replaces the source text; two different
-source texts, or different structured facts, are still recorded as a conflict.
+if the source had said it. When a restored record is observed again, the
+returned source text fills the withheld message.
 The structured fields beside it (abort code, identifier, location, package,
 module and function) are returned as observed. Failures in `analysis.failures`
 are therefore grouped by those structured fields. Restored records are read
@@ -151,11 +150,11 @@ If `requestedAccount.balanceChangeCompleteness` or a row-level `requestedAccount
 
 Inspect responses and stored-summary rows can expose a derived `compact` view when full or stored details are available.
 
-Stored `transactionCount` counts distinct digests per account. `relationshipCounts` counts distinct digests within each relationship. `relationshipObservationCounts` counts scan observations, including repeated reads of the same digest. A transaction observed as both sent and affected is one transaction and contributes once to each relationship. Conflicting checkpoint, timestamp or sender observations leave that field unconfirmed across subsequent reads and backup replacement.
+Stored `transactionCount` counts distinct digests per account. `relationshipCounts` counts distinct digests within each relationship. `relationshipObservationCounts` counts scan observations, including repeated reads of the same digest. A transaction observed as both sent and affected is one transaction and contributes once to each relationship. A later reading that lacks the checkpoint, timestamp, sender or status leaves the stored value in place.
 
 A digest returned more than once in one page is one transaction. It adds its amounts once in the answer and is stored once. The answer uses the first of those rows. Storage checks each row on its own. The scan counts the extra rows in `skippedReasons.repeatedDigest`.
 
-Reading a stored transaction again never adds its balance changes again. The ledger decides what a transaction changed. One reading's own list is stored: a complete reading replaces the stored list, a partial reading does not replace a complete list, and the longer of two partial lists stays. Lists are never added together.
+Reading a stored transaction again never adds its balance changes again. The ledger decides what a transaction changed. One reading's own list is stored: a complete reading replaces the stored list, a partial reading does not replace a complete list, and the longer of two partial lists stays. Balance lists are never added together. Move calls, object changes and events have their own identities: a complete list stays complete, and two partial lists together name every row either one returned while the list stays partial.
 
 Activity summary responses expose `transactionDetailAvailability` for the returned `transactions` rows. `transactions[].transactionContext`, `transactions[].compact`, and `transactions[].details` are listed in `userAnswerUse.answerFields` only when every returned transaction row has details. Mixed rows must be described from `transactionDetailAvailability` and row-specific fields, not as an all-row detail guarantee.
 

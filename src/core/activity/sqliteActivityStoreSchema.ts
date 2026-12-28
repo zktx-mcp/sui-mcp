@@ -189,8 +189,6 @@ const CURRENT_SCHEMA_SQL = `
       checkpoint TEXT,
       timestamp TEXT,
       status TEXT NOT NULL CHECK (status IN ('success', 'failure', 'unknown')),
-      metadata_conflicts INTEGER NOT NULL DEFAULT 0 CHECK(metadata_conflicts BETWEEN 0 AND 7),
-      status_conflict INTEGER NOT NULL DEFAULT 0 CHECK(status_conflict IN (0,1)),
       known_sender_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
       first_scan_id TEXT NOT NULL REFERENCES external_activity_scans(scan_id) ON DELETE RESTRICT,
       last_scan_id TEXT NOT NULL REFERENCES external_activity_scans(scan_id) ON DELETE RESTRICT,

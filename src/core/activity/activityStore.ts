@@ -143,7 +143,6 @@ export type ExternalActivityScanRecord = {
 };
 
 export type ExternalActivityTransactionRecord = {
-  conflictingMetadata?: ("checkpoint" | "timestamp" | "knownSender")[];
   lastObservationDetail?: "available" | "missing" | "size_limit";
   observationCount?: number;
   compact?: import("./transactionActivityDetails.js").ExternalActivityTransactionCompactFacts | undefined;

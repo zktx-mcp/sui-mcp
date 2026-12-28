@@ -110,7 +110,6 @@ export type ExternalActivityTransactionRow = {
   relationship: string;
   checkpoint: string | null;
   timestamp: string | null;
-  metadata_conflicts: number;
   status: string;
   known_sender_account_id: number | null;
   first_scan_id: string;
@@ -397,8 +396,6 @@ export function externalActivityScanFromRow(row: ExternalActivityScanRow): Exter
 
 export function externalActivityTransactionFromRow(row: ExternalActivityTransactionRow): ExternalActivityTransactionRecord {
   return {
-    ...(row.metadata_conflicts ? { conflictingMetadata: (["checkpoint","timestamp","knownSender"] as const)
-      .filter((_, index) => (row.metadata_conflicts & (1 << index)) !== 0) } : {}),
     accountId: row.account_id,
     account: asString(row.account),
     digest: asString(row.digest),

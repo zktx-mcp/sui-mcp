@@ -159,8 +159,6 @@ const externalActivityTransactionRowSchema: z.ZodType<ExternalActivityTransactio
   relationship: z.enum(["affected", "sent"]),
   checkpoint: nullableString,
   timestamp: isoTimestamp.nullable(),
-  metadata_conflicts: z.number().int().min(0).max(7),
-  status_conflict: z.union([z.literal(0), z.literal(1)]),
   status: z.enum(["success", "failure", "unknown"]),
   known_sender_account_id: z.number().int().positive().nullable(),
   first_scan_id: z.string().min(1),
@@ -410,9 +408,6 @@ function validatePayloadSemantics(
     if (!suiAccountIds.has(row.account_id) || scanOwners.get(row.first_scan_id) !== row.account_id || scanOwners.get(row.last_scan_id) !== row.account_id) {
       throw invalidBackup("invalid_external_activity_transaction_reference");
     }
-    if ((row.metadata_conflicts & 1 && row.checkpoint !== null) || (row.metadata_conflicts & 2 && row.timestamp !== null) ||
-        (row.metadata_conflicts & 4 && row.known_sender_account_id !== null)) throw invalidBackup("inconsistent_activity_metadata");
-    if (row.status_conflict && row.status !== "unknown") throw invalidBackup("inconsistent_activity_status");
     if (row.known_sender_account_id !== null && !suiAccountIds.has(row.known_sender_account_id)) {
       throw invalidBackup("invalid_external_activity_sender_reference");
     }
@@ -581,7 +576,7 @@ function validateAccountDetail(row: ExternalActivityTransactionExportRow, accoun
 // Export only: a stored activity detail leaves without the provider's
 // execution error text. A backup is restored and later merged with live reads,
 // so it carries the withheld form, not the public read wording: restored text
-// must never become a second, conflicting observation of the source. The
+// must never stand as text the source returned. The
 // withheld form is never longer than the stored one, so a record accepted at
 // the size limit stays exportable. Bytes are kept when nothing changes.
 function withheldActivityDetailJson(value: string | null): string | null {

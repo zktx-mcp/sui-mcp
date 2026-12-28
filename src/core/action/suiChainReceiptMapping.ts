@@ -2,15 +2,68 @@ import { TransactionError } from "@mysten/sui/client";
 import { bcs } from "@mysten/sui/bcs";
 import type { SuiClientTypes } from "@mysten/sui/client";
 import { parseSuiAddress } from "../suiAddress.js";
-import type { SuiChainReceiptEffectsStatus, SuiChainReceiptEvidence, SuiChainReceiptObservation,
-  SuiChainReceiptObservedStatus, SuiChainReceiptPackageCall } from "./suiChainReceiptEvidence.js";
+import { normalizeCoinType } from "../read/coinMetadata.js";
+import type { SuiChainReceiptAccountBalanceChange, SuiChainReceiptEffectsStatus, SuiChainReceiptEvidence, SuiChainReceiptIncludeField,
+  SuiChainReceiptObservation, SuiChainReceiptObservedStatus, SuiChainReceiptPackageCall } from "./suiChainReceiptEvidence.js";
 
-// Shared, pure mappers from the SDK getTransaction result to chain-receipt facts.
-// Both the session-bound verifier (suiChainReceiptVerifier.ts) and the public
-// receipt reader (suiChainReceiptReader.ts) use these so the effects-status,
-// Move-call, and object-type shapes are mapped in one place. Balance changes are
-// not here because the verifier filters them to the reviewed account while the
-// public reader keeps them all, so each owns its own balance mapper.
+// The one reading of an SDK getTransaction response. The attempt verifier
+// (suiChainReceiptVerifier.ts) and the public receipt (suiChainReceiptReader.ts)
+// both take their facts from it. Each then applies its own scope: the verifier
+// keeps the reviewed account's changes, the public receipt keeps every address.
+type ReceiptInclude = { [Field in SuiChainReceiptIncludeField]: true };
+
+// `address` is absent when the row does not name a readable owner. `change` is
+// absent when its owner is known but its amount or coin type is unreadable.
+type ReceiptBalanceRow = { address?: string; change?: SuiChainReceiptAccountBalanceChange };
+
+export type ReceiptResponseFacts = {
+  effectsStatus: SuiChainReceiptObservedStatus;
+  gasUsed: SuiClientTypes.GasCostSummary | undefined;
+  transactionData: SuiClientTypes.TransactionData | undefined;
+  events: readonly SuiClientTypes.Event[] | undefined;
+  sender: string | undefined;
+  packageCalls: SuiChainReceiptPackageCall[] | undefined;
+  balanceRows: ReceiptBalanceRow[] | undefined;
+  objectTypes: Record<string, string> | undefined;
+};
+
+// Throws unless the response and its effects belong to `digest` and state one
+// execution status. Every other field is optional: absent or unreadable detail
+// stays undefined and never invalidates the verified effects.
+export function readReceiptResponse(result: SuiClientTypes.TransactionResult<ReceiptInclude>, digest: string): ReceiptResponseFacts {
+  const transaction = result.$kind === "Transaction" ? result.Transaction : result.FailedTransaction;
+  const effects = transaction.effects, transactionData = transaction.transaction ?? undefined;
+  if (transaction.digest !== digest || effects?.transactionDigest !== digest) {
+    throw new Error("The transaction and effects must match the requested receipt digest.");
+  }
+  if (typeof effects.status?.success !== "boolean") throw new Error("Missing execution status.");
+  if (result.$kind === "FailedTransaction" && effects.status.success) throw new Error("Transaction status disagrees with its effects.");
+  return {
+    effectsStatus: observedEffectsStatus(effects, digest),
+    gasUsed: effects.gasUsed ?? undefined,
+    transactionData,
+    // Present only when the caller requested events.
+    events: transaction.events as readonly SuiClientTypes.Event[] | undefined,
+    sender: readable(() => transactionData?.sender ? parseSuiAddress(transactionData.sender) : undefined),
+    packageCalls: readable(() => transactionData && packageCallsFromTransaction(transactionData)),
+    balanceRows: readable(() => transaction.balanceChanges?.map(balanceRowFromSdk)),
+    objectTypes: readable(() => transaction.objectTypes && objectTypesFromSdk(transaction.objectTypes))
+  };
+}
+
+export function readable<T>(read: () => T | undefined): T | undefined {
+  try { return read(); } catch { return undefined; }
+}
+
+function balanceRowFromSdk(row: SuiClientTypes.BalanceChange, index: number): ReceiptBalanceRow {
+  const address = readable(() => parseSuiAddress(row.address));
+  const change = readable((): SuiChainReceiptAccountBalanceChange => {
+    const amount = BigInt(row.amount);
+    return { index, coinType: normalizeCoinType(row.coinType), amountRaw: amount.toString(),
+      direction: amount > 0n ? "increase" : amount < 0n ? "decrease" : "zero" };
+  });
+  return { ...(address === undefined ? {} : { address }), ...(change === undefined ? {} : { change }) };
+}
 
 // The minimum receive condition frozen in one approved review: the failure of
 // the command that takes the minimum from the swap output, and the abort the
@@ -40,7 +93,7 @@ export function missedReviewedMinimum(guard: ReviewedOutputGuard | undefined, di
 }
 
 // Reads execution facts only. It takes no reviewed condition and names no cause.
-export function observedEffectsStatus(effects: SuiClientTypes.TransactionEffects, digest: string): SuiChainReceiptObservedStatus {
+function observedEffectsStatus(effects: SuiClientTypes.TransactionEffects, digest: string): SuiChainReceiptObservedStatus {
   if (effects.status.success) return { success: true };
   const error = effects.status.error;
   const sdkKind = typeof error === "object" && error !== null && typeof error.$kind === "string" ? error.$kind.slice(0, 200) : undefined;
@@ -105,7 +158,7 @@ export function packageCallsFromTransaction(
   });
 }
 
-export function objectTypesFromSdk(objectTypes: Record<string, string>): Record<string, string> {
+function objectTypesFromSdk(objectTypes: Record<string, string>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(objectTypes).map(([objectId, objectType]) => {
       const normalizedObjectId = parseSuiAddress(objectId);
@@ -115,23 +168,6 @@ export function objectTypesFromSdk(objectTypes: Record<string, string>): Record<
       return [normalizedObjectId, objectType];
     })
   );
-}
-
-// Fail-closed address parsing for receipt facts. Both the verifier and the
-// public reader turn a raw chain address into a receipt address ONLY through
-// this helper, so neither path can silently drop or null out a balance-change
-// address or sender when the SDK payload is not the expected shape. A malformed
-// address throws; callers map the throw to a fail-closed receipt outcome rather
-// than returning partial facts.
-export function requireReceiptAddress(
-  rawAddress: string | null | undefined,
-  errorMessage: string
-): string {
-  const address = rawAddress === null || rawAddress === undefined ? undefined : parseSuiAddress(rawAddress);
-  if (!address) {
-    throw new Error(errorMessage);
-  }
-  return address;
 }
 
 // Shared error classification for the getTransaction read, used by both the

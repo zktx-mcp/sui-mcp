@@ -650,19 +650,17 @@ describe("SqliteActivityStore", () => {
           {
             digest: "5".repeat(44),
             relationship: "sent",
-            checkpoint: "101",
-            timestamp: "2026-05-11T00:01:00.000Z",
-            status: "failure",
-            knownSenderAccountId: active.accountId
+            status: "unknown"
           }
         ]
       });
 
+      // The second reading returned less. It leaves the stored facts as they were.
       await expect(store.summarizeExternalActivity({ account: walletAccount })).resolves.toMatchObject({
         dataScope: { account: walletAccount },
         summary: {
           transactionCount: 1,
-          statusCounts: { success: 0, failure: 0, unknown: 1 },
+          statusCounts: { success: 1, failure: 0, unknown: 0 },
           relationshipCounts: { affected: 0, sent: 1 }, relationshipObservationCounts: { affected: 0, sent: 2 }
         },
         transactions: [
@@ -670,8 +668,8 @@ describe("SqliteActivityStore", () => {
             account: walletAccount,
             digest: "5".repeat(44),
             relationship: "sent",
-            checkpoint: undefined, timestamp: undefined, conflictingMetadata: ["checkpoint", "timestamp"],
-            status: "unknown",
+            checkpoint: "100", timestamp: "2026-05-11T00:00:00.000Z", knownSenderAccountId: active.accountId,
+            status: "success",
             firstScanId: "scan_1",
             lastScanId: "scan_2",
             lastScanIncompleteReason: undefined,
@@ -1279,13 +1277,13 @@ describe("SqliteActivityStore", () => {
 
   it("keeps a failed transaction's abort facts through restore, an identical live read and a second restore", async () => {
     const digest = "9".repeat(44);
-    const detail = (message: string, abortCodeRaw = "7") => ({ moveCalls: [], balanceChanges: [], objectChanges: [], events: [],
-      executionError: { message, abortCodeRaw, package: "0x2", module: "pool", function: "swap" },
+    const detail = (message: string) => ({ moveCalls: [], balanceChanges: [], objectChanges: [], events: [],
+      executionError: { message, abortCodeRaw: "7", package: "0x2", module: "pool", function: "swap" },
       truncation: { moveCalls: false, balanceChanges: false, objectChanges: false, events: false } });
-    const observe = (store: SqliteActivityStore, scanId: string, message: string, abortCodeRaw?: string) => store.recordExternalActivityScan({
+    const observe = (store: SqliteActivityStore, scanId: string, message: string) => store.recordExternalActivityScan({
       scanId, kind: "digest_lookup", inputDigest: digest, account: walletAccount, relationship: "affected", limit: 1,
       chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER, ...activityEndpoint, fetchedAt: new Date(Date.parse("2026-05-11T00:00:00.000Z") + scanId.length).toISOString(),
-      hasMore: false, windowComplete: true, transactions: [{ digest, status: "failure", relationship: "affected", details: detail(message, abortCodeRaw) }] });
+      hasMore: false, windowComplete: true, transactions: [{ digest, status: "failure", relationship: "affected", details: detail(message) }] });
     const stored = async (store: SqliteActivityStore) => (await store.summarizeExternalActivity({ account: walletAccount })).transactions[0]?.details;
     await withTempDb(async (source) => {
       await source.createPreferencesRepository().ensureDefaultLocalSettings(localDataOptions());
@@ -1297,18 +1295,14 @@ describe("SqliteActivityStore", () => {
         await confirmLocalRecords(restored, restored.createLocalDataService(localDataOptions()), exported);
         // Restored, the record holds the withheld form, never product text.
         expect((await stored(restored))?.executionError?.message).not.toBe(PUBLIC_EXECUTION_ERROR_MESSAGE);
-        // The same source text read again neither conflicts with the withheld backup form nor is replaced by it.
+        // The source text read again fills the withheld backup form.
         await observe(restored, "second", "PROVIDER-ABORT-TEXT");
         expect(await stored(restored)).toMatchObject({ executionError: { message: "PROVIDER-ABORT-TEXT", abortCodeRaw: "7", module: "pool" } });
-        expect((await stored(restored))?.conflictingFields).toBeUndefined();
         const again = await restored.createLocalDataService(localDataOptions()).exportLocalData();
         expect(JSON.stringify(again)).not.toContain("PROVIDER-ABORT-TEXT");
         await withTempDb(async (third) => {
           await confirmLocalRecords(third, third.createLocalDataService(localDataOptions()), again);
           expect(await stored(third)).toMatchObject({ executionError: { abortCodeRaw: "7", module: "pool" } });
-          // A different structured fact is still a conflict.
-          await observe(third, "third", "PROVIDER-ABORT-TEXT", "8");
-          expect((await stored(third))?.conflictingFields).toContain("executionError");
         });
       });
     });
@@ -1410,7 +1404,7 @@ describe("SqliteActivityStore", () => {
       const sourceLocalData = source.createLocalDataService(localDataOptions());
       const exported = await sourceLocalData.exportLocalData(new Date("2026-05-11T00:00:00.000Z"));
       expect(exported).toMatchObject({
-        format: "sui-mcp.local-data.2",
+        format: "sui-mcp.local-data.3",
         network: "mainnet",
         data: {
           externalActivityScans: [
@@ -2610,7 +2604,7 @@ it.each([
     const localData = store.createLocalDataService(localDataOptions());
     const at = new Date("2026-05-11T00:00:00.000Z");
     const exported = await localData.exportLocalData(at);
-    expect(exported.format).toBe("sui-mcp.local-data.2");
+    expect(exported.format).toBe("sui-mcp.local-data.3");
     await expect(previewBackup(localData, exported)).resolves.toMatchObject({ status: "valid" });
     const otherFormat = { ...exported, format };
     await expect(previewBackup(localData, otherFormat)).rejects.toMatchObject({ kind: "input_invalid", details: { reason: "invalid_backup_shape" } });

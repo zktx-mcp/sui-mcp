@@ -368,7 +368,6 @@ const externalActivityCoverageSchema = z.object({
 }).strict();
 
 const externalActivityTransactionRecordSchema = z.object({
-  conflictingMetadata: z.array(z.enum(["checkpoint","timestamp","knownSender"])).optional(),
   accountId: z.number().int().positive(),
   account: z.string(),
   digest: z.string(),

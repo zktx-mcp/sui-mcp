@@ -1203,7 +1203,7 @@ export class WalletWorkflow {
         this.assertCurrent();
         if (result.status === "verified_success" || result.status === "verified_failure") {
           let details: ReturnType<typeof projectReadCardResult> | undefined;
-          if (result.display?.status === "found" && result.display.receipt.txDigest === request.transactionDigest) {
+          if (result.display) {
             try {
               const receipt = result.display.receipt;
               const quantities = admitted?.transactionReviewData?.rawQuantities ?? [];

@@ -710,13 +710,8 @@ export class SqliteActivityStore implements ActivityStore {
 
       const observedDigests = new Set<string>();
       const outsideFilter = input.outsideFilterCount ?? 0, unconfirmedRelation = input.unconfirmedRelationCount ?? 0;
-      // Each bit denotes an immutable scalar for this account and digest.
-      const fields = [["checkpoint", 1], ["timestamp", 2], ["known_sender_account_id", 4]] as const;
-      const disagrees = (field: string) => `excluded.${field} IS NOT NULL AND external_activity_transactions.${field} IS NOT NULL AND
-        excluded.${field} != external_activity_transactions.${field}`;
-      const metadataUpdates = fields.map(([field, bit]) => `${field} = CASE WHEN
-        (metadata_conflicts & ${bit}) != 0 OR (${disagrees(field)}) THEN NULL ELSE COALESCE(excluded.${field},external_activity_transactions.${field}) END`).join(", ");
-      const metadataConflicts = fields.map(([field,bit]) => `CASE WHEN ${disagrees(field)} THEN ${bit} ELSE 0 END`).join(" | ");
+      // One finalized transaction has one checkpoint, time, sender and status.
+      // A returned value is stored; a value this reading lacks stays as stored.
       const upsert = this.db.prepare(
         `INSERT INTO external_activity_transactions
            (account_id, digest, relationship, checkpoint, timestamp, status, known_sender_account_id,
@@ -724,10 +719,10 @@ export class SqliteActivityStore implements ActivityStore {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(account_id, digest) DO UPDATE SET
            relationship = CASE WHEN excluded.relationship='sent' THEN 'sent' ELSE external_activity_transactions.relationship END,
-           ${metadataUpdates},
-           metadata_conflicts = metadata_conflicts | ${metadataConflicts},
-           status = CASE WHEN external_activity_transactions.status_conflict THEN 'unknown' WHEN excluded.status='unknown' THEN external_activity_transactions.status WHEN external_activity_transactions.status IN (excluded.status,'unknown') THEN excluded.status ELSE 'unknown' END,
-           status_conflict = external_activity_transactions.status_conflict OR (excluded.status!='unknown' AND external_activity_transactions.status NOT IN ('unknown',excluded.status)),
+           checkpoint = COALESCE(excluded.checkpoint, external_activity_transactions.checkpoint),
+           timestamp = COALESCE(excluded.timestamp, external_activity_transactions.timestamp),
+           known_sender_account_id = COALESCE(excluded.known_sender_account_id, external_activity_transactions.known_sender_account_id),
+           status = CASE WHEN excluded.status='unknown' THEN external_activity_transactions.status ELSE excluded.status END,
            first_scan_id = CASE WHEN excluded.first_fetched_at < external_activity_transactions.first_fetched_at THEN excluded.first_scan_id ELSE external_activity_transactions.first_scan_id END,
            first_fetched_at = min(external_activity_transactions.first_fetched_at,excluded.first_fetched_at),
            last_scan_id = CASE WHEN excluded.last_fetched_at >= external_activity_transactions.last_fetched_at THEN excluded.last_scan_id ELSE external_activity_transactions.last_scan_id END,
@@ -1001,7 +996,7 @@ export class SqliteActivityStore implements ActivityStore {
     const rows = this.db
       .prepare(
         `SELECT eat.account_id, a.address AS account, eat.digest, eat.relationship,
-                eat.checkpoint, eat.timestamp, eat.status, eat.metadata_conflicts, eat.known_sender_account_id,
+                eat.checkpoint, eat.timestamp, eat.status, eat.known_sender_account_id,
                 eat.first_scan_id, eat.last_scan_id, eat.first_fetched_at, eat.last_fetched_at,
                 last_scan.incomplete_reason AS last_scan_incomplete_reason,
                 eat.detail_json,
@@ -1322,7 +1317,7 @@ export class SqliteActivityStore implements ActivityStore {
     const rows = this.db
       .prepare(
         `SELECT eat.account_id, a.address AS account, eat.digest, eat.relationship,
-                eat.checkpoint, eat.timestamp, eat.status, eat.metadata_conflicts, eat.known_sender_account_id,
+                eat.checkpoint, eat.timestamp, eat.status, eat.known_sender_account_id,
                 eat.first_scan_id, eat.last_scan_id, eat.first_fetched_at, eat.last_fetched_at,
                 last_scan.incomplete_reason AS last_scan_incomplete_reason,
                 eat.detail_json,

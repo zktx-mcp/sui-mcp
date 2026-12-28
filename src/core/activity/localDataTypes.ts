@@ -3,7 +3,7 @@ import type { WalletChainId } from "../session/chainAccounts.js";
 // file and the shared server all carry this exact value, and each one is refused
 // when it differs. Change it whenever a stored field, or what a stored JSON value
 // means, changes; there is no reader, repair or conversion for another value.
-export const LOCAL_DATA_EXPORT_FORMAT = "sui-mcp.local-data.2" as const;
+export const LOCAL_DATA_EXPORT_FORMAT = "sui-mcp.local-data.3" as const;
 export const LOCAL_DATA_NETWORK = "mainnet" as const;
 
 export type LocalDataCounts = {
@@ -156,7 +156,6 @@ export type ExternalActivityTransactionExportRow = {
   relationship: string;
   checkpoint: string | null;
   timestamp: string | null;
-  metadata_conflicts: number; status_conflict: number;
   status: string;
   known_sender_account_id: number | null;
   first_scan_id: string;

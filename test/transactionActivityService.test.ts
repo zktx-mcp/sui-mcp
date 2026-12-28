@@ -1476,56 +1476,54 @@ describe("TransactionActivityService", () => {
   });
 });
 
-it("retains a created object's output type across repeated GraphQL observations and flags a changed type", async () => {
+it("keeps an identified row's optional type when a later reading omits it and fills it when one returns it", async () => {
   const db = new TestSqliteActivityStore();
   await db.seedReadAccount(walletAccount, new Date(0));
-  let type = "0x42::game::Hat";
-  const service = new TransactionActivityService({ activityStore: db, source: source({ getTransaction: async () => {
-    const pageInfo = { hasNextPage: false };
-    return transactionFactFromNode({ digest, sender: { address: walletAccount },
+  const pageInfo = { hasNextPage: false };
+  let typed = false;
+  // The GraphQL schema allows a null object output state and null event contents.
+  const service = new TransactionActivityService({ activityStore: db, source: source({ getTransaction: async () =>
+    transactionFactFromNode({ digest, sender: { address: walletAccount },
       kind: { __typename: "ProgrammableTransaction", commands: { nodes: [], pageInfo } },
       effects: { status: "SUCCESS", timestamp: "2026-11-22T00:00:00.000Z", checkpoint: { sequenceNumber: 100 },
-        balanceChanges: { nodes: [], pageInfo }, events: { nodes: [], pageInfo },
+        balanceChanges: { nodes: [], pageInfo },
         objectChanges: { nodes: [{ address: "0x2", idCreated: true, inputState: null,
-          outputState: { asMoveObject: { contents: { type: { repr: type } } } } }], pageInfo } } });
-  } }) });
-  async function observe() {
+          outputState: typed ? { asMoveObject: { contents: { type: { repr: "0x42::game::Hat" } } } } : null }], pageInfo },
+        events: { nodes: [{ sequenceNumber: 0, sender: { address: walletAccount },
+          contents: typed ? { type: { repr: "0x42::game::Score" } } : null }], pageInfo } } }) }) });
+  async function observe(returnsTypes: boolean) {
+    typed = returnsTypes;
     await service.inspectSuiTransaction({ account: walletAccount, digest });
-    return (await db.summarizeExternalActivity({ account: walletAccount })).transactions[0]?.details;
+    const detail = (await db.summarizeExternalActivity({ account: walletAccount })).transactions[0]!.details!;
+    return { objects: detail.objectChanges.map(row => [row.changeKind, row.outputType]),
+      events: detail.events.map(row => [row.sequenceNumber, row.eventType]) };
   }
-  const first = await observe();
-  expect(first?.objectChanges).toHaveLength(1);
-  expect((await observe())?.objectChanges).toEqual(first?.objectChanges);
-  type = "0x42::game::Coat";
-  expect((await observe())?.partialReasons?.objectChanges).toContain("conflicting_observations");
+  const known = { objects: [["created", "0x42::game::Hat"]], events: [["0", "0x42::game::Score"]] };
+  expect(await observe(false)).toEqual({ objects: [["created", undefined]], events: [["0", undefined]] });
+  expect(await observe(true)).toEqual(known);
+  expect(await observe(false)).toEqual(known);
+  expect(await observe(true)).toEqual(known);
 });
 
-it("keeps independent event facts when one observed event type conflicts, including after reread", async () => {
+it("completes a partial event list and keeps the complete one when a later reading is partial", async () => {
   const db = new TestSqliteActivityStore();
   await db.seedReadAccount(walletAccount, new Date(0));
-  let firstType = "0x42::game::Hat";
-  const service = new TransactionActivityService({ activityStore: db, source: source({ getTransaction: async () => {
-    const pageInfo = { hasNextPage: false };
-    const event = (sequenceNumber: number, repr: string) => ({
-      sequenceNumber, sender: { address: walletAccount }, contents: { type: { repr } }
-    });
-    return transactionFactFromNode({ digest, sender: { address: walletAccount }, effects: {
-      status: "SUCCESS", timestamp: "2026-11-22T00:00:00.000Z", checkpoint: { sequenceNumber: 100 },
-      events: { nodes: [event(0, firstType), event(1, "0x42::game::Score")], pageInfo }
-    } });
-  } }) });
-  const observe = async () => {
+  const event = (sequenceNumber: number, repr: string) => ({ sequenceNumber, sender: { address: walletAccount },
+    contents: { type: { repr } } });
+  const hat = "0x42::game::Hat", score = "0x42::game::Score";
+  let events: { nodes: ReturnType<typeof event>[]; pageInfo: { hasNextPage: boolean } };
+  const service = new TransactionActivityService({ activityStore: db, source: source({ getTransaction: async () =>
+    transactionFactFromNode({ digest, sender: { address: walletAccount }, effects: {
+      status: "SUCCESS", timestamp: "2026-11-22T00:00:00.000Z", checkpoint: { sequenceNumber: 100 }, events } }) }) });
+  const observe = async (nodes: ReturnType<typeof event>[], hasNextPage: boolean) => {
+    events = { nodes, pageInfo: { hasNextPage } };
     await service.inspectSuiTransaction({ account: walletAccount, digest });
-    return (await db.summarizeExternalActivity({ account: walletAccount })).transactions[0]!.details!;
+    const detail = (await db.summarizeExternalActivity({ account: walletAccount })).transactions[0]!.details!;
+    return { types: detail.events.map(row => [row.sequenceNumber, row.eventType]), partial: detail.truncation.events,
+      reason: detail.partialReasons?.events };
   };
-  await observe();
-  firstType = "0x42::game::Coat";
-  for (const next of ["0x42::game::Coat", "0x42::game::Hat"]) {
-    firstType = next;
-    const detail = await observe();
-    expect(detail.events).toMatchObject([{ sequenceNumber: "0", sender: walletAccount },
-      { sequenceNumber: "1", eventType: "0x42::game::Score" }]);
-    expect(detail.events[0]).not.toHaveProperty("eventType");
-    expect(detail.partialReasons?.events).toContain("conflicting_observations");
-  }
+  expect(await observe([event(0, hat)], true)).toEqual({ types: [["0", hat]], partial: true, reason: "source_truncated" });
+  const complete = { types: [["0", hat], ["1", score]], partial: false, reason: undefined };
+  expect(await observe([event(0, hat), event(1, score)], false)).toEqual(complete);
+  expect(await observe([event(0, hat)], true)).toEqual(complete);
 });

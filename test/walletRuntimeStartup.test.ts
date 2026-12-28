@@ -427,7 +427,7 @@ it("uses the same approved project and profile identity for stdio peers", async 
       expect(process.listenerCount("SIGTERM")).toBe(processListeners.get("SIGTERM")!.size + index + 1);
     }
     // Peers share one owner only when they also store the same local data format.
-    const expected = fingerprint(JSON.stringify({ dataFormat: "sui-mcp.local-data.2", network: "mainnet", chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
+    const expected = fingerprint(JSON.stringify({ dataFormat: "sui-mcp.local-data.3", network: "mainnet", chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
       walletConnectProjectId: WALLETCONNECT_PROJECT_ID, grpcOverride: null, graphqlOverride: null }));
     expect(fingerprint(WALLETCONNECT_PROJECT_ID)).toBe(approvedProjectFingerprint);
     expect(controls.map((control) => control.configurationId)).toEqual([expected, expected, expected]);

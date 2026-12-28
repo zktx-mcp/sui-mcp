@@ -1820,7 +1820,7 @@ it("prepares one full download snapshot; repeated admission and file reads do no
   const details = view(completed).file!;
   const data = await readFile(downloadPath(f, prepared));
   const parsed = JSON.parse(data.toString("utf8"));
-  expect(parsed).toMatchObject({ format: "sui-mcp.local-data.2", network: "mainnet" });
+  expect(parsed).toMatchObject({ format: "sui-mcp.local-data.3", network: "mainnet" });
   expect(parsed).not.toHaveProperty("schemaVersion");
   expect(parsed.data).toHaveProperty("localSettings"); expect(JSON.stringify(parsed)).not.toContain(prepared.permission);
   const ownRecord = f.wallet.run(() => f.wallet.cardRecords.get(prepared.snapshot.cardId))!;

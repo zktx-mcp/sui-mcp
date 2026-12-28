@@ -3144,7 +3144,7 @@ describe("MCP discoverability", () => {
       expect(restoredSummary.data.analysis.failures).toEqual(expectedFailures);
       expect(byDigest(restoredSummary.data.transactions, "compact")).toEqual(rowErrors(neutral));
 
-      // The identical live read merges into the restored records without a conflict.
+      // The identical live read fills the source text of the restored records.
       const reread = await call(target, restored.client, TOOL_NAMES.readSummarizeSuiActivityScan, { account: walletAccount });
       expect(reread.data.persistence?.stored).toBe(true);
       expect(reread.data.analysis.failures).toEqual(expectedFailures);
@@ -3154,7 +3154,6 @@ describe("MCP discoverability", () => {
       const records = await target.wallet.run(() => target.wallet.activity.summarizeExternalActivity({ account: walletAccount }));
       expect(Object.fromEntries(records.transactions.map((row) => [row.digest, row.details?.executionError])))
         .toEqual(Object.fromEntries(failures.map(({ digest, text, facts }) => [digest, { message: text, ...shared, ...facts }])));
-      expect(records.transactions.map((row) => row.details?.conflictingFields)).toEqual(failures.map(() => undefined));
 
       // Re-export through Settings carries the same details as the first export.
       const again = await backupBytes(target);

@@ -51,7 +51,7 @@ The package targets Node.js `>=22`. Node 22 or 24 LTS is recommended.
 
 The default data directory name is `sui-mcp` on each supported operating
 system. Sui MCP uses the `SUI_MCP_DATA_DIR` override and the
-`sui-mcp.local-data.2` format identifier. Material source enum values
+`sui-mcp.local-data.3` format identifier. Material source enum values
 `sui_mcp_built` and `sui_mcp_verified` identify backend-built or
 backend-verified material. The database, a backup file and the shared server all
 carry the same format identifier, and any other value is refused. This installation
@@ -519,7 +519,7 @@ updates preserve the original operation result and card input lifetime.
 
 The runtime accepts one current SQLite structure, checked against its table, column, constraint, index and trigger definitions before writes. There is no migration registry or older-format decoder. All clients sharing a data directory must use the same package release and format.
 
-A current backup carries `format`, `network`, `exportedAt` and its product data. Its `format` must be exactly `sui-mcp.local-data.2`. Import rejects a different format, unknown or missing fields, invalid references or invalid raw quantities. Missing settings or activity arrays are not filled from defaults. Supported `function_scan` provenance remains part of the current format. A file is offered for download only when the same rules accept it for import. Validation failure leaves current data intact.
+A current backup carries `format`, `network`, `exportedAt` and its product data. Its `format` must be exactly `sui-mcp.local-data.3`. Import rejects a different format, unknown or missing fields, invalid references or invalid raw quantities. Missing settings or activity arrays are not filled from defaults. Supported `function_scan` provenance remains part of the current format. A file is offered for download only when the same rules accept it for import. Validation failure leaves current data intact.
 
 A failed execution leaves in the backup as it was observed. A backup that states `minimumReceiveFailure`, an execution `origin` or another derived conclusion is rejected. After import, the same rule derives the cause from the restored review and observation, and the result is marked `imported`. A scan keeps the endpoint host and a hash of the full endpoint URL, so a restored page can be continued only against the endpoint that returned it. A restored scan completes a window only when its pages, their recorded order and their source bounds prove it.
 

@@ -373,9 +373,9 @@ export class SqliteLocalDataService implements LocalDataService {
   private insertExternalActivityTransactions(rows: ExternalActivityTransactionExportRow[]): void {
     const statement = this.db.prepare(
       `INSERT INTO external_activity_transactions
-        (account_id, digest, relationship, checkpoint, timestamp, status, status_conflict, metadata_conflicts, known_sender_account_id,
+        (account_id, digest, relationship, checkpoint, timestamp, status, known_sender_account_id,
          first_scan_id, last_scan_id, first_fetched_at, last_fetched_at, detail_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const row of rows) {
       statement.run(
@@ -384,7 +384,7 @@ export class SqliteLocalDataService implements LocalDataService {
         row.relationship,
         row.checkpoint,
         row.timestamp,
-        row.status, row.status_conflict, row.metadata_conflicts,
+        row.status,
         row.known_sender_account_id,
         row.first_scan_id,
         row.last_scan_id,

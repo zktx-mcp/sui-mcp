@@ -1,22 +1,20 @@
 import { readCoinReservation } from "./transactionFunding.js";
 import type { SuiClientTypes } from "@mysten/sui/client";
-import { normalizeCoinType, type CoinUnit } from "../read/coinMetadata.js";
+import type { CoinUnit } from "../read/coinMetadata.js";
 import { suiTransactionDigestSchema } from "../suiAddress.js";
 import { receiptPtbMermaid } from "./receiptPtbGraph.js";
 import {
-  observedEffectsStatus,
   publicEffectsStatus,
+  readable,
+  readReceiptResponse,
+  type ReceiptResponseFacts,
   type ReviewedOutputGuard,
   isReceiptNotFoundError,
-  objectTypesFromSdk,
-  packageCallsFromTransaction,
-  receiptErrorMessage,
-  requireReceiptAddress
+  receiptErrorMessage
 } from "./suiChainReceiptMapping.js";
 import {
   SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE,
   type SuiChainReceiptEffectsStatus,
-  type SuiChainReceiptObservedStatus,
   type SuiChainReceiptIncludeField,
   type SuiChainReceiptPackageCall
 } from "./suiChainReceiptEvidence.js";
@@ -24,8 +22,8 @@ import {
 // Public chain-receipt read: on-chain facts for ANY transaction digest, with no
 // session, no reviewed-digest comparison, and no account filter. It keeps every
 // balance change (each tagged with its address), unlike the session-bound
-// verifier which keeps only the reviewed account's changes. The SDK read and the
-// fact mappers are shared with the verifier through suiChainReceiptMapping.ts.
+// verifier which keeps only the reviewed account's changes. Both take their facts
+// from the one response reading in suiChainReceiptMapping.ts.
 //
 // The public reader additionally includes `events` and derives gas, inputs, and a
 // left-to-right PTB graph for the receipt page. These are public on-chain facts of
@@ -98,8 +96,9 @@ export type PublicChainReceipt = {
   fetchedAt: string;
 };
 
+export type FoundPublicChainReceipt = { status: "found"; receipt: PublicChainReceipt };
 export type PublicChainReceiptResult =
-  | { status: "found"; receipt: PublicChainReceipt }
+  | FoundPublicChainReceipt
   | { status: "invalid_digest" }
   | { status: "not_found" }
   | { status: "unavailable"; message: string };
@@ -158,55 +157,43 @@ export async function readPublicChainReceipt(
     return { status: "unavailable", message: receiptErrorMessage(error, "Sui mainnet transaction lookup failed.") };
   }
 
-  const tx = result.$kind === "Transaction" ? result.Transaction : result.FailedTransaction;
-  const sender = tx.transaction?.sender;
+  let facts: ReceiptResponseFacts;
+  try { facts = readReceiptResponse(result, digest.data); }
+  catch (error) { return { status: "unavailable", message: receiptErrorMessage(error, "Sui mainnet transaction receipt could not be verified.") }; }
   let guard: ReviewedOutputGuard | undefined;
-  if (tx.digest === digest.data && sender && tx.effects?.status?.success === false) {
-    try { guard = options.reviewedOutputGuard?.(digest.data, sender); }
+  if (facts.sender && !facts.effectsStatus.success) {
+    try { guard = options.reviewedOutputGuard?.(digest.data, facts.sender); }
     catch { /* Local review instructions are optional context for a verified chain failure. */ }
   }
-  const projected = projectPublicChainReceipt(result, digest.data, chainIdentifier, input.now, { guard });
-  if (projected.status !== "found" || !options.resolveCoinUnit) return projected;
-  return { status: "found", receipt: { ...projected.receipt,
-    balanceChanges: await withCoinDecimals(projected.receipt.balanceChanges, options.resolveCoinUnit) } };
+  const { receipt } = publicChainReceipt(facts, digest.data, chainIdentifier, input.now, guard);
+  return { status: "found", receipt: options.resolveCoinUnit
+    ? { ...receipt, balanceChanges: await withCoinDecimals(receipt.balanceChanges, options.resolveCoinUnit) } : receipt };
 }
 
-// A caller that already read this response's effects passes that reading.
-export function projectPublicChainReceipt(result: SuiClientTypes.TransactionResult<ChainReceiptInclude>, digest: string,
-  chainIdentifier: string, now: Date, known: { observed?: SuiChainReceiptObservedStatus; guard?: ReviewedOutputGuard | undefined } = {}): PublicChainReceiptResult {
-  const transaction = result.$kind === "Transaction" ? result.Transaction : result.FailedTransaction;
-  const transactionData = transaction.transaction;
-  const effects = transaction.effects;
-  if (transaction.digest !== digest || effects?.transactionDigest !== digest) {
-    return { status: "unavailable", message: "The transaction and effects must match the requested receipt digest." };
-  }
-  if (!effects?.status || typeof effects.status.success !== "boolean") return { status: "unavailable", message: "Missing execution status." };
-  if (result.$kind === "FailedTransaction" && effects.status.success) return { status: "unavailable", message: "Transaction status disagrees with its effects." };
+// The public form of one verified response reading. Fields that could not be
+// read are named in `unavailableFields`; the verified effects always remain.
+export function publicChainReceipt(facts: ReceiptResponseFacts, digest: string, chainIdentifier: string, now: Date,
+  guard?: ReviewedOutputGuard): FoundPublicChainReceipt {
+  const { transactionData } = facts;
   const unavailableFields: string[] = [];
-  function detail<T>(field: string, read: () => T | undefined): T | undefined {
-    try {
-      const value = read();
-      if (value !== undefined) return value;
-    } catch { /* Retain independent fields and the verified effects. */ }
-    unavailableFields.push(field);
-    return undefined;
+  function detail<T>(field: string, value: T | undefined): T | undefined {
+    if (value === undefined) unavailableFields.push(field);
+    return value;
   }
-  const sender = detail("sender", () => transactionData?.sender ? requireReceiptAddress(transactionData.sender, "Invalid sender.") : undefined);
-  const packageCalls = detail("packageCalls", () => transactionData && packageCallsFromTransaction(transactionData));
   const receipt: PublicChainReceipt = {
-    txDigest: digest, effectsStatus: publicEffectsStatus(known.observed ?? observedEffectsStatus(effects, digest), digest, known.guard, packageCalls),
+    txDigest: digest, effectsStatus: publicEffectsStatus(facts.effectsStatus, digest, guard, facts.packageCalls),
     chainIdentifier, fetchedAt: now.toISOString(),
-    sender,
-    packageCalls: packageCalls ?? [],
-    balanceChanges: detail("balanceChanges", () => transaction.balanceChanges?.flatMap((change, index) => {
-      const row = detail("balanceChanges", () => balanceChangeFromSdk(change, index));
+    sender: detail("sender", facts.sender),
+    packageCalls: detail("packageCalls", facts.packageCalls) ?? [],
+    balanceChanges: detail("balanceChanges", facts.balanceRows)?.flatMap(({ address, change }) => {
+      const row = detail("balanceChanges", address !== undefined && change ? { address, ...change } : undefined);
       return row ? [row] : [];
-    })) ?? [],
-    objectTypes: detail("objectTypes", () => transaction.objectTypes && objectTypesFromSdk(transaction.objectTypes)) ?? {},
-    gas: detail("gas", () => effects.gasUsed && gasFromSdk(effects.gasUsed, transactionData?.gasData)),
-    inputs: detail("inputs", () => transactionData?.inputs && inputsFromSdk(transactionData.inputs)) ?? [],
-    events: detail("events", () => transaction.events && eventsFromSdk(transaction.events)) ?? [],
-    ptbGraph: detail("ptbGraph", () => transactionData && ptbGraphFromTransaction(transactionData))
+    }) ?? [],
+    objectTypes: detail("objectTypes", facts.objectTypes) ?? {},
+    gas: detail("gas", readable(() => facts.gasUsed && gasFromSdk(facts.gasUsed, transactionData?.gasData))),
+    inputs: detail("inputs", readable(() => transactionData?.inputs && inputsFromSdk(transactionData.inputs))) ?? [],
+    events: detail("events", readable(() => facts.events && eventsFromSdk(facts.events))) ?? [],
+    ptbGraph: detail("ptbGraph", readable(() => transactionData && ptbGraphFromTransaction(transactionData)))
   };
   if (unavailableFields.length) receipt.unavailableFields = [...new Set(unavailableFields)];
   return { status: "found", receipt };
@@ -232,21 +219,6 @@ async function withCoinDecimals(
       ? { ...change, decimals: unit.decimals, symbol: unit.symbol }
       : change;
   });
-}
-
-function balanceChangeFromSdk(change: SuiClientTypes.BalanceChange, index: number): PublicChainReceiptBalanceChange {
-    const address = requireReceiptAddress(
-      change.address,
-      "Sui mainnet receipt contains a balance change with an invalid address."
-    );
-    const amount = BigInt(change.amount);
-    return {
-      index,
-      address,
-      coinType: normalizeCoinType(change.coinType),
-      amountRaw: amount.toString(),
-      direction: amount > 0n ? "increase" : amount < 0n ? "decrease" : "zero"
-    };
 }
 
 function gasFromSdk(

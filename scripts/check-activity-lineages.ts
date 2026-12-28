@@ -42,8 +42,12 @@ for (const [name, expected] of Object.entries(activityPackageFamilies)) {
   const [pinned, addresses] = await Promise.all([readVersions(name, origin, expected.checkpoint), readVersions(name, origin)]);
   if (!pinned.length || !isDeepStrictEqual(addresses.slice(0, pinned.length), pinned)) throw Error(`Mainnet history changed for ${name}`);
   if (name === "deepbook-v3" && pinned[financialPackageVersion - 1] !== mainnetPackageIds.DEEPBOOK_PACKAGE_ID) throw Error("The installed SDK package is different from the approved DeepBook v9 financial target.");
-  const { package: pkg } = await query<{package:{typeOrigins:{definingId:string;module:string;struct:string}[]}}>(
-    "query($id:SuiAddress!){chainIdentifier package(address:$id){typeOrigins{definingId module struct}}}",{id:pinned.at(-1)});
+  // Without a bound, package(address) returns the latest upgrade, not the package at that address.
+  const pinnedId = pinned.at(-1)!;
+  const { package: pkg } = await query<{package:{address:string;version:number;typeOrigins:{definingId:string;module:string;struct:string}[]}|null}>(
+    "query($id:SuiAddress!,$cp:UInt53!){chainIdentifier package(address:$id,atCheckpoint:$cp){address version typeOrigins{definingId module struct}}}",
+    { id: pinnedId, cp: expected.checkpoint });
+  if (pkg?.address !== pinnedId || pkg.version !== pinned.length) throw Error(`Mainnet did not return the pinned package for ${name} at checkpoint ${expected.checkpoint}`);
   const types: Record<string,string[]> = {};
   for (const origin of pkg.typeOrigins) (types[origin.definingId] ??= []).push(`${origin.module}::${origin.struct}`);
   for (const names of Object.values(types)) names.sort();
