@@ -1,3 +1,5 @@
+import { fundingReconciliationSchema } from "../../src/core/action/predictFunding.js";
+import { postFundingBalanceSchema } from "../../src/core/action/suiChainReceiptEvidence.js";
 import type {
   PublicChainReceipt,
   PublicChainReceiptBalanceChange,
@@ -73,7 +75,15 @@ export function parseReceipt(value: unknown): PublicChainReceipt | null {
   if (!ptbGraph.ok) {
     return null;
   }
+  const funding = fundingReconciliationSchema.optional().safeParse(r.funding);
+  const balance = postFundingBalanceSchema.optional().safeParse(r.postFundingBalance);
+  if (!funding.success || !balance.success) return null;
+  if (funding.data && (!effectsStatus.success || funding.data.terms.account !== r.sender)) return null;
+  if (balance.data && (!funding.data || balance.data.account !== funding.data.terms.account ||
+      balance.data.wrapperId !== funding.data.terms.wrapperId)) return null;
   return {
+    ...(funding.data && { funding: funding.data }),
+    ...(balance.data && { postFundingBalance: balance.data }),
     txDigest: r.txDigest,
     sender: r.sender,
     effectsStatus,

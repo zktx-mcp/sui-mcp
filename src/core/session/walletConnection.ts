@@ -93,6 +93,11 @@ export const assetReadAccountSchema = z.discriminatedUnion("status", [
 ]);
 export type AssetReadAccount = z.infer<typeof assetReadAccountSchema>;
 
+export function connectedAssetReadTarget(context: { assetReadAccount: AssetReadAccount; connection?: ConnectionView | undefined } | undefined) {
+  if (context?.assetReadAccount.status !== "available" || !context.connection) return undefined;
+  return { account: context.assetReadAccount.account, connectionId: context.connection.connectionId };
+}
+
 // Recorded session identity and current-run facts; unknown is not absence.
 export type WalletConnectionPresence = {
   confirmed: boolean; managed: boolean; dataCurrent: boolean; pending: boolean;

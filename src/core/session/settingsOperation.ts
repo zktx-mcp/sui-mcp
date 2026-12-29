@@ -1,5 +1,7 @@
+import { predictFundsObservationSchema } from "../read/predictFundsObservation.js";
+import { predictPreparationChangeSchema, predictPreparationSchema } from "./predictPreparation.js";
 import { z } from "zod";
-import { assetReadAccountSchema, walletAvailabilitySchema } from "./walletConnection.js";
+import { assetReadAccountSchema, walletAvailabilitySchema, type WalletAvailability } from "./walletConnection.js";
 import { LOCAL_DATA_EXPORT_FORMAT } from "../activity/localDataTypes.js";
 import { walletChainsSchema, parseWalletChains } from "./chainAccounts.js";
 
@@ -34,9 +36,10 @@ export const settingsDraftSchema = z.discriminatedUnion("kind", [
 ]);
 export type SettingsDraft = z.infer<typeof settingsDraftSchema>;
 export const settingsCardInputSchema = z.object({
+  predictPreparation: predictPreparationChangeSchema.optional(),
   operationStatus: z.object({ operationId: z.string().uuid() }).strict().optional(),
   backupDelivery: z.object({ operationId: z.string().uuid(), fileId: z.string().uuid() }).strict().optional()
-}).strict().refine((input) => !(input.operationStatus && input.backupDelivery), "Choose exactly one card purpose.");
+}).strict().refine((input) => Object.keys(input).length <= 1, "Choose exactly one card purpose.");
 export const settingsDownloadReportSchema = z.enum(["acknowledged", "not_completed", "unconfirmed", "unsupported", "not_sent"]);
 // Why a `not_sent` attempt stopped before the Host request: the read-back file
 // could not be read or did not match its snapshot, or the final check of the
@@ -105,6 +108,7 @@ export const storedSettingsDownloadSchema = z.object({
 export type SettingsDownload = z.infer<typeof storedSettingsDownloadSchema>;
 export const settingsDownloadFileActionSchema = z.enum(["settings_retry_download", "settings_report_download", "settings_cancel_download", "settings_store_backup"]);
 export const settingsActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("settings_confirm_predict_preparation"), operationId: identity }).strict(),
   z.object({ action: z.literal("settings_clear_read_address"), operationId: identity, connectionId: z.string().min(1), account: z.string().min(1) }).strict(),
   z.object({ action: z.literal("settings_save_wallet_networks"), operationId: identity,
     chains: walletChainsSchema.transform(parseWalletChains), expectedChains: walletChainsSchema.transform(parseWalletChains) }).strict(),
@@ -185,6 +189,17 @@ export class SettingsConflict extends Error {
   constructor(message: string, readonly retrySameReport = false) { super(message); }
 }
 
+export class SettingsWalletConflict extends SettingsConflict {
+  constructor(readonly reason: "wallet_unavailable" | "connection_state_unconfirmed" | "connection_required" | "connection_target_changed",
+    message: string, readonly walletAvailability?: Exclude<WalletAvailability, { status: "available" }>) {
+    super(message);
+  }
+
+  get details() {
+    return { reason: this.reason, message: this.message, ...(this.walletAvailability ? { walletAvailability: this.walletAvailability } : {}) };
+  }
+}
+
 export const settingsResultSchema: z.ZodType<SettingsResult> = z.object({
   outcome: z.enum(["completed", "failed", "interrupted", "superseded"]), recordedAt: z.string().datetime(),
   message: z.string().min(1), details: z.record(z.string(), z.unknown()).optional(), completionScope: z.literal("backup_delivery").optional()
@@ -199,7 +214,7 @@ export const endpointPreparationSchema = z.object({ endpoint: z.enum(["grpc", "g
 const count = z.number().int().nonnegative().safe();
 const localDataCounts = z.object({ accounts: count, reviewSessions: count, reviewStateSnapshots: count, reviewStatusTransitions: count,
   reviewExecutions: count, reviewRequests: count, outcomeUnknownRequests: count, externalActivityScans: count,
-  externalActivityObservations: count, externalActivityTransactions: count, localSettings: count }).strict();
+  predictPreparations: count, externalActivityObservations: count, externalActivityTransactions: count, localSettings: count }).strict();
 const storedSettingsValues = z.object({ suiGrpcUrl: z.string().nullable(), suiGraphqlUrl: z.string().nullable(),
   walletConnectionChains: z.array(z.string()).nullable() }).strict();
 const importPreview = z.object({ status: z.literal("valid"), format: z.literal(LOCAL_DATA_EXPORT_FORMAT), network: z.literal("mainnet"),
@@ -208,6 +223,8 @@ const importPreview = z.object({ status: z.literal("valid"), format: z.literal(L
   restartRequiredAfterImport: z.boolean() }).strict();
 export const settingsViewSchema = z.object({
   kind: z.literal("settings"), operationId: identity,
+  predictPreparation: z.object({ exposure: predictFundsObservationSchema.nullable().optional(), previous: predictPreparationSchema.optional(), next: predictPreparationSchema,
+    change: z.enum(["start","update","end"]), available: z.boolean(), unavailableMessage: z.string().optional() }).strict().optional(),
   phase: z.enum(["draft", "uploading", "sealed", "prepared", "executing", "stopping", "starting", "terminal"]),
   draft: settingsDraftSchema.optional(), preparationId: identity.optional(), preparation: z.record(z.string(), z.unknown()).optional(),
   file: z.object({ fileId: identity, displayName: z.string(), totalSize: size, receivedSize: size, sha256,

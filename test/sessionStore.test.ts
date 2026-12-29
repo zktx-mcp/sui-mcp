@@ -1227,6 +1227,7 @@ describe.each(SESSION_STORE_BACKENDS)("LocalSessionStore (%s)", (_backendLabel, 
       derivedAt: stateRecordedAt
     });
     const publicReview = publicHumanReadableReviewFromEvidence(humanReadableReview);
+    if (publicReview.kind !== "swap_human_readable_review") throw new Error("Expected a reviewed swap.");
     const reviewState: ReviewState = {
       planId: plan.id,
       reviewSessionId: session.id,

@@ -1,3 +1,4 @@
+import { scanWalletBalancePage } from "./walletBalance.js";
 import type { SuiClientTypes } from "@mysten/sui/client";
 import { normalizeCoinType, type CoinUnit, type WalletBalanceWithUnit } from "./coinMetadata.js";
 import { unavailableUnit, withResolvedUnit } from "./walletReadHelpers.js";
@@ -131,7 +132,7 @@ export class AccountInventoryReader {
   // local metadata cache keeps its existing error kind on the row; any other
   // failure of that read is a failed metadata lookup.
   async #accountBalances(account: string, startCursor: string | undefined) {
-    const scan = await this.scanBalancePages(account, startCursor);
+    const scan = await scanBalancePages(this.client, { owner: account, ...(startCursor ? { cursor: startCursor } : {}) });
     // Drop coins whose total balance is zero — an emptied coin object or
     // accumulator residue is not a holding worth listing on the account page.
     const held = [...scan.observedBalances.values()].filter(balance => BigInt(balance.balance) !== 0n);
@@ -141,52 +142,60 @@ export class AccountInventoryReader {
           ? "metadata_cache_unavailable" : "metadata_lookup_failed")))));
     return { ...scan, balances };
   }
+}
 
-  // Raw amounts only, judged once for every use: a row without a resolvable coin
-  // type or an unsigned integer amount cannot be placed, so it is left out and
-  // the enumeration is not complete. Display units are the caller's own read.
-  async scanBalancePages(account: string, startCursor?: string) {
-    const balances = new Map<string, SuiClientTypes.Balance>(), conflicting = new Set<string>(), requested = new Set<string>();
-    let cursor = startCursor, pages = 0, enumerationReason: Exclude<IntentEvidenceBlockedReason, "wallet_balance_conflict"> | undefined;
-    // Every reason a step of this scan observed. The single `enumerationReason`
-    // below keeps its existing value; this list only stops a later step from
-    // erasing an earlier one. It does not rank the reasons.
-    const observedReasons = new Set<IntentEvidenceBlockedReason>();
-    const observe = <Reason extends IntentEvidenceBlockedReason>(reason: Reason) => { observedReasons.add(reason); return reason; };
-    while (pages < MAX_WALLET_BALANCE_SCAN_PAGES) {
-      let page;
-      try { page = await this.client.core.listBalances({ owner: account, ...(cursor ? { cursor } : {}) }); }
-      catch {
-        enumerationReason = observe("wallet_balance_source_unavailable");
-        break;
-      }
-      pages++;
-      for (const balance of page.balances) {
-        const type = readableBalanceType(balance);
-        if (type === undefined) {
-          enumerationReason = observe("wallet_balance_source_unavailable");
-          continue;
-        }
-        if (conflicting.has(type)) continue;
-        const prior = balances.get(type);
-        if (prior && (prior.balance !== balance.balance || prior.coinBalance !== balance.coinBalance || prior.addressBalance !== balance.addressBalance)) {
-          // Recorded when this step observes it, so the list keeps scan order.
-          observe("wallet_balance_conflict");
-          conflicting.add(type);
-          balances.delete(type);
-        } else if (!prior) balances.set(type, balance);
-      }
-      if (!page.hasNextPage) break;
-      if (cursor) requested.add(cursor);
-      if (!page.cursor || requested.has(page.cursor)) { enumerationReason = observe("wallet_balance_pagination_did_not_advance"); break; }
-      cursor = page.cursor;
-      if (pages === MAX_WALLET_BALANCE_SCAN_PAGES) enumerationReason = observe("wallet_balance_page_limit_exceeded");
+// Raw amounts only, judged once for every use: a row without a resolvable coin
+// type or an unsigned integer amount cannot be placed, so it is left out and
+// the enumeration is not complete. Display units are the caller's own read.
+export async function scanBalancePages(client: { core: Pick<SuiReadCoreClient["core"], "listBalances"> }, options: SuiClientTypes.ListBalancesOptions) {
+  const balances = new Map<string, SuiClientTypes.Balance>(), conflicting = new Set<string>(), requested = new Set<string>();
+  let cursor = options.cursor, pages = 0, enumerationReason: Exclude<IntentEvidenceBlockedReason, "wallet_balance_conflict"> | undefined;
+  // Every reason a step of this scan observed. The single `enumerationReason`
+  // below keeps its existing value; this list only stops a later step from
+  // erasing an earlier one. It does not rank the reasons.
+  const observedReasons = new Set<IntentEvidenceBlockedReason>();
+  const observe = <Reason extends IntentEvidenceBlockedReason>(reason: Reason) => { observedReasons.add(reason); return reason; };
+  while (pages < MAX_WALLET_BALANCE_SCAN_PAGES) {
+    let page;
+    try { page = await scanWalletBalancePage(client.core, { ...options, ...(cursor ? { cursor } : {}) }); }
+    catch {
+      enumerationReason = observe("wallet_balance_source_unavailable");
+      break;
     }
-    // `enumerationReason` says why rows may be missing. A conflict is about the
-    // named coin type alone, so it is reported separately from it.
-    return { pages, observedBalances: balances, conflictingTypes: conflicting, enumerationReason,
-      blockedReasons: [...observedReasons] };
+    pages++;
+    for (const [index, balance] of page.balances.entries()) {
+      const type = page.missing.has(index) ? undefined : readableBalanceType(balance);
+      if (type === undefined) {
+        enumerationReason = observe("wallet_balance_source_unavailable");
+        continue;
+      }
+      if (conflicting.has(type)) continue;
+      const prior = balances.get(type);
+      if (prior && (prior.balance !== balance.balance || prior.coinBalance !== balance.coinBalance || prior.addressBalance !== balance.addressBalance)) {
+        // Recorded when this step observes it, so the list keeps scan order.
+        observe("wallet_balance_conflict");
+        conflicting.add(type);
+        balances.delete(type);
+      } else if (!prior) balances.set(type, balance);
+    }
+    if (!page.hasNextPage) break;
+    if (cursor) requested.add(cursor);
+    if (!page.cursor || requested.has(page.cursor)) { enumerationReason = observe("wallet_balance_pagination_did_not_advance"); break; }
+    cursor = page.cursor;
+    if (pages === MAX_WALLET_BALANCE_SCAN_PAGES) enumerationReason = observe("wallet_balance_page_limit_exceeded");
   }
+  // `enumerationReason` says why rows may be missing. A conflict is about the
+  // named coin type alone, so it is reported separately from it.
+  const enumeratedAll = !options.cursor && enumerationReason === undefined;
+  return {
+    pages, observedBalances: balances, conflictingTypes: conflicting, enumerationReason,
+    blockedReasons: [...observedReasons],
+    rawBalanceFor(coinType: string): string | undefined {
+      const type = normalizeCoinType(coinType);
+      if (conflicting.has(type)) return undefined;
+      return balances.get(type)?.balance ?? (enumeratedAll ? "0" : undefined);
+    }
+  };
 }
 
 function readableBalanceType(balance: SuiClientTypes.Balance): string | undefined {

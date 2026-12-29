@@ -1,3 +1,5 @@
+import { predictAccountIdentity } from "../src/core/read/predictAccountIdentity.js";
+import { suiGrants } from "./fixtures/walletGrants.js";
 import { seedCurrentReadAccount } from "./fixtures/readAccount.js";
 import { Client } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -62,6 +64,91 @@ async function workflowClient(f: Awaited<ReturnType<typeof fixture>>) {
       return result;
     } };
 }
+
+it("withholds a budget proposal when its saved read address is cleared before or during the account read", async () => {
+  const entered = deferred<void>(), release = deferred<void>();
+  const readPredictExposure = vi.fn(async (account: string) => {
+    entered.resolve();
+    await release.promise;
+    return { ...predictAccountIdentity(account), wrapperStatus: "existing" as const,
+      availableUsdc: { raw: "43100000", display: "43.1" }, walletUsdc: null, walletGasSui: null,
+      sessionsAppAuthorized: null, unexpiredGrants: null, coveredMarkets: null, coverage: "Fixture markets",
+      source: "Controlled mainnet observation", checkpointAtStart: "1", ledgerTimeAtStartMs: "1", ledgerTimeAtEndMs: "2" };
+  });
+  const f = await fixture(true, { readPredictExposure });
+  const { connection } = await f.wallet.approve();
+  const clear = await workflowClient(f);
+  const propose = (principalRaw: string) => f.call(TOOL_NAMES.settingsCreateLocalSettingsSession, {
+    predictPreparation: { kind: "start", principalRaw, allowanceRaw: "20000" }
+  });
+  const cards = () => f.wallet.run(() => f.records.db.prepare("SELECT id FROM live_read_cards ORDER BY id").all());
+  const before = cards();
+  expect(packet(await propose("10000")).error.details.reason).toContain("allowed loss cannot exceed it");
+  expect(readPredictExposure).not.toHaveBeenCalled();
+  const pending = propose("1000000");
+  await entered.promise;
+  try {
+    expect((await clear.act({ action: "settings_clear_read_address", operationId: (clear.snapshot.data as SettingsView).operationId,
+      connectionId: connection.connectionId, account: f.wallet.account })).isError).toBeFalsy();
+  } finally { release.resolve(); }
+  for (const denied of [await pending, await propose("1000000")]) {
+    expect(denied.isError).toBe(true);
+    expect(packet(denied).error.details.reason).toContain("saved read address");
+    expect(JSON.stringify(denied)).not.toContain("43.1");
+  }
+  expect(readPredictExposure).toHaveBeenCalledTimes(1);
+  expect(cards()).toEqual(before);
+  expect(f.wallet.run(() => f.wallet.workflow.resolveReviewTarget())).toMatchObject({ status: "available", account: f.wallet.account });
+});
+
+it.each(["wallet_unavailable", "connection_state_unconfirmed"] as const)(
+  "preserves %s when a wallet changes during a game proposal and before confirmation", async (reason) => {
+    const entered = deferred<void>(), release = deferred<void>();
+    const readPredictExposure = vi.fn(async (_account: string): Promise<never> => { throw new Error("Fixture exposure unavailable"); });
+    const f = await fixture(true, { readPredictExposure });
+    const { connection } = await f.wallet.approve();
+    const propose = () => f.call(TOOL_NAMES.settingsCreateLocalSettingsSession, {
+      predictPreparation: { kind: "start", principalRaw: "100000000", allowanceRaw: "30000000" }
+    });
+    const created = await propose(), snapshot = card(created);
+    const reference = created._meta![CARD_METADATA_KEY] as { cardId: string; permission: string };
+    const storedCards = () => f.wallet.run(() => f.records.db.prepare("SELECT id FROM live_read_cards ORDER BY id").all());
+    const before = storedCards();
+    readPredictExposure.mockImplementationOnce(async () => {
+      entered.resolve(); await release.promise; throw new Error("Fixture exposure unavailable");
+    });
+    const pending = propose();
+    await entered.promise;
+    try {
+      if (reason === "wallet_unavailable") f.wallet.runtime.block("wallet_state_unavailable");
+      else f.wallet.notify({ topic: "unexpected-session", grants: suiGrants([f.wallet.account]), expiresAt: connection.expiresAt });
+    } finally { release.resolve(); }
+
+    const recovery = reason === "wallet_unavailable" ? /Settings.*restart the connection service/i : /remove it in your wallet app, then check status/i;
+    const expected = { kind: reason === "wallet_unavailable" ? "wallet_unavailable" : "input_invalid",
+      details: { reason, message: expect.stringMatching(recovery), ...(reason === "wallet_unavailable"
+        ? { walletAvailability: { status: "unavailable", reason: "wallet_state_unavailable" } } : {}) } };
+    for (const refused of [await pending, await propose()]) {
+      expect(refused.isError).toBe(true);
+      expect(packet(refused).error).toMatchObject(expected);
+      expect(refused._meta?.[CARD_METADATA_KEY]).toBeUndefined();
+    }
+    const refused = await f.call(CARD_TOOLS.act, { ...reference, revision: snapshot.revision,
+      input: { action: "settings_confirm_predict_preparation", operationId: (snapshot.data as SettingsView).operationId } });
+    expect(refused.isError).toBe(true);
+    const error = packet(refused).error;
+    expect(error).toMatchObject(expected);
+    const current = cardSnapshotSchema.parse(error.details.snapshot);
+    expect(current).toMatchObject({ cardId: snapshot.cardId, revision: snapshot.revision, state: "ready",
+      data: { allowedActions: ["settings_cancel"], predictPreparation: { available: false, unavailableMessage: expect.stringMatching(recovery) } } });
+    expect(storedCards()).toEqual(before);
+    expect(f.wallet.run(() => f.records.db.prepare("SELECT preparationId FROM predict_preparations").all())).toEqual([]);
+    expect(readPredictExposure).toHaveBeenCalledTimes(2);
+    expect(f.wallet.connect).toHaveBeenCalledOnce();
+    expect(f.wallet.sign).not.toHaveBeenCalled();
+    expect(f.wallet.submit).not.toHaveBeenCalled();
+  }
+);
 
 it.each(["signature", "lookup"] as const)("opens and reads Settings through authenticated MCP during a foreign %s deadline-write refusal", async (deadline) => {
   const f = await fixture(), w = f.wallet, signature = deferred<Awaited<ReturnType<typeof w.sign>>>();

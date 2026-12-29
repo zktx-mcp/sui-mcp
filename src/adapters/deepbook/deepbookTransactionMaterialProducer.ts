@@ -1,3 +1,4 @@
+import { readFundingBalanceRaw } from "../../core/read/walletBalance.js";
 import { mergeSwapRefundsIntoFunding, verifyDeepbookSwapCommands } from "./deepbookSwapCommands.js";
 import { SimulationError } from "@mysten/sui/client";
 import { DeepBookClient } from "@mysten/deepbook-v3";
@@ -226,11 +227,7 @@ export function createDeepbookSwapTransactionMaterialProducer(
         sourceAmountRaw: sourceAmountRaw
       });
       for (const requirement of requirements) {
-        const balance = await options.client.core.getBalance({
-          owner: input.account,
-          coinType: requirement.coinType
-        });
-        const heldRaw = BigInt(balance.balance.balance);
+        const heldRaw = await readFundingBalanceRaw(options.client, input.account, requirement.coinType, "balance");
         if (heldRaw < requirement.requiredRaw) {
           const isGasOnly = requirement.coinType === SUI_COIN_TYPE && sourceQuoteAmount.coinType !== SUI_COIN_TYPE;
           return {
@@ -411,7 +408,7 @@ export function createDeepbookSwapTransactionMaterialDigestProducer(
 //   only an explicit SDK code on that error can establish the transport failure;
 // - anything else (other SDK reads, invalid material, adapter checks) is not
 //   classified.
-function buildFailureOutcome(error: unknown): Extract<DeepbookSwapTransactionMaterialProducerOutcome, { status: "blocked" | "refresh_required" }> {
+export function buildFailureOutcome(error: unknown): Extract<DeepbookSwapTransactionMaterialProducerOutcome, { status: "blocked" | "refresh_required" }> {
   const check = (message: string) => [failReviewCheck("deepbook_transaction_material_build_failed",
     "Transaction material build", message, "adapter")] as [ReviewCheck];
   if (error instanceof SimulationError && error.executionError) {

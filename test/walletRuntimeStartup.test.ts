@@ -16,6 +16,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { createRuntimeApplication } from "../src/runtime/application.js";
+import { prepareRuntimeDatabase } from "../src/runtime/prepareRuntimeDatabase.js";
 import { loadBootConfig } from "../src/runtime/config.js";
 import { TOOL_NAMES } from "../src/mcp/toolNames.js";
 import { CARD_METADATA_KEY, CARD_TOOLS } from "../src/mcp-ui/contracts.js";
@@ -427,7 +428,7 @@ it("uses the same approved project and profile identity for stdio peers", async 
       expect(process.listenerCount("SIGTERM")).toBe(processListeners.get("SIGTERM")!.size + index + 1);
     }
     // Peers share one owner only when they also store the same local data format.
-    const expected = fingerprint(JSON.stringify({ dataFormat: "sui-mcp.local-data.3", network: "mainnet", chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
+    const expected = fingerprint(JSON.stringify({ dataFormat: "sui-mcp.local-data.4", network: "mainnet", chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
       walletConnectProjectId: WALLETCONNECT_PROJECT_ID, grpcOverride: null, graphqlOverride: null }));
     expect(fingerprint(WALLETCONNECT_PROJECT_ID)).toBe(approvedProjectFingerprint);
     expect(controls.map((control) => control.configurationId)).toEqual([expected, expected, expected]);
@@ -453,11 +454,18 @@ it("accepts only backend initialization, restoration and state failures in the p
   }
 });
 
+async function seedCurrentWalletProfile(directory: string, kind: Parameters<typeof seedWalletSdk>[1]) {
+  const config = loadBootConfig({ SUI_MCP_DATA_DIR: directory });
+  prepareRuntimeDatabase(config.activityDatabasePath);
+  await seedWalletSdk(directory, kind);
+  return config;
+}
+
 it.each(["expired_pairing", "inactive_pairing"] as const)("recovers the initial real SDK %s cleanup only through scoped Settings", async (kind) => {
   const directory = mkdtempSync(join(tmpdir(), "say-runtime-sdk-held-")), relay = await walletRelay();
   source.realRelay = relay.url;
-  await seedWalletSdk(directory, kind);
-  const app = await createRuntimeApplication(loadBootConfig({ SUI_MCP_DATA_DIR: directory }), { info() {}, warn() {}, error() {} });
+  const config = await seedCurrentWalletProfile(directory, kind);
+  const app = await createRuntimeApplication(config, { info() {}, warn() {}, error() {} });
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const response = {} as { result: StartupToolResult };
     await app.handleMcp({ call: { name, arguments: args } } as unknown as IncomingMessage, response as unknown as ServerResponse);
@@ -514,8 +522,9 @@ it.each(["expired_pairing", "inactive_pairing"] as const)("recovers the initial 
 
 it("keeps an unrecorded SDK session unapproved after Settings restart and Reset", async () => {
   const directory = mkdtempSync(join(tmpdir(), "sui-runtime-reconciliation-")), relay = await walletRelay();
-  source.realRelay = relay.url; relay.release(); await seedWalletSdk(directory, "session");
-  const app = await createRuntimeApplication(loadBootConfig({ SUI_MCP_DATA_DIR: directory }), { info() {}, warn() {}, error() {} });
+  source.realRelay = relay.url; relay.release();
+  const config = await seedCurrentWalletProfile(directory, "session");
+  const app = await createRuntimeApplication(config, { info() {}, warn() {}, error() {} });
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const response = {} as { result: StartupToolResult };
     await app.handleMcp({ call: { name, arguments: args } } as unknown as IncomingMessage, response as unknown as ServerResponse);

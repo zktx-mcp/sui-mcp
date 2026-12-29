@@ -1,3 +1,5 @@
+import { readFundingEvents } from "../read/predictFundingEvents.js";
+import { reconcileFunding, type PredictFundingTerms } from "./predictFunding.js";
 import { readCoinReservation } from "./transactionFunding.js";
 import type { SuiClientTypes } from "@mysten/sui/client";
 import type { CoinUnit } from "../read/coinMetadata.js";
@@ -6,7 +8,7 @@ import { ptbMermaid } from "./ptbGraph.js";
 import {
   publicEffectsStatus,
   readable,
-  readReceiptResponse,
+  readReceiptResponse, receiptAccountChanges,
   type ReceiptResponseFacts,
   type ReviewedOutputGuard,
   isReceiptNotFoundError,
@@ -81,6 +83,8 @@ export type PublicChainReceiptEvent = {
 export type PublicChainReceiptPtbGraph = { mermaid: { text: string; namedText: string } };
 
 export type PublicChainReceipt = {
+  funding?: ReturnType<typeof reconcileFunding>;
+  postFundingBalance?: import("./suiChainReceiptEvidence.js").SuiChainReceiptObservation["postFundingBalance"];
   txDigest: string;
   sender: string | undefined;
   effectsStatus: SuiChainReceiptEffectsStatus;
@@ -120,6 +124,7 @@ export type ReadPublicChainReceiptOptions = {
   // Optional best-effort resolver for a balance-change coin's verified decimals and
   // symbol (the shared coin-metadata cache + DeepBook fallback). When omitted, the
   // receipt keeps raw amounts. Wired in start.ts from the read service.
+  reviewedFunding?: (digest: string, sender: string) => PredictFundingTerms | undefined;
   reviewedOutputGuard?: (digest: string, sender: string) => ReviewedOutputGuard | undefined;
   resolveCoinUnit?: (coinType: string) => Promise<CoinUnit>;
 };
@@ -165,7 +170,8 @@ export async function readPublicChainReceipt(
     try { guard = options.reviewedOutputGuard?.(digest.data, facts.sender); }
     catch { /* Local review instructions are optional context for a verified chain failure. */ }
   }
-  const { receipt } = publicChainReceipt(facts, digest.data, chainIdentifier, input.now, guard);
+  const funding = facts.sender && facts.effectsStatus.success ? readable(() => options.reviewedFunding?.(digest.data, facts.sender!)) : undefined;
+  const { receipt } = publicChainReceipt(facts, digest.data, chainIdentifier, input.now, guard, funding);
   return { status: "found", receipt: options.resolveCoinUnit
     ? { ...receipt, balanceChanges: await withCoinDecimals(receipt.balanceChanges, options.resolveCoinUnit) } : receipt };
 }
@@ -173,7 +179,7 @@ export async function readPublicChainReceipt(
 // The public form of one verified response reading. Fields that could not be
 // read are named in `unavailableFields`; the verified effects always remain.
 export function publicChainReceipt(facts: ReceiptResponseFacts, digest: string, chainIdentifier: string, now: Date,
-  guard?: ReviewedOutputGuard): FoundPublicChainReceipt {
+  guard?: ReviewedOutputGuard, funding?: PredictFundingTerms): FoundPublicChainReceipt {
   const { transactionData } = facts;
   const program = transactionData?.program;
   const unavailableFields: string[] = [];
@@ -196,6 +202,10 @@ export function publicChainReceipt(facts: ReceiptResponseFacts, digest: string, 
     events: detail("events", readable(() => facts.events && eventsFromSdk(facts.events))) ?? [],
     ptbGraph: detail("ptbGraph", readable(() => program && ptbGraphFromTransaction(program)))
   };
+  if (facts.effectsStatus.success && funding && facts.sender === funding.account) {
+    receipt.funding = reconcileFunding(funding, readFundingEvents(facts.events, facts.sender),
+      receiptAccountChanges(facts, funding.account));
+  }
   if (unavailableFields.length) receipt.unavailableFields = [...new Set(unavailableFields)];
   return { status: "found", receipt };
 }

@@ -1,3 +1,4 @@
+import { requireBalanceTotals } from "./read/walletBalance.js";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 
 export const SUI_MAINNET_CHAIN_IDENTIFIER = "4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S";
@@ -6,7 +7,7 @@ export const DEFAULT_SUI_GRPC_URL = "https://fullnode.mainnet.sui.io:443";
 // Keep gRPC-web text framing for configured endpoints, including text-only
 // proxies. The caller still has to check the endpoint's chain identifier.
 export function createMainnetGrpcClient(baseUrl: string, baseFetch?: typeof fetch): SuiGrpcClient {
-  return new SuiGrpcClient({ baseUrl, network: "mainnet", format: "text", fetch: transportObservingFetch(baseFetch) });
+  return new SuiGrpcClient({ baseUrl, network: "mainnet", format: "text", interceptors: [requireBalanceTotals], fetch: transportObservingFetch(baseFetch) });
 }
 
 export type SuiEndpointErrorKind =

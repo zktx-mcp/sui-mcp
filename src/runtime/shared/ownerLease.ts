@@ -5,16 +5,20 @@ import { dirname, join } from "node:path";
 export class DataDirectoryOwnedError extends Error {
   readonly code = "DATA_DIRECTORY_OWNED";
 }
-/** An OS-released ownership lock, separate from the product database. No
- * business transaction is held while waiting for a wallet or network reply. */
-export function acquireDataDirectoryOwner(databasePath: string): { close(): void } {
-  const directory = dirname(databasePath);
+export function ensurePrivateDataDirectory(directory: string): void {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const directoryStat = statSync(directory);
   if (!directoryStat.isDirectory() || (process.platform !== "win32" && ((directoryStat.mode & 0o077) !== 0 ||
       (process.getuid !== undefined && directoryStat.uid !== process.getuid())))) {
     throw new Error("The runtime data directory must be private to the current OS user.");
   }
+}
+
+/** An OS-released ownership lock, separate from the product database. No
+ * business transaction is held while waiting for a wallet or network reply. */
+export function acquireDataDirectoryOwner(databasePath: string): { close(): void } {
+  const directory = dirname(databasePath);
+  ensurePrivateDataDirectory(directory);
   const filename = join(directory, "runtime-owner.sqlite");
   if (existsSync(filename)) {
     const stat = lstatSync(filename);

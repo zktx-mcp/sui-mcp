@@ -24,6 +24,7 @@ import { registerSessionTools } from "./tools/session/index.js";
 export type McpServerDeps = {
   assertCurrent?: () => void;
   marketReadLifetime?: () => AbortSignal;
+  predictFunds?: (account: string, signal: AbortSignal) => Promise<import("../core/read/predictFundsObservation.js").PredictFundsObservation>;
   predictUrl?: string;
   cards?: { store: CardStore } | undefined;
   workflow?: WalletWorkflow | undefined;

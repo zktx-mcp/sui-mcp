@@ -1,3 +1,4 @@
+import { prepareRuntimeDatabase } from "./prepareRuntimeDatabase.js";
 import { DeepbookChartIndexer } from "../core/read/deepbookChartIndexer.js";
 import { withRpcDeadline } from "../core/suiEndpoint.js";
 import { createRuntimeReviewComposition } from "./reviewComposition.js";
@@ -16,7 +17,10 @@ import { validateSupportedAdapterLifecycle } from "../adapters/adapterLifecycleV
 import { ADAPTER_PROMPT_SURFACES } from "../adapters/adapterPromptSurfaces.js";
 import { TransactionActivityService } from "../core/activity/transactionActivityService.js";
 import { createSuiReadService } from "../core/read/readService.js";
-import { mainnetPredictSource } from "../core/read/deepbookPredict.js";
+import { predictAccountIdentity } from "../core/read/predictAccountIdentity.js";
+import { predictClock } from "../core/read/deepbookPredict.js";
+import { accountBalance, predictWrapperState, readPredictExposure, readPredictFunds } from "../core/read/predictFunds.js";
+import { mainnetPredictSource, predictReadClient } from "../core/read/deepbookPredict.js";
 import { PREDICT_PAGE } from "../core/read/predictObservation.js";
 import { verifySuiChainReceipt } from "../core/action/suiChainReceiptVerifier.js";
 import { readPublicChainReceipt } from "../core/action/suiChainReceiptReader.js";
@@ -37,7 +41,8 @@ import { RuntimeDataAccess } from "./shared/dataAccess.js";
 import { createInternalMcpHandler } from "./shared/mcpHttp.js";
 import type { SharedApplication } from "./shared/server.js";
 
-export async function createRuntimeApplication(bootConfig: BootConfig, logger: Logger, ownerId: string = randomUUID()): Promise<SharedApplication> {
+export async function createRuntimeApplication(bootConfig: BootConfig, logger: Logger, ownerId: string = randomUUID(),
+  openDatabase = prepareRuntimeDatabase(bootConfig.activityDatabasePath)): Promise<SharedApplication> {
   const access = new RuntimeDataAccess();
   const owner = new AbortController();
   const ownership = acquireDataDirectoryOwner(bootConfig.activityDatabasePath);
@@ -50,7 +55,7 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
   let chart: ReturnType<typeof createDeepbookUsdcChartService> | undefined;
   try {
     const store = new SqliteActivityStore({
-      databasePath: bootConfig.activityDatabasePath,
+      databasePath: bootConfig.activityDatabasePath, openDatabase,
       guardDatabase: access.guardDatabase,
       validateAdapterLifecycle: validateSupportedAdapterLifecycle
     });
@@ -147,15 +152,24 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
           network: config.network,
           expectedChainIdentifier: config.expectedChainIdentifier,
           readChainIdentifier,
+          reviewedFunding: (digest, sender) => workflowRecords.reviewedFunding(digest, sender),
           reviewedOutputGuard: (digest, sender) => workflowRecords.reviewedOutputGuard(digest, sender),
           resolveCoinUnit: (coinType) => readService.resolveCoinUnit(coinType)
         },
         input
       );
     const { sessions, computation: reviewComputationDeps } = createRuntimeReviewComposition({ store, logger, ownerId,
-      client: suiClient, chainIdentifier, expectedChainIdentifier: config.expectedChainIdentifier, readService });
+      client: suiClient, grpcUrl: config.grpcUrl, chainIdentifier, expectedChainIdentifier: config.expectedChainIdentifier, readService });
     const predictUrl = new URL(PREDICT_PAGE, `http://${config.reviewHost}:${config.reviewPort}`).href;
     const marketReadLifetime = () => AbortSignal.any([owner.signal, marketSource!.signal]);
+    const observeFunds = async <T>(reader: (client: ReturnType<typeof predictReadClient>, account: string, signal: AbortSignal) => Promise<T>,
+      account: string, requestSignal: AbortSignal) => {
+      const lifetime = AbortSignal.any([marketReadLifetime(), requestSignal]);
+      const signal = AbortSignal.any([lifetime, AbortSignal.timeout(8_000)]);
+      const observation = await reader(predictReadClient(config.grpcUrl, signal), account, signal);
+      lifetime.throwIfAborted();
+      return observation;
+    };
     const httpHandler = createReviewRequestHandler({
       logger,
       predict: {
@@ -183,10 +197,21 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       runtime: walletRuntime, computation: reviewComputationDeps, verifyReceipt: chainReceiptVerifier, signatureClient: suiClient,
       assertCurrent: access.assertCurrent, bindExternalEvent: (work) => access.bind(work), logger,
       invocationMarks: () => access.invocationMarks(),
+      checkPredictWrapper: (account, ownerSignal) => withRpcDeadline(8000, async signal => {
+        await predictClock(suiClient, signal);
+        return predictWrapperState(suiClient, account, signal);
+      }, ownerSignal).catch(() => "unavailable" as const),
+      readPostFundingBalance: (account, ownerSignal) => withRpcDeadline(8000, async signal => {
+        const balance = await accountBalance(suiClient, account, signal);
+        const time = await predictClock(suiClient, signal);
+        return balance ? { account, wrapperId: predictAccountIdentity(account).wrapperId, availableUsdcRaw: balance.raw,
+          observedAt: new Date(Number(time.time)).toISOString() } : undefined;
+      }, ownerSignal),
       submitTransaction: (transaction, signature) => suiClient.core.executeTransaction({ transaction, signatures: [signature] })
     });
     const settingsRecords = store.createSettingsWorkflowStore(ownerId);
     settings = new SettingsWorkflow({ records: settingsRecords, files: new SettingsFileStore(dirname(bootConfig.activityDatabasePath)),
+      readPredictExposure: account => observeFunds(readPredictExposure, account, owner.signal),
       activity: store, localData, validateUpload: validateSealedBackup, preferences: preferencesRepository, wallet: workflow, assertCurrent: access.assertCurrent, runMaintenance: (work) => access.run(work),
       resolveEndpoint: (input) => localSettings.resolveEndpointChange(input),
       verifyEndpoint: (input) => localSettings.prepareEndpointChange(input),
@@ -216,6 +241,7 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
     const mcp = createInternalMcpHandler(() => createMcpServer({
       marketReadLifetime,
       predictUrl,
+      predictFunds: (account, signal) => observeFunds(readPredictFunds, account, signal),
       assertCurrent: access.assertCurrent,
       cards: { store: cards! },
       workflow,

@@ -1,3 +1,4 @@
+import { requiredWrapperStatus, type PredictFundingTerms } from "../action/predictFunding.js";
 import { SUI_DECIMALS, SUI_TYPE_ARG } from "@mysten/sui/utils";
 import { randomUUID } from "node:crypto";
 import { attemptWorkFacts, fixedReviewTarget, workflowConnectionEligibility, walletActionDecision, type ConnectionContext, type EvaluatedWorkflowState, type LookupWork, type ReviewReadTarget } from "./workflowState.js";
@@ -16,7 +17,7 @@ import type { VerifySuiChainReceiptInput, SuiChainReceiptVerificationResult } fr
 import type { SessionStore } from "./sessionStore.js";
 import type { CardRecord, CardPreparation, ReceiptDisplay, WalletDisplay } from "./cardSession.js";
 import { SqliteWalletWorkflowStore, WorkflowConflict, type ConnectionResponseOwner, type RetainedSignatureOutcome } from "./sqliteWalletWorkflowStore.js";
-import { isManagedConnectedWallet, WalletUserRejectedError, WalletUnavailableError,
+import { connectedAssetReadTarget, isManagedConnectedWallet, WalletUserRejectedError, WalletUnavailableError,
   type WalletAvailability, type WalletRecoveryImpact, type WalletSession } from "./walletConnection.js";
 import { isInitialChainObservation, lookupFailureMessages, requestProgress, type LookupFailureReason, type RequestWorkFacts, type TransactionRequest } from "./transactionRequest.js";
 import { projectConnectionView, projectReviewView, parseWorkflowAction, type WorkflowView } from "./workflowView.js";
@@ -149,6 +150,8 @@ export class WalletWorkflow {
     sessions: SessionStore; ownerId: string;
     runtime: WalletRuntime;
     computation: ReviewComputationDeps;
+    checkPredictWrapper?(account: string, signal: AbortSignal): Promise<"absent" | "existing" | "unavailable">;
+    readPostFundingBalance?(account: string, signal: AbortSignal): Promise<NonNullable<import("../action/suiChainReceiptEvidence.js").SuiChainReceiptObservation["postFundingBalance"]> | undefined>;
     verifyReceipt(input: VerifySuiChainReceiptInput): Promise<SuiChainReceiptVerificationResult>;
     submitTransaction(bytes: Uint8Array, signature: string): Promise<unknown>;
     assertCurrent(): void;
@@ -628,14 +631,22 @@ export class WalletWorkflow {
       }
     };
   }
-  resolveReviewTarget(): { status: "available"; connectionId: string; account: string } |
-    { status: "unavailable"; reason: "wallet_unavailable" | "connection_required" | "connection_state_unconfirmed" } {
+  resolveReviewTarget(requireSavedReadAddress = false): { status: "available"; connectionId: string; account: string } |
+    { status: "unavailable"; reason: "wallet_unavailable"; walletAvailability: Exclude<WalletAvailability, { status: "available" }> } |
+    { status: "unavailable"; reason: "connection_required" | "connection_state_unconfirmed" | "read_address_required" } {
     const context = this.reconcileConnectionContext(), record = this.options.records.currentConnection();
-    if (context.walletAvailability.status !== "available") return { status: "unavailable", reason: "wallet_unavailable" };
+    if (context.walletAvailability.status !== "available") return { status: "unavailable", reason: "wallet_unavailable", walletAvailability: context.walletAvailability };
     if (context.connectionReconciliationRequired) return { status: "unavailable", reason: "connection_state_unconfirmed" };
     const account = record && fixedChainAccount(record.connection, SUI_MAINNET_WALLET_CHAIN);
-    return account && record && this.options.records.isUsableConnection(record.connection.connectionId, this.now(), SUI_MAINNET_WALLET_CHAIN, account)
-      ? { status: "available", connectionId: record.connection.connectionId, account } : { status: "unavailable", reason: "connection_required" };
+    if (!account || !record || !this.options.records.isUsableConnection(record.connection.connectionId, this.now(), SUI_MAINNET_WALLET_CHAIN, account)) {
+      return { status: "unavailable", reason: "connection_required" };
+    }
+    const connectionId = record.connection.connectionId;
+    if (requireSavedReadAddress) {
+      const read = connectedAssetReadTarget(context);
+      if (read?.account !== account || read.connectionId !== connectionId) return { status: "unavailable", reason: "read_address_required" };
+    }
+    return { status: "available", connectionId, account };
   }
   private reconcileConnectionFacts() {
     this.assertCurrent(); this.synchronizeWalletState(undefined, "checks"); this.recoverDisconnects();
@@ -949,6 +960,9 @@ export class WalletWorkflow {
           await this.evaluateReview(id, "local");
           throw new WorkflowConflict("The transaction details needed for this approval request are no longer available.");
         }
+        const reviewed = material.review.reviewState?.humanReadableReview;
+        const funding = reviewed?.kind === "predict_funding_review" ? reviewed.funding : undefined;
+        if (funding) await this.assertFundingTarget(funding);
         this.assertWalletAvailable(run);
         let admitted;
         try { admitted = this.options.records.admitRequest(record, action, material, connection, run.runId); }
@@ -956,7 +970,7 @@ export class WalletWorkflow {
           if (error instanceof WorkflowConflict) this.options.sessions.recordEvaluationEvents(error.events);
           throw error;
         }
-        if (admitted.created) void this.sign(admitted.request, action.connectionId, material.transactionBytesBase64, run).catch(() => this.report("signature_request"));
+        if (admitted.created) void this.sign(admitted.request, action.connectionId, material.transactionBytesBase64, run, funding).catch(() => this.report("signature_request"));
         return;
       }
       case "stop_waiting": this.options.records.stopFromCard(record); return;
@@ -1099,11 +1113,17 @@ export class WalletWorkflow {
     if (this.options.records.request(id)?.requestStatus === "awaiting_signature") this.recordSignatureOutcome(id, { stage: "reply_not_submitted",
       reason: "The approval request was no longer current when its returned signature was checked. It will not be submitted. Nothing was submitted." });
   }
-  private async sign(request: TransactionRequest, connectionId: string, bytesBase64: string, run: WalletRun): Promise<void> {
-    try { await this.performSignature(request, connectionId, bytesBase64, run); }
+  private async assertFundingTarget(terms: PredictFundingTerms) {
+    if (await this.options.checkPredictWrapper?.(terms.account, this.owner.signal) !== requiredWrapperStatus(terms.movement)) {
+      throw new WorkflowConflict("The Predict account state changed or is unavailable. Inspect the account and request a new review.");
+    }
+  }
+
+  private async sign(request: TransactionRequest, connectionId: string, bytesBase64: string, run: WalletRun, funding?: PredictFundingTerms): Promise<void> {
+    try { await this.performSignature(request, connectionId, bytesBase64, run, funding); }
     finally { this.parentSignatureWork.delete(request.attemptId); this.completeCallback({ kind: "request", id: request.attemptId, field: "sdk_pending" }); }
   }
-  private async performSignature(request: TransactionRequest, connectionId: string, bytesBase64: string, run: WalletRun): Promise<void> {
+  private async performSignature(request: TransactionRequest, connectionId: string, bytesBase64: string, run: WalletRun, funding?: PredictFundingTerms): Promise<void> {
     let response: SuiWalletRevision & { transactionBytes: string; signature: string };
     // Set once the sign command was handed to the run. Before that, this
     // parent knows nothing was sent; after it, only the reply can say more.
@@ -1163,6 +1183,7 @@ export class WalletWorkflow {
       // The one admission procedure runs the current network and session
       // checks itself, then applies the deadline, stop, owner, run, Settings
       // and connection checks in one transaction with this run's proof.
+      if (funding) await this.assertFundingTarget(funding);
       if (!await this.options.records.admitSubmission(verified, this.owner.signal)) { this.endClosedReply(request.attemptId); return; }
     } catch (error) {
       // SDK verification can itself depend on a remote source. An exception is
@@ -1223,7 +1244,8 @@ export class WalletWorkflow {
         const admitted = this.options.records.requestReview(id);
         const deadline = this.options.records.authority(id)?.lookup_deadline;
         const remainingMs = deadline && !explicit ? Math.max(0, Date.parse(deadline) - this.now().getTime()) : undefined;
-        result = await this.options.verifyReceipt({ signal: this.owner.signal, remainingMs, txDigest: request.transactionDigest, reviewedTransactionDigest: request.transactionDigest, account: request.account, now: this.now() });
+        const funding = admitted?.humanReadableReview?.kind === "predict_funding_review" ? admitted.humanReadableReview.funding : undefined;
+        result = await this.options.verifyReceipt({ ...(funding ? { funding } : {}), signal: this.owner.signal, remainingMs, txDigest: request.transactionDigest, reviewedTransactionDigest: request.transactionDigest, account: request.account, now: this.now() });
         this.assertCurrent();
         if (result.status === "verified_success" || result.status === "verified_failure") {
           let details: ReturnType<typeof projectReadCardResult> | undefined;
@@ -1233,7 +1255,8 @@ export class WalletWorkflow {
               const quantities = admitted?.transactionReviewData?.rawQuantities ?? [];
               const units = new Map(quantities.map(q => [normalizeCoinType(q.asset.coinType), { decimals: q.unit.decimals, symbol: q.asset.symbol }]));
               units.set(normalizeCoinType(SUI_TYPE_ARG), { decimals: SUI_DECIMALS, symbol: "SUI" });
-              const flow = admitted?.humanReadableReview?.assetFlow;
+              const human = admitted?.humanReadableReview;
+              const flow = human?.kind === "swap_human_readable_review" ? human.assetFlow : undefined;
               if (flow) for (const amount of [...flow.outgoing, ...flow.expectedIncoming, ...flow.minimumIncoming, ...flow.fees]) {
                 units.set(normalizeCoinType(amount.coinType), { decimals: amount.decimals, symbol: amount.symbol });
               }
@@ -1248,6 +1271,15 @@ export class WalletWorkflow {
             chainReceipt: result.receipt,
             ...(result.status === "verified_failure" ? { failureReason: "chain_execution_failed" as const } : {})
           }, ...(details ? { details } : {}) });
+          if (funding && result.status === "verified_success" && this.options.readPostFundingBalance) {
+            // Completion is durable before enrichment. A lost enrichment cannot reopen submission or receipt lookup.
+            const readBalance = this.options.readPostFundingBalance;
+            void Promise.resolve().then(() => readBalance(request.account, this.owner.signal)).then(observed => {
+              if (!observed || this.stopped) return;
+              this.assertCurrent();
+              this.options.records.recordPostFundingBalance(id, request.transactionDigest, observed);
+            }).catch(() => { if (!this.stopped) this.report("post_funding_balance"); });
+          }
         } else {
           this.options.records.recordObservation(id, result.status, this.now(), flight.explicit);
         }

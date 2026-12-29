@@ -1,3 +1,5 @@
+import { predictUsdcDecimals } from "../read/predictUnits.js";
+import { SUI_DECIMALS } from "@mysten/sui/utils";
 import { assertTransactionFundingMatches } from "./transactionFunding.js";
 import {
   adapterEvidenceClaimSchema,
@@ -272,30 +274,26 @@ export function mapSwapQuotePolicyExpiryToContractDraft(
   now: Date
 ): SwapQuotePolicyExpiryContractMapping {
   const evidence = parseSwapQuotePolicyEvidence(evidenceInput);
+  return mapExpiry(evidence.expiresAt, now, "swap_quote_policy", "Quote validity period checked when the review was prepared");
+}
+function mapExpiry(expiresAt: string, now: Date, prefix: string, source: string): SwapQuotePolicyExpiryContractMapping {
   const checkedAt = now.toISOString();
-  const status = Date.parse(evidence.expiresAt) > now.getTime() ? "current" : "expired";
-  const sourceId = "swap_quote_policy_expiry_source";
-  const claimId = "swap_quote_policy_expiry_claim";
-  const sourceReferences = adapterSourceOfTruthSchema.parse({
-    id: sourceId,
-    kind: "validated_request_fact",
-    network: "sui:mainnet",
-    source: "Quote validity period (retrieval time plus validity duration), checked when the review was prepared",
-    verifiedAt: checkedAt,
-    fields: ["checkedAt", "expiresAt"]
-  }) as AdapterSourceOfTruth;
+  const status = Date.parse(expiresAt) > now.getTime() ? "current" : "expired";
+  const sourceId = prefix + "_expiry_source", claimId = prefix + "_expiry_claim";
+  const sourceReferences = adapterSourceOfTruthSchema.parse({ id: sourceId, kind: "validated_request_fact", network: "sui:mainnet",
+    source, verifiedAt: checkedAt, fields: ["checkedAt","expiresAt"] });
   const evidenceClaim = adapterEvidenceClaimSchema.parse({
     id: claimId,
     factKind: "expiry_status",
     sourceEvidenceId: sourceId,
     checkedAt,
     status,
-    expiresAt: evidence.expiresAt
+    expiresAt
   }) as Extract<AdapterEvidenceClaim, { factKind: "expiry_status" }>;
   const expiry = adapterExpiryEvidenceSchema.parse({
     checkedAt,
     status,
-    expiresAt: evidence.expiresAt,
+    expiresAt,
     evidenceClaimId: claimId
   });
   return { status: "mapped", sourceReferences, evidenceClaim, expiry };
@@ -323,7 +321,7 @@ export type WalletReviewContractAssemblyInput = {
   protocol: string;
   actionKind: string;
   provenance: Parameters<typeof buildWalletReviewInputProvenance>[0];
-  quotePolicy: SwapQuotePolicyEvidence;
+  quotePolicy?: SwapQuotePolicyEvidence;
   objectOwnership: TransactionObjectOwnershipEvidence;
   humanReadableReview: HumanReadableReviewEvidence;
   reviewTimeSimulation: ReviewTimeSimulationEvidence;
@@ -338,10 +336,17 @@ export type WalletReviewContractAssemblyOutcome =
 export function assembleTransactionReviewData(
   input: WalletReviewContractAssemblyInput
 ): WalletReviewContractAssemblyOutcome {
-  const pool = draftWalletReviewContractEvidencePool({
-    quotePolicy: input.quotePolicy,
-    objectOwnership: input.objectOwnership
-  });
+  const review = input.humanReadableReview.review;
+  if ([input.humanReadableReview, input.reviewTimeSimulation, input.objectOwnership].some(
+    evidence => evidence.transactionDigest !== input.reviewedTransactionDigest
+  )) {
+    return { status: "declined", reason: "Reviewed transaction digest differs from bound evidence" };
+  }
+  if ((review.kind === "swap_human_readable_review") !== Boolean(input.quotePolicy) ||
+      input.humanReadableReview.adapterId !== input.adapterId || input.humanReadableReview.actionKind !== input.actionKind ||
+      input.humanReadableReview.protocol !== input.protocol) return { status: "declined", reason: "Unbound review terms" };
+  const pool = input.quotePolicy ? draftWalletReviewContractEvidencePool({ quotePolicy: input.quotePolicy, objectOwnership: input.objectOwnership })
+    : draftFundingPool(input);
   if (pool.status === "declined") {
     return pool;
   }
@@ -357,7 +362,8 @@ export function assembleTransactionReviewData(
   if (gas.status === "unsupported") {
     return { status: "declined", reason: `gas evidence unsupported: ${gas.reason}` };
   }
-  const expiry = mapSwapQuotePolicyExpiryToContractDraft(input.quotePolicy, input.now);
+  const expiry = input.quotePolicy ? mapSwapQuotePolicyExpiryToContractDraft(input.quotePolicy, input.now)
+    : mapExpiry(input.humanReadableReview.expiresAt, input.now, "predict_funding", "Validity of the reviewed funding transaction");
   const human = mapHumanReadableReviewEvidenceToContractDraft(input.humanReadableReview);
 
   const sourceReferences = [
@@ -388,7 +394,7 @@ export function assembleTransactionReviewData(
     claimIds.add(claim.id);
   }
 
-  const quote = parseSwapQuotePolicyEvidence(input.quotePolicy);
+  const quote = input.quotePolicy && parseSwapQuotePolicyEvidence(input.quotePolicy);
   const candidate = {
     schemaVersion: TRANSACTION_REVIEW_SCHEMA_VERSION,
     adapterId: input.adapterId,
@@ -401,7 +407,7 @@ export function assembleTransactionReviewData(
     rawQuantities: pool.rawQuantities,
     gas: gas.gas,
     expiry: expiry.expiry,
-    slippageOrMinOut: {
+    slippageOrMinOut: quote ? {
       ...(quote.enforcement ? { enforcement: quote.enforcement } : {}),
       status: "required_and_verified",
       quoteEvidenceId: quote.quoteEvidenceId,
@@ -411,7 +417,7 @@ export function assembleTransactionReviewData(
       minOutRaw: quote.minimumOutput.raw,
       policySource: "adapter_policy_from_quote_evidence",
       policyEvidenceClaimId: "swap_quote_slippage_policy_claim"
-    },
+    } : { status: "not_required_for_action" },
     objectOwnership: pool.objectOwnership,
     simulation: simulation.simulation,
     humanReadableReview: human.humanReadableReview,
@@ -429,4 +435,34 @@ export function assembleTransactionReviewData(
     };
   }
   return { status: "emitted", contract: parsed.data };
+}
+
+function draftFundingPool(input: WalletReviewContractAssemblyInput): WalletReviewContractEvidencePool | WalletReviewContractAssemblyDecline {
+  const r = input.humanReadableReview.review;
+  const owner = mapTransactionObjectOwnershipEvidenceToContractDraft(input.objectOwnership);
+  const budget = input.reviewTimeSimulation.transaction.gasBudgetRaw;
+  if (owner.status !== "mapped" || r.kind !== "predict_funding_review" || !budget) return { status: "declined", reason: "Missing funding evidence" };
+  const sourceReferences: AdapterSourceOfTruth[] = [owner.sourceReferences];
+  const evidenceClaims: AdapterEvidenceClaim[] = [...owner.evidenceClaims];
+  const rawQuantities: AdapterRawQuantity[] = [];
+  const checked = input.humanReadableReview.derivedAt;
+  const transfer = r.funding.movement !== "create";
+  const role = transfer ? "funding_amount" : "gas_budget";
+  const asset = transfer ? { coinType: r.funding.coinType, symbol: "USDC" } : { coinType: SUI_GAS_COIN_TYPE };
+  const rawAmount = transfer ? r.funding.amountRaw : budget;
+  const amountClaimId = transfer ? "funding_amount_claim" : "review_time_simulation_gas_budget_claim";
+  if (transfer) {
+    sourceReferences.push({ id: "funding_commands", kind: "verified_transaction_material", network: "sui:mainnet", verifiedAt: checked,
+      source: "Exact movement decoded from committed transaction commands", fields: ["rawAmount","asset","amountRole"] });
+    evidenceClaims.push({ id: amountClaimId, sourceEvidenceId: "funding_commands", factKind: "raw_quantity_amount", role, asset, rawAmount });
+  }
+  const decimals = transfer ? predictUsdcDecimals : SUI_DECIMALS;
+  const sourceField = transfer ? "Predict mainnet quote coin decimals" : "Sui native coin decimals";
+  sourceReferences.push({ id: "funding_unit", kind: "pinned_sdk_registry", network: "sui:mainnet", verifiedAt: checked,
+    source: sourceField, fields: ["coinType","decimals"] });
+  evidenceClaims.push({ id: "funding_unit_claim", sourceEvidenceId: "funding_unit", factKind: "unit_metadata",
+    source: "pinned_sdk_metadata", coinType: asset.coinType, decimals });
+  rawQuantities.push({ id: "funding_quantity", role, asset, rawAmount, amountClaimId, unit: { decimals,
+    source: "pinned_sdk_metadata", sourceField, unitClaimId: "funding_unit_claim" } });
+  return { status: "drafted", sourceReferences, evidenceClaims, rawQuantities, objectOwnership: owner.objectOwnership, gasObjectOwnershipLinks: owner.gasObjectOwnershipLinks };
 }

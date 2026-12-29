@@ -1,3 +1,5 @@
+import { readFundingEvents } from "../read/predictFundingEvents.js";
+import type { PredictFundingTerms } from "./predictFunding.js";
 import { isEndpointAccessDenied, withRpcDeadline } from "../suiEndpoint.js";
 import { receiptObservationMessages } from "../session/transactionRequest.js";
 import { publicChainReceipt, type FoundPublicChainReceipt } from "./suiChainReceiptReader.js";
@@ -12,7 +14,7 @@ import {
 import { parseSuiAddress, suiTransactionDigestSchema } from "../suiAddress.js";
 import {
   isReceiptNotFoundError,
-  readReceiptResponse,
+  readReceiptResponse, receiptAccountChanges,
   type ReceiptResponseFacts,
   receiptErrorMessage
 } from "./suiChainReceiptMapping.js";
@@ -43,6 +45,7 @@ export type SuiChainReceiptVerifierClient = {
 };
 
 export type VerifySuiChainReceiptInput = {
+  funding?: PredictFundingTerms | undefined;
   txDigest: string;
   reviewedTransactionDigest: string;
   account: string;
@@ -107,7 +110,7 @@ export async function verifySuiChainReceipt(
       if (chain !== options.expectedChainIdentifier) return undefined;
       readingDigest = true;
       const transaction = await options.client.core.getTransaction({ digest: parsedInput.txDigest,
-        include: { ...SUI_CHAIN_RECEIPT_GET_TRANSACTION_INCLUDE, ...(options.includeDisplay ? { events: true } : {}) }, signal });
+        include: { ...SUI_CHAIN_RECEIPT_GET_TRANSACTION_INCLUDE, ...(options.includeDisplay || input.funding ? { events: true } : {}) }, signal });
       return { chain, transaction };
     }, input.signal);
     if (!read) return { status: "wrong_chain", failureReason: "chain_receipt_unavailable", message: receiptObservationMessages.wrong_chain };
@@ -125,8 +128,12 @@ export async function verifySuiChainReceipt(
   try {
     const facts = readReceiptResponse(result, parsedInput.txDigest);
     const receipt = attemptReceiptObservation(facts, { ...parsedInput, chainIdentifier, fetchedAt: parsedInput.now });
+    if (input.funding && facts.effectsStatus.success) {
+      const events = readFundingEvents(facts.events, parsedInput.account);
+      if (events) receipt.fundingEvents = events;
+    }
     const display = options.includeDisplay
-      ? { display: publicChainReceipt(facts, parsedInput.txDigest, chainIdentifier, parsedInput.now) }
+      ? { display: publicChainReceipt(facts, parsedInput.txDigest, chainIdentifier, parsedInput.now, undefined, input.funding) }
       : {};
     if (!receipt.effectsStatus.success) {
       return {
@@ -207,7 +214,7 @@ function attemptReceiptObservation(facts: ReceiptResponseFacts, input: {
     sender: facts.sender,
     effectsStatus: facts.effectsStatus,
     packageCalls: facts.packageCalls,
-    accountBalanceChanges: accountChanges(facts, input.account),
+    accountBalanceChanges: receiptAccountChanges(facts, input.account),
     objectTypes: facts.objectTypes
   });
   const receipt: SuiChainReceiptObservation = packageCalls && accountBalanceChanges && objectTypes
@@ -216,14 +223,6 @@ function attemptReceiptObservation(facts: ReceiptResponseFacts, input: {
         ...(packageCalls && { packageCalls }), ...(accountBalanceChanges && { accountBalanceChanges }), ...(objectTypes && { objectTypes }) };
   assertNoForbiddenMcpFields(receipt);
   return receipt;
-}
-
-// A row without a readable owner could belong to this account, so its list is
-// unavailable. Another account's unreadable amount says nothing about it.
-function accountChanges(facts: ReceiptResponseFacts, account: string) {
-  if (!facts.balanceRows || facts.balanceRows.some(row => row.address === undefined)) return undefined;
-  const own = facts.balanceRows.filter(row => row.address === account).map(row => row.change);
-  return own.includes(undefined) ? undefined : own;
 }
 
 function verificationFailed(message: string): SuiChainReceiptVerificationResult {

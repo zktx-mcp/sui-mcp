@@ -59,6 +59,10 @@ market cash for a budget. Never infer a winner from spot. Compare only the user'
 USDC budget and describe conditional payouts separately from costs.
 Do not suggest a side or claim admission, payment, personal history or odds.
 
+For personal Predict balances use `read_get_predict_funds` with an available connected read address. Starting or updating a budget also requires that address for its mainnet exposure check. Report wallet USDC, SUI gas and available Predict USDC separately. A wallet total of zero can mean the inventory confirmed the coin was absent. Report a null wallet total as unavailable. Name the market and record coverage when describing escrow, parked funds or positions. An unexpired session grant also depends on current registry authorization.
+
+Before confirming a budget or funding, show the available Predict USDC, Sessions app authorization, unexpired grants and covered queue records. State which observations were unavailable. For a game budget, identify the preparation, starting principal and allowed loss in USDC. “Allow a loss of 30” and “leave 30” give different settings. Resolve ambiguity before opening Settings with `predictPreparation`. Confirming a budget moves no funds. Read committed values with `read_list_predict_preparations`. Ending the game preserves the last setting for historical inquiry. A deposit or withdrawal requires its own Review card and wallet approval.
+
 Only on an explicit Predict screen request, use `read_get_predict_url`.
 Open its URL in the Host's right-hand built-in browser and inspect the
 rendered BTC view. A URL alone does not establish display or placement.

@@ -1,3 +1,4 @@
+import { verifyFundingProjection } from "../adapters/deepbook/predictFundingReview.js";
 import { verifyInstalledMinimum } from "../adapters/reviewAdapters.js";
 import { validateSupportedAdapterLifecycle } from "../adapters/adapterLifecycleValidators.js";
 import type { SqliteActivityStore } from "../core/activity/sqliteActivityStore.js";
@@ -23,6 +24,7 @@ export function createRuntimeReviewComposition(options: {
   const { store, logger, ownerId, ...network } = options;
   const materialStore = store.createTransactionMaterialStore();
   const sessions = new LocalSessionStore({
+    verifyFunding: verifyFundingProjection,
     verifySwapMinimum: verifyInstalledMinimum,
     activityStore: store,
     transactionMaterialStore: materialStore,

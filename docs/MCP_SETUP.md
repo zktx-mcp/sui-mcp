@@ -357,13 +357,15 @@ This downloads the requested published package as needed. On native Windows clie
 
 ### Updating an Existing Sui MCP Installation
 
-**Updating from 0.10.0 or 0.10.1?** Keep your existing data folder and backups. These versions and 0.10.2 use `sui-mcp.local-data.3`. Skip step 3. You still need to stop the shared backend because all connected apps must run the same package release.
+**Updating from 0.10.0 or 0.10.1?** Keep your existing data folder and backups. Published versions 0.10.0, 0.10.1 and 0.10.2 use `sui-mcp.local-data.3`. Skip step 3 when updating among those published releases. You still need to stop the shared backend because all connected apps must run the same package release.
 
-**Updating from 0.9.5 or earlier?** Version 0.10.2 cannot open that folder or import its backups. It refuses the incompatible database at startup and leaves it unchanged. Follow step 3 to preserve the old records or explicitly discard them.
+**Switching to the Predict-enabled source checkout?** Stop the published runtime in every app. Keep its folder and backups with that installation. Configure every app to launch the built checkout using the [developer checkout setup](#developer-checkout-setup) and a new empty `SUI_MCP_DATA_DIR`. Reconnect the wallet there. The checkout also reports version 0.10.2. Check its advertised tools for `read_get_predict_funds`; its backups identify their format as `sui-mcp.local-data.4`. The npm commands below install the published package.
+
+**Updating the published package from 0.9.5 or earlier?** Version 0.10.2 cannot open that folder or import its backups. It refuses the incompatible database at startup and leaves it unchanged. Follow step 3 to preserve the old records or explicitly discard them.
 
 1. [Check that npm has the exact version you intend to install](#published-package-setup). Before closing your current installation, settle pending wallet prompts. For an admitted transaction with an unknown outcome, keep the attempt ID and look up the same transaction digest. Resending a swap could execute it twice.
 2. Disable Sui MCP in every participating app or fully quit those apps. Wait for the shared backend to exit. Closing just a chat or window can leave the old process running.
-3. **Only for a folder created by 0.9.5 or earlier**, move the entire old Sui MCP data folder aside to keep it, or delete that folder if you explicitly choose to discard its contents. To read the preserved records, use an older Sui MCP release that supports their format. On restart the server creates a fresh, empty folder at the same path. If you prefer to leave the old folder in place, point every participating app to the same empty directory instead. See [folder locations and deletion effects](#database-format-mismatch).
+3. **For a database format change**, move the entire old Sui MCP data folder aside to keep it, or delete that folder if you explicitly choose to discard its contents. To read the preserved records, use an older Sui MCP release that supports their format. On restart the server creates a fresh, empty folder at the same path. If you prefer to leave the old folder in place, point every participating app to the same empty directory instead. See [folder locations and deletion effects](#database-format-mismatch).
 4. For a global install, run `npm install -g @zktx.io/sui-mcp@0.10.2` once and keep the `sui-mcp` launch command. If you use npx, update the exact package version in each registration.
 5. Reopen the connections. In each app [confirm the running version](#1-confirm-the-running-server) with `read_get_server_status`. Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.10.2` and `mainnet`. A fresh data folder starts with default settings. Reapply any custom endpoints or networks you use there and connect a wallet when needed.
 
@@ -527,7 +529,7 @@ A card accepts one read selection. Moving between chats or recreating its frame 
 
 First-time installations automatically create the default data folder and database with built-in mainnet endpoints and initial Sui connection scope. No data-directory override or custom endpoint is required. Wallet-dependent features require a connection; public-address reads do not.
 
-A mismatched existing database is refused before writes; incompatible databases and backups are not migrated or converted. The current format is `sui-mcp.local-data.3`; the database and every backup file name it, and any other name is refused. A database with different table, constraint or field definitions also requires an empty data folder. Startup leaves existing files and their committed records in place. Follow [Database format mismatch](#database-format-mismatch) to preserve the old files or explicitly choose a fresh start. Environment overrides keep their existing precedence. See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for the current format, backup scope and card-result retention. Card results do not expire with the input period and can increase DB size. Reset/import removes them along with the affected local data; it is not a card-only space cleanup operation.
+A mismatched existing database is refused before writes; incompatible databases and backups are not migrated or converted. The published 0.10.2 package uses `sui-mcp.local-data.3`. The Predict-enabled source checkout uses `sui-mcp.local-data.4`. Each installation accepts only its own database and backup format. A database with different table, constraint or field definitions also requires an empty data folder. Startup leaves existing files and their committed records in place. Follow [Database format mismatch](#database-format-mismatch) to preserve the old files or explicitly choose a fresh start. Environment overrides keep their existing precedence. See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for the current format, backup scope and card-result retention. Card results do not expire with the input period and can increase DB size. Reset/import removes them along with the affected local data; it is not a card-only space cleanup operation.
 
 ## Local Settings
 
@@ -820,7 +822,7 @@ separate condition and does not by itself shut down the parent read service.
 
 ### Database format mismatch
 
-The startup error `Local database format does not match this runtime` means Sui MCP refused to open the database before writing to it. The folder holds records in another format than `sui-mcp.local-data.3`, the only one this version reads. The old database and its committed records are unchanged, and reinstalling the package leaves them in place. There is no conversion or partial import.
+The startup error `Local database format does not match this runtime` means Sui MCP refused to open the database before writing to it. The folder has a different format or schema from the runtime you launched. Published 0.10.2 expects `sui-mcp.local-data.3`, and the Predict-enabled source checkout expects `sui-mcp.local-data.4`. The old database and its committed records are unchanged, and reinstalling the package leaves them in place. There is no conversion or partial import.
 
 An empty tool list by itself does not show this cause. Use the startup error to confirm it.
 

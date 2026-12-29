@@ -24,6 +24,7 @@ export class ActivityDatabaseFormatError extends ActivityStoreError {
 
 export type SqliteActivityStoreOptions = {
   databasePath: string;
+  openDatabase?: () => SqliteDatabase;
   validateAdapterLifecycle: AdapterLifecycleValidator;
   guardDatabase?: ((database: SqliteDatabase) => SqliteDatabase) | undefined;
 };

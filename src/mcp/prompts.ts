@@ -25,7 +25,7 @@ export const MCP_PROMPTS = [
     text: [
       "Prepare a reviewable Sui action only through Sui MCP's review-session flow.",
       "Use action_create_proposal_review when the input is a structured external payment or Sui action proposal.",
-      "External proposals get read-only local review and never become signing material. Use action_start_review for a natural-language swap intent; after a wallet account is connected, account-bound review can reach ready_for_wallet_review, where an explicit Review card action can request approval in the user’s wallet through the backend.",
+      "External proposals get read-only local review and never become signing material. Use action_start_review for a swap or Predict funding intent; after a wallet account is connected, account-bound review can reach ready_for_wallet_review, where an explicit Review card action can request approval in the user’s wallet through the backend.",
       "For swaps, obtain the maximum slippage from the user before starting the review. Ask for the limit when it is missing.",
       "Present the internal Review card and summarize the returned review checks. This MCP response never contains signing data, transaction bytes, or signing readiness; only an explicit UI action and wallet approval authorize the backend request; request status is separate from server-verified chain execution facts."
     ].join("\n")

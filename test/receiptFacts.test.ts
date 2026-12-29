@@ -1,3 +1,5 @@
+import { predictAccountIdentity } from "../src/core/read/predictAccountIdentity.js";
+import { predictUsdc } from "../src/core/read/predictUnits.js";
 import { describe, expect, it } from "vitest";
 import { parseReceipt } from "../review-app/src/receiptFacts.js";
 import { chainReceiptAccount, chainReceiptDigest, chainReceiptObjectId } from "./fixtures/chainReceipt.js";
@@ -227,4 +229,18 @@ describe("parseReceipt", () => {
       "numeric symbol"
     ).toBeNull();
   });
+});
+
+it("refuses malformed or misbound funding details at the receipt display boundary", () => {
+  const receipt = validReceipt(), identity = predictAccountIdentity(chainReceiptAccount);
+  const funding = { status: "unconfirmed", terms: { ...identity, movement: "withdraw", amountRaw: "1000000", coinType: predictUsdc } };
+  const balance = { account: identity.account, wrapperId: identity.wrapperId, availableUsdcRaw: "0", observedAt: receipt.fetchedAt };
+  expect(parseReceipt({ ...receipt, funding, postFundingBalance: balance })?.postFundingBalance).toEqual(balance);
+  for (const fields of [{ funding: { ...funding, status: "pending" } }, { funding, sender: identity.wrapperId },
+    { funding, effectsStatus: { success: false } }, { postFundingBalance: balance },
+    { funding: { ...funding, terms: { ...funding.terms, coinType: "SUI" } } },
+    { funding: { ...funding, terms: { ...funding.terms, wrapperId: identity.accountId } } },
+    { funding, postFundingBalance: { ...balance, wrapperId: identity.accountId } }]) {
+    expect(parseReceipt({ ...receipt, ...fields })).toBeNull();
+  }
 });

@@ -1,3 +1,5 @@
+import { predictAccountIdentity } from "../src/core/read/predictAccountIdentity.js";
+import { Element, installCardDocument } from "./fixtures/cardDom.js";
 import { createDeepbookSwapActionPlan } from "../src/adapters/deepbook/deepbookSwapIntent.js";
 import { bcs } from "@mysten/sui/bcs";
 import { quotePoolCommandResults } from "./fixtures/deepbookQuote.js";
@@ -86,55 +88,6 @@ vi.mock("@modelcontextprotocol/ext-apps", () => ({ App: class {
 
 // DOM primitives only; initialization, state handling, retries and timer cleanup
 // all execute the real lifecycle module. Layout remains an actual Host check.
-class Element extends EventTarget {
-  children: Element[] = [];
-  parent: Element | undefined;
-  ownText = "";
-  className = "";
-  classList = {
-    add: (...names: string[]) => { this.className = [...new Set([...this.className.split(/\s+/).filter(Boolean), ...names])].join(" "); },
-    remove: (...names: string[]) => { this.className = this.className.split(/\s+/).filter((name) => !names.includes(name)).join(" "); }
-  };
-  attributes: Record<string, string> = {};
-  style: Record<string, string> = {};
-  clientHeight = 0;
-  offsetHeight = 0;
-  disabled = false;
-  dataset: Record<string, string> = {};
-  value = "";
-  readOnly = false;
-  open = false;
-  hidden = false;
-  isConnected = true;
-  readonly tagName: string;
-  constructor(tagName: string) { super(); this.tagName = tagName.toUpperCase(); }
-  set textContent(text: string) { this.ownText = text; for (const child of this.children) child.parent = undefined; this.children = []; }
-  get textContent(): string { return this.ownText + this.children.map((child) => child.textContent).join(""); }
-  setAttribute(name: string, value: string): void { this.attributes[name] = value; }
-  getContext() { return { clearRect() {} }; }
-  getAttribute(name: string): string | null { return this.attributes[name] ?? null; }
-  append(...items: Array<Element | string>): void { for (const value of items) {
-    const item = typeof value === "string" ? new Element("#text") : value;
-    if (typeof value === "string") item.textContent = value;
-    item.remove(); item.parent = this; this.children.push(item);
-  } }
-  prepend(...items: Element[]): void { for (const item of items) { item.remove(); item.parent = this; } this.children.unshift(...items); }
-  insertBefore(item: Element, before: Element): void { item.remove(); item.parent = this; this.children.splice(this.children.indexOf(before), 0, item); }
-  replaceChildren(...items: Element[]): void { this.textContent = ""; this.append(...items); }
-  remove(): void { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); this.parent = undefined; }
-  querySelectorAll(selector: string): Element[] {
-    const tags = selector.split(",").map((value) => value.trim());
-    return this.children.flatMap((child) => [...(tags.includes(child.tagName.toLowerCase()) || tags.some((tag) => tag.startsWith(".") && child.className.split(/\s+/).includes(tag.slice(1))) ||
-      (tags.includes("input[data-wallet-network]") && child.tagName === "INPUT" && child.dataset.walletNetwork !== undefined) ||
-      (tags.includes("[data-card-action]") && child.dataset.cardAction !== undefined) ||
-      (tags.includes("[data-settings-file-action]") && child.dataset.settingsFileAction !== undefined) ? [child] : []), ...child.querySelectorAll(selector)]);
-  }
-  querySelector(selector: string): Element | undefined { return this.querySelectorAll(selector)[0]; }
-  click(): void { if (!this.disabled) this.dispatchEvent(new Event("click")); }
-  contains(value: unknown): boolean { return value === this || this.children.some((child) => child.contains(value)); }
-  focus(): void { (document as unknown as { activeElement: Element }).activeElement = this; }
-  select(): void {}
-}
 const instances: Host[] = [];
 let root: Element;
 function state(kind: CardKind, overrides: Partial<CardSnapshot> = {}): CardSnapshot {
@@ -188,13 +141,11 @@ beforeEach(() => {
   vi.mocked(QRCode.toCanvas).mockReset().mockResolvedValue(undefined);
   vi.useFakeTimers(); vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
   root = new Element("main");
-  vi.stubGlobal("document", { getElementById: () => root, createElement: (tag: string) => new Element(tag),
-    createTextNode: (text: string) => { const node = new Element("#text"); node.textContent = text; return node; }, documentElement: new Element("html") });
+  installCardDocument(() => root);
   vi.stubGlobal("Option", class extends Element {
     constructor(text: string, value: string) { super("option"); this.textContent = text; this.value = value; }
   });
   vi.stubGlobal("__SUI_MCP_VERSION__", "fixture");
-  vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "#222222" }));
   vi.stubGlobal("MutationObserver", class { observe() {} disconnect() {} });
 });
 afterEach(async () => {
@@ -740,6 +691,7 @@ it.each([
     const saved = await f.read(card);
     const view = reviewViewSchema.parse(saved.snapshot.data);
     const human = view.review!.state!.humanReadableReview!;
+    if (human.kind !== "swap_human_readable_review") throw new Error("Expected a reviewed swap.");
     const included = mode === "input_coin";
     expect(getters).toEqual(included ? [getter, getter + "_input_fee"] : [getter]);
     const quotedAt = started + getters.length * 6_000;
@@ -6182,4 +6134,28 @@ it("recovers a failed display of the first expired Settings snapshot without cha
     expect(await f.wallet.run(() => f.cards.readSaved(initial.cardId))).toEqual(reads[0]);
     expect(root.textContent).not.toContain("The completed card result cannot change");
   } finally { await app.onteardown?.(); await mcp.close(); await f.close(); }
+});
+
+it("presents the existing game funds and grant on a healthy scoped Settings card before consent", async () => {
+  const delegate = "0x" + "d".repeat(64);
+  const f = await settingsWorkflowFixture({ readPredictExposure: async account => ({
+    ...predictAccountIdentity(account), wrapperStatus: "existing", availableUsdc: { raw: "12000001", display: "12.000001" },
+    unexpiredGrants: [{ session: delegate, expiresAtMs: "9999" }], ledgerTimeAtStartMs: "100", ledgerTimeAtEndMs: "111",
+    checkpointAtStart: "42", sessionsAppAuthorized: true, walletUsdc: null, walletGasSui: null,
+    coveredMarkets: null, coverage: "Account-wide tied-up funds are unknown.", source: "Fixture observation"
+  }) });
+  const mcp = await savedWorkflowMcp({ ...f.wallet, cards: f.cards });
+  try {
+    await f.wallet.approve();
+    const proposal = await mcp.create("settings", { predictPreparation: { kind: "start", principalRaw: "100000000", allowanceRaw: "30000000" } });
+    const app = host(req => mcp.call(req));
+    startCard("settings", settingsRenderer);
+    app.ontoolresult!(proposal);
+    await vi.waitFor(() => expect(root.querySelectorAll("button").find(n => n.textContent === "Confirm budget")?.disabled).toBe(false));
+    expect(root.textContent).toContain("Available Predict USDC12.000001");
+    expect(root.textContent).toContain(delegate);
+    expect(root.textContent).toContain("Queue recordsUnavailable");
+    expect(root.textContent).not.toContain("Use Check status");
+    expect(f.wallet.run(() => f.wallet.activity.listPredictPreparations(f.wallet.account))).toEqual([]);
+  } finally { await mcp.close(); await f.close(); }
 });

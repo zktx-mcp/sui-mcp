@@ -1,3 +1,4 @@
+import { reconcileFunding } from "../action/predictFunding.js";
 import type { SqliteDatabase } from "../activity/sqliteActivityStoreTypes.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
 import { parseReviewStateStructuralInvariants } from "../action/reviewStateValidation.js";
@@ -30,8 +31,12 @@ export function admittedReview(row: Pick<RequestRow, "review_session_id" | "plan
 // the attempt's own approved review and the stored observation, so a restored
 // record explains a failure by the same rule and never by a saved conclusion.
 export function publicTransactionExecution(stored: StoredTransactionExecution, origin: ExecutionOrigin, admitted: ReviewState | undefined): TransactionExecutionSummary {
-  return { ...stored, origin,
-    chainReceipt: publicReceiptEvidence(stored.chainReceipt, admitted?.transactionReviewData?.slippageOrMinOut.enforcement) };
+  const chainReceipt = publicReceiptEvidence(stored.chainReceipt, admitted?.transactionReviewData?.slippageOrMinOut.enforcement);
+  const review = admitted?.humanReadableReview;
+  if (review?.kind === "predict_funding_review" && chainReceipt.effectsStatus.success) {
+    chainReceipt.funding = reconcileFunding(review.funding, stored.chainReceipt.fundingEvents, stored.chainReceipt.accountBalanceChanges);
+  }
+  return { ...stored, origin, chainReceipt };
 }
 
 export function readStoredTransactionRequest(db: SqliteDatabase, id: string): TransactionRequest | undefined {
@@ -46,7 +51,7 @@ export function readStoredTransactionRequest(db: SqliteDatabase, id: string): Tr
   // that cause on read.
   const reason = row.request_status === "completed" ? undefined : row.reason;
   const stored = row.result_json === null ? undefined : storedTransactionExecutionSchema.parse(JSON.parse(row.result_json));
-  const execution = stored && publicTransactionExecution(stored, row.origin!, stored.status === "failure" ? admittedReview(row) : undefined);
+  const execution = stored && publicTransactionExecution(stored, row.origin!, admittedReview(row));
   const result = transactionRequestSchema.parse({ attemptId: row.attempt_id, reviewSessionId: row.review_session_id,
     planId: row.plan_id, reviewRevision: row.review_revision, account: row.account, transactionDigest: row.transaction_digest,
     requestStatus: row.request_status, revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at,

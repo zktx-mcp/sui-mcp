@@ -1,3 +1,5 @@
+import { predictAccountIdentity } from "../read/predictAccountIdentity.js";
+import { predictPreparationSchema } from "../session/predictPreparation.js";
 import { scanContinuitySchema, scanPageFollows, validScanPageBounds, windowCompletion } from "./transactionActivityScanPolicy.js";
 import { SUI_MAINNET_CHAIN_IDENTIFIER } from "../suiEndpoint.js";
 import { parseSuiFunctionTarget } from "./suiFunctionTarget.js";
@@ -195,6 +197,7 @@ function backupRows<T>(schema: z.ZodType<T>, exactCount?: number) {
 }
 
 const payloadSchema: z.ZodType<LocalDataPayload> = z.object({
+  predictPreparations: backupRows(predictPreparationSchema),
   accounts: backupRows(accountRowSchema),
   reviewSessions: backupRows(reviewSessionRowSchema),
   reviewStateSnapshots: backupRows(reviewStateSnapshotRowSchema),
@@ -261,6 +264,11 @@ function validatePayloadSemantics(
   data: LocalDataPayload,
   validateAdapterLifecycle: AdapterLifecycleValidator
 ): void {
+  for (const prep of data.predictPreparations) {
+    const identity = predictAccountIdentity(prep.account);
+    if (identity.wrapperId !== prep.wrapperId || identity.accountId !== prep.accountId) throw invalidBackup("invalid_predict_account_binding");
+  }
+  ensureUnique(data.predictPreparations.map(row => row.preparationId), "duplicate_predict_preparation");
   ensureUnique(data.accounts.map((row) => row.id), "duplicate_account_id");
   ensureUnique(data.accounts.map((row) => `${row.chain_id}:${row.address}`), "duplicate_account_address");
   ensureUnique(data.reviewSessions.map((row) => row.id), "duplicate_review_session_id");
@@ -339,6 +347,15 @@ function validatePayloadSemantics(
       throw invalidBackup("invalid_review_admission_time");
     }
     const result = resultsById.get(row.attempt_id);
+    if (state.humanReadableReview?.kind === "predict_funding_review") {
+      const t = state.humanReadableReview.funding;
+      const plan = validateJsonColumn(session.plan_json, "plan_json", actionPlanSchema);
+      if (!isDeepStrictEqual(plan.adapterData, { movement: t.movement, amountRaw: t.amountRaw })) throw invalidBackup("invalid_funding_plan");
+      const balance = result?.chainReceipt.postFundingBalance;
+      if (balance && (balance.account !== t.account || balance.wrapperId !== t.wrapperId)) throw invalidBackup("invalid_post_funding_balance");
+    }
+    if (result && (result.chainReceipt.fundingEvents || result.chainReceipt.postFundingBalance) &&
+        (state.humanReadableReview?.kind !== "predict_funding_review" || result.status !== "success")) throw invalidBackup("unexpected_funding_evidence");
     const parsed = transactionRequestSchema.safeParse({ attemptId: row.attempt_id, reviewSessionId: row.review_session_id,
       planId: row.plan_id, reviewRevision: row.review_revision, account, transactionDigest: row.transaction_digest,
       ...(row.observation_json === null ? {} : ((parts) => ({ ...(parts.observation ? { lastObservation: parts.observation } : {}),
@@ -770,6 +787,7 @@ export function invalidBackup(reason: string, details: Record<string, unknown> =
 
 export function countsForPayload(data: LocalDataPayload): LocalDataCounts {
   return {
+    predictPreparations: data.predictPreparations.length,
     accounts: data.accounts.length,
     reviewSessions: data.reviewSessions.length,
     reviewStateSnapshots: data.reviewStateSnapshots.length,

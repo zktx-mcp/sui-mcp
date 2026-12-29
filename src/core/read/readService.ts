@@ -1,4 +1,4 @@
-import { AccountInventoryReader } from "./accountInventoryReader.js";
+import { AccountInventoryReader, scanBalancePages } from "./accountInventoryReader.js";
 import { observePredict, type PredictSource } from "./deepbookPredict.js";
 import { DeepbookUsdcPriceService } from "./deepbookUsdcPriceService.js";
 import type { SuiClientTypes } from "@mysten/sui/client";
@@ -433,7 +433,7 @@ export class SuiReadService {
     const acceptedSourceSet =
       acceptedSourceSymbols === undefined ? undefined : new Set(acceptedSourceSymbols);
 
-    const scan = await this.#accounts.scanBalancePages(input.account);
+    const scan = await scanBalancePages(this.#client, { owner: input.account });
     // The group's amounts are known unless one of its own assets conflicts, or
     // the enumeration may have missed one. A conflict in another asset is still
     // listed in `blockedReasons` and changes nothing here.
@@ -892,14 +892,13 @@ export class SuiReadService {
 
   #intentEvidenceAssetGroupBalances(
     assetGroup: SettlementAssetGroup,
-    scan: Awaited<ReturnType<AccountInventoryReader["scanBalancePages"]>>
+    scan: Awaited<ReturnType<typeof scanBalancePages>>
   ): IntentEvidenceSettlementAssetBalance[] {
     return assetGroup.includedAssets.map((asset) => {
-      const observed = scan.observedBalances.get(asset.coinType);
-      if (!observed && (scan.enumerationReason !== undefined || scan.conflictingTypes.has(asset.coinType))) {
+      const currentRawAmount = scan.rawBalanceFor(asset.coinType);
+      if (currentRawAmount === undefined) {
         return { ...asset, walletBalanceEvidence: "unavailable" };
       }
-      const currentRawAmount = observed?.balance ?? "0";
       return {
         ...asset,
         currentRawAmount,

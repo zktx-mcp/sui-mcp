@@ -28,25 +28,31 @@ export const serverIdentitySchema = z.object({
 export type ServerIdentity = z.infer<typeof serverIdentitySchema>;
 export type ControlIdentity = { key: string; databaseId: string; configurationId: string };
 
-export async function loadControlIdentity(databasePath: string, configuration: unknown): Promise<ControlIdentity> {
-  await mkdir(dirname(databasePath), { recursive: true, mode: 0o700 });
+export async function loadControlIdentity(databasePath: string, configuration: unknown, beforeCreate?: () => void): Promise<ControlIdentity> {
+  const controlPath = join(dirname(databasePath), "runtime-control.key");
+  let stat;
+  try { stat = await lstat(controlPath); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    beforeCreate?.();
+    await mkdir(dirname(databasePath), { recursive: true, mode: 0o700 });
+    const temporary = join(dirname(databasePath), `.runtime-control-${randomUUID()}.tmp`);
+    await writeFile(temporary, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
+    try {
+      try { await link(temporary, controlPath); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    } finally { await unlink(temporary); }
+    stat = await lstat(controlPath);
+  }
   const directory = await realpath(dirname(databasePath));
-  const path = join(directory, "runtime-control.key");
-  const temporary = join(directory, `.runtime-control-${randomUUID()}.tmp`);
-  await writeFile(temporary, randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
-  try {
-    try { await link(temporary, path); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-  } finally { await unlink(temporary); }
-  const stat = await lstat(path);
   if (!stat.isFile() || stat.isSymbolicLink() || (process.platform !== "win32" &&
       ((stat.mode & 0o077) !== 0 || (process.getuid !== undefined && stat.uid !== process.getuid())))) {
     throw new Error("The runtime control key must be a private file owned by the current OS user.");
   }
   return {
-    key: secretSchema.parse(await readFile(path, "utf8")),
+    key: secretSchema.parse(await readFile(controlPath, "utf8")),
     databaseId: createHash("sha256").update(join(directory, basename(databasePath))).digest("hex"),
     configurationId: createHash("sha256").update(JSON.stringify(configuration)).digest("hex")
   };

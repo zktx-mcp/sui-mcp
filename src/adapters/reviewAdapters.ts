@@ -1,3 +1,5 @@
+import { PREDICT_FUNDING_STAGE_CATALOG } from "./deepbook/predictFundingReview.js";
+import { PREDICT_FUNDING } from "../core/action/predictFunding.js";
 import { verifyDeepbookMinimum } from "./deepbook/deepbookSwapCommands.js";
 import type { VerifySwapMinimum } from "../core/action/swapQuotePolicyEvidence.js";
 import {
@@ -47,6 +49,7 @@ export type DeepbookReviewAdapterWiring = {
  * descriptors and reports unsupported_action for other plans.
  */
 export type SupportedReviewAdapterWiring = {
+  predictFunding?: ReviewAdapterEvidenceComputer;
   deepbook: DeepbookReviewAdapterWiring;
 };
 
@@ -70,7 +73,7 @@ export const verifyInstalledMinimum: VerifySwapMinimum = (data, quote) => {
 };
 
 export type ReviewAdapterDescriptor = {
-  verifyMinimum: VerifySwapMinimum;
+  verifyMinimum?: VerifySwapMinimum;
   adapterId: string;
   protocol: string;
   actionKind: string;
@@ -87,6 +90,7 @@ export function buildSupportedReviewAdapterDescriptors(
       computeReview: deepbookSwapEvidenceComputer(wiring.deepbook)
     }
   ];
+  if (wiring.predictFunding) descriptors.push({ ...PREDICT_FUNDING, stageCatalogId: PREDICT_FUNDING_STAGE_CATALOG, computeReview: wiring.predictFunding });
   return descriptors;
 }
 

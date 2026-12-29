@@ -136,17 +136,15 @@ export function lookupSettlementNextStep(settlement: LookupSettlement): Workflow
   const reason = LOOKUP_SETTLEMENT_REASONS[settlement.kind];
   return { kind: "check_status", reason, message: LOOKUP_SETTLEMENT_NEXT_STEP_MESSAGES[reason] };
 }
-function walletServiceNextStep(status: WalletAvailability["status"]): WorkflowNextStep | undefined {
-  if (status === "available") return undefined;
+export function walletServiceNextStep(status: Exclude<WalletAvailability["status"], "available">) {
   return { kind: status === "unavailable" ? "open_settings" : "wait", reason: "wallet_unavailable",
     message: status === "unavailable" ? "Open Settings, then Troubleshooting, to restart the connection service. No wallet request was sent."
-      : "Wait for the connection service to finish starting, then check status." };
+      : "Wait for the connection service to finish starting, then check status." } as const;
 }
 export function walletActionDecision(facts: ConnectionFacts & { walletAvailability: Pick<WalletAvailability, "status"> },
   action: "connect" | "disconnect", targetId?: string): { allowed: boolean; nextStep: WorkflowNextStep } {
   const deny = (kind: WorkflowNextStep["kind"], reason: string, message: string) => ({ allowed: false, nextStep: { kind, reason, message } });
-  const service = walletServiceNextStep(facts.walletAvailability.status);
-  if (service) return { allowed: false, nextStep: service };
+  if (facts.walletAvailability.status !== "available") return { allowed: false, nextStep: walletServiceNextStep(facts.walletAvailability.status) };
   if (facts.pendingOperation) return deny("check_status", "operation_busy", "Wait for the current wallet operation and its cleanup to finish, then check this request's status.");
   const selection = walletConnectionEligibility(facts.connection, Date.parse(facts.evaluatedAt), facts.connectionPresence, facts.activeAccount, facts.readAddressCleared);
   if (!facts.connectionPresence.confirmed || !facts.connectionPresence.managed || selection.connectionReconciliationRequired) return deny("check_status", "connection_state_unconfirmed",
@@ -351,8 +349,7 @@ export function workflowEligibility(facts: WorkflowEligibilityFacts) {
   if (session) {
     nextStep = { kind: "none" };
     if (!session.plans[0]?.reviewModel && !request) {
-      const service = walletServiceNextStep(walletAvailability.status);
-      if (service) nextStep = service;
+      if (walletAvailability.status !== "available") nextStep = walletServiceNextStep(walletAvailability.status);
       else if (facts.connectionPresence.unrecorded) nextStep = { kind: "check_status", reason: "connection_state_unconfirmed", message: CONNECTION_RECONCILIATION_MESSAGE };
       else if (facts.pendingOperation) nextStep = { kind: "check_status", reason: "operation_busy", message: "Wait for the current wallet operation and its cleanup to finish, then check this review's status." };
       else if (reviewTarget && connectionEligibility.connection?.connectionId === targetId && connectionEligibility.connection?.sessionPresence === "absent") nextStep = { kind: "request_review", message: "The original wallet session is no longer present. Reconnect a wallet and ask in chat for a new transaction review." };

@@ -1,10 +1,12 @@
+import { predictExposureRows } from "../../../review-app/src/ui/predictExposureView.js";
+import { displayPredictUsdc } from "../../core/read/predictUnits.js";
 import { isInitialChainObservation, lookupFailureMessages, receiptObservationMessages } from "../../core/session/transactionRequest.js";
 import { LOCAL_SETTLEMENT_REASONS } from "../../core/session/workflowState.js";
 import type { TransactionRequest } from "../../core/session/transactionRequest.js";
 import { reviewViewSchema, closedReviewCardSchema, type ReviewView, type ClosedReviewCard } from "../../core/session/workflowView.js";
 import { section, element, row, accordion, button, mono, monoShort, timeValue } from "../../../review-app/src/ui/ui.js";
 import { rawToDisplay, signedRawToDisplay, suiAmount } from "../../../review-app/src/format.js";
-import { failureFactRows, gasRows } from "../../../review-app/src/ui/chainReceiptView.js";
+import { fundingRows, failureFactRows, gasRows } from "../../../review-app/src/ui/chainReceiptView.js";
 import { failureReasonRows } from "../../../review-app/src/ui/receiptSummary.js";
 import { receiptView } from "../../../review-app/src/ui/receiptView.js";
 import { transactionGraph, createTransactionGraph, disposePtbGraphs } from "../../../review-app/src/ui/ptbDiagram.js";
@@ -160,7 +162,12 @@ function reviewedConditions(data: ReviewFacts): HTMLElement {
   const address = displayedReviewAccount(data);
   const receivesHere = human?.recipients.some((item) => item.role === "output_recipient" && item.address === address);
   node.append(row(review.account ? receivesHere ? "Send and receive account" : "Reviewed account" : "Account to review", address ? monoShort(address) : "Not selected"), row("Network", t.common.mainnet));
-  if (human) {
+  if (human?.kind === "predict_funding_review") {
+    const t = human.funding;
+    node.append(row("Predict wrapper", mono(t.wrapperId)), row("Predict account", mono(t.accountId)), ...predictExposureRows(human.exposure));
+    if (t.movement !== "create") node.append(row("Amount", displayPredictUsdc(t.amountRaw) + " USDC"),
+      row("From", mono(t.movement === "withdraw" ? t.wrapperId : t.account)), row("To", mono(t.movement === "withdraw" ? t.account : t.wrapperId)));
+  } else if (human) {
     for (const amount of human.assetFlow.outgoing) node.append(row("You send, up to", `${rawToDisplay(amount.rawAmount, amount.decimals)} ${amount.symbol}`));
     const flow = human.assetFlow.inputFlow, input = human.assetFlow.outgoing[0];
     if (flow && input) {
@@ -215,7 +222,7 @@ function reviewDetails(review: Review, historical = false): HTMLElement {
   if (policy?.maxSlippageBps !== undefined) node.append(row(policy.maxSlippageSource === "action_request" ? "Requested maximum slippage (basis points)" : "Maximum slippage (basis points)", String(policy.maxSlippageBps)));
   if (policy?.policySource) node.append(row("Minimum receive calculation", policy.policySource === "user_explicit" ? "Based on your explicit slippage choice" : "Calculated from the quote and requested slippage limit"));
   for (const change of state.simulation?.balanceChanges ?? []) {
-    const amount = human && [...human.assetFlow.outgoing, ...human.assetFlow.expectedIncoming, ...human.assetFlow.fees].find((item) => item.coinType === change.coinType);
+    const amount = human?.kind === "swap_human_readable_review" && [...human.assetFlow.outgoing, ...human.assetFlow.expectedIncoming, ...human.assetFlow.fees].find((item) => item.coinType === change.coinType);
     node.append(row(`Estimated balance change · ${change.address}`, amount ? `${signedRawToDisplay(change.amount, amount.decimals)} ${amount.symbol}` : `${change.amount} raw units · ${change.coinType}`));
   }
   for (const change of state.simulation?.objectChanges ?? []) node.append(row(`Simulated object · ${change.objectId}`,
@@ -284,7 +291,7 @@ function liveReviewView(initial: CardSnapshot, initialData: ReviewView, act: (in
     };
     const renderDetails = () => {
       const body = reviewDetails(shown.review!);
-      body.append(element("p", "ui-note", "To change the amount, assets or slippage, ask for a new review in chat."), element("p", "ui-note", data.boundary));
+      body.append(element("p", "ui-note", "To change the transaction, ask for a new review in chat."), element("p", "ui-note", data.boundary));
       detail.body.replaceChildren(body); detailsRendered = true;
     };
     const renderControls = () => {
@@ -365,7 +372,7 @@ function transactionFacts(request: TransactionRequest, recordedMessage?: string)
     const receipt = request.execution.chainReceipt;
     const outcome = row("Result", request.execution.status === "success" ? "Transaction succeeded on Sui" : "Transaction failed on Sui");
     outcome.setAttribute("role", "status");
-    facts.append(outcome, ...failureReasonRows(receipt.effectsStatus), ...failureFactRows(receipt.effectsStatus),
+    facts.append(outcome, ...fundingRows(receipt), ...failureReasonRows(receipt.effectsStatus), ...failureFactRows(receipt.effectsStatus),
       row("Sender", mono(receipt.sender)), row(t.common.retrievedAt, timeValue(receipt.source.fetchedAt)),
       element("p", "ui-note", "Additional amount and fee details are unavailable. The verified result is retained."));
   }
@@ -480,7 +487,7 @@ function reviewView(snapshot: CardSnapshot, display?: CardReceiptDisplay, act?: 
       primary.append(decision); node.append(primary);
       if (!proposal) node.append(details("Details", (body) => {
         if (request) body.append(row("Transaction hash", mono(request.transactionDigest)), row("Request updated", timeValue(request.updatedAt)));
-        body.append(reviewDetails(review, !!request), element("p", "ui-note", "To change the amount, assets or slippage, ask for a new review in chat."), element("p", "ui-note", data.boundary));
+        body.append(reviewDetails(review, !!request), element("p", "ui-note", "To change the transaction, ask for a new review in chat."), element("p", "ui-note", data.boundary));
       }));
     }
     return { node, dispose: () => { disposed = true; disposePtbGraphs(node); } };

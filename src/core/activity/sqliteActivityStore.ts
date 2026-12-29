@@ -1,3 +1,5 @@
+import { SqlitePredictPreparations } from "../session/sqlitePredictPreparations.js";
+import { inspectDatabaseFormat } from "./inspectDatabaseFormat.js";
 import { windowCompletion } from "./transactionActivityScanPolicy.js";
 import { parseSuiFunctionTarget } from "./suiFunctionTarget.js";
 import type { PrivateReviewArtifacts } from "../session/privateReviewArtifacts.js";
@@ -11,7 +13,7 @@ import { z } from "zod";
 import { requestProgress, TRANSACTION_REQUEST_STATUSES, transactionRequestStatusSchema, type RequestWorkFacts, type TransactionRequest,
   type TransactionRequestStatus } from "../session/transactionRequest.js";
 import { isDeepStrictEqual } from "node:util";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
@@ -89,7 +91,7 @@ import {
   initializeDatabase
 } from "./sqliteActivityStoreSchema.js";
 import {
-  ActivityStoreError,
+  ActivityDatabaseFormatError, ActivityStoreError,
   type SqliteActivityStoreOptions,
   type SqliteDatabase
 } from "./sqliteActivityStoreTypes.js";
@@ -159,6 +161,8 @@ export class SqliteActivityStore implements ActivityStore {
   readonly chainAccounts: SqliteAccountStore;
   private readonly validateAdapterLifecycle: AdapterLifecycleValidator;
 
+  listPredictPreparations(account: string) { return new SqlitePredictPreparations(this.db).list(account); }
+
   constructor(options: SqliteActivityStoreOptions) {
     this.validateAdapterLifecycle = options.validateAdapterLifecycle;
     const dataDirectory = dirname(options.databasePath);
@@ -169,15 +173,14 @@ export class SqliteActivityStore implements ActivityStore {
         `Could not create the local activity data directory. Check directory permissions or set ${DATA_DIR_ENV}.`
       );
     }
-    if (options.databasePath !== ":memory:" && existsSync(options.databasePath)) {
-      const existing = new Database(options.databasePath, { readonly: true, fileMustExist: true });
-      try { assertCurrentDatabaseFormat(existing); } finally { existing.close(); }
-    }
-    const database = new Database(options.databasePath);
+    if (!options.openDatabase) inspectDatabaseFormat(options.databasePath);
+    const database = options.openDatabase?.() ?? new Database(options.databasePath);
     this.db = options.guardDatabase?.(database) ?? database;
     this.chainAccounts = new SqliteAccountStore(this.db);
     try {
-      initializeDatabase(this.db);
+      if (options.openDatabase) {
+        if (database.name !== options.databasePath || assertCurrentDatabaseFormat(this.db) !== "current") throw new ActivityDatabaseFormatError();
+      } else initializeDatabase(this.db);
       configureDatabase(this.db);
     } catch (error) {
       this.db.close();

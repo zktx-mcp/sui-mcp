@@ -1,3 +1,6 @@
+import { addressFundingSource, readFundingBalanceRaw } from "../core/read/walletBalance.js";
+import { predictReadClient } from "../core/read/deepbookPredict.js";
+import { predictFundingComputer } from "../adapters/deepbook/predictFundingReview.js";
 import { mainnetCoins } from "@mysten/deepbook-v3";
 import { buildSupportedReviewAdapters } from "../adapters/reviewAdapters.js";
 import { validateSupportedAdapterLifecycle } from "../adapters/adapterLifecycleValidators.js";
@@ -13,56 +16,50 @@ import type { verifyMainnetGrpcEndpoint } from "./suiEndpoint.js";
 
 export function createRuntimeReviewDependencies(options: {
   client: Awaited<ReturnType<typeof verifyMainnetGrpcEndpoint>>["client"];
-  chainIdentifier: string; expectedChainIdentifier: string;
+  grpcUrl: string; chainIdentifier: string; expectedChainIdentifier: string;
   materialStore: LocalTransactionMaterialStore; readService: SuiReadService;
 }): ReviewComputationDeps {
   const { client: suiClient, chainIdentifier, materialStore: transactionMaterialStore, readService } = options;
   const config = { network: "mainnet" as const, expectedChainIdentifier: options.expectedChainIdentifier };
+  const transactionObjectOwnershipProducer = createTransactionObjectOwnershipProducer({
+    materialStore: transactionMaterialStore,
+    objectSource: suiClient,
+    fundingSource: addressFundingSource(suiClient),
+    network: config.network,
+    chainIdentifier,
+    expectedChainIdentifier: config.expectedChainIdentifier
+  });
+  const reviewTimeSimulationProducer = createReviewTimeSimulationProducer({
+    client: suiClient,
+    materialStore: transactionMaterialStore,
+    network: config.network,
+    chainIdentifier,
+    expectedChainIdentifier: config.expectedChainIdentifier
+  });
   return {
-        validateAdapterLifecycle: validateSupportedAdapterLifecycle,
-        adapters: buildSupportedReviewAdapters((() => {
-          const transactionObjectOwnershipProducer = createTransactionObjectOwnershipProducer({
-            materialStore: transactionMaterialStore,
-            objectSource: suiClient,
-            fundingSource: suiClient.core,
-            network: config.network,
-            chainIdentifier,
-            expectedChainIdentifier: config.expectedChainIdentifier
-          });
-          const reviewTimeSimulationProducer = createReviewTimeSimulationProducer({
-            client: suiClient,
-            materialStore: transactionMaterialStore,
-            network: config.network,
-            chainIdentifier,
-            expectedChainIdentifier: config.expectedChainIdentifier
-          });
-          return {
-            deepbook: {
-              deepbookQuoteSource: readService,
-              deepbookDeepBalanceSource: async (account: string) => {
-                const balance = await suiClient.core.getBalance({
-                  owner: account,
-                  coinType: mainnetCoins.DEEP!.type
-                });
-                return balance.balance.balance.toString();
-              },
-              deepbookTransactionMaterialProducer: createDeepbookSwapTransactionMaterialProducer({
-                client: suiClient,
-                network: config.network,
-                chainIdentifier,
-                expectedChainIdentifier: config.expectedChainIdentifier,
-                materialStore: transactionMaterialStore
-              }),
-              deepbookTransactionMaterialDigestProducer: createDeepbookSwapTransactionMaterialDigestProducer({
-                materialStore: transactionMaterialStore
-              }),
-              transactionObjectOwnershipProducer,
-              deepbookHumanReadableReviewProducer: createDeepbookSwapHumanReadableReviewProducer(),
-              reviewTimeSimulationProducer,
-              ptbVisualizationProducer: (vizInput) =>
-                producePtbVisualizationArtifact({ materialStore: transactionMaterialStore, ...vizInput })
-            }
-          };
-        })())
-      };
+    validateAdapterLifecycle: validateSupportedAdapterLifecycle,
+    adapters: buildSupportedReviewAdapters({
+      predictFunding: predictFundingComputer({ clientForRead: signal => predictReadClient(options.grpcUrl, signal), materialStore: transactionMaterialStore, ownership: transactionObjectOwnershipProducer, simulate: reviewTimeSimulationProducer }),
+      deepbook: {
+        deepbookQuoteSource: readService,
+        deepbookDeepBalanceSource: async account =>
+          (await readFundingBalanceRaw(suiClient, account, mainnetCoins.DEEP!.type, "balance")).toString(),
+        deepbookTransactionMaterialProducer: createDeepbookSwapTransactionMaterialProducer({
+          client: suiClient,
+          network: config.network,
+          chainIdentifier,
+          expectedChainIdentifier: config.expectedChainIdentifier,
+          materialStore: transactionMaterialStore
+        }),
+        deepbookTransactionMaterialDigestProducer: createDeepbookSwapTransactionMaterialDigestProducer({
+          materialStore: transactionMaterialStore
+        }),
+        transactionObjectOwnershipProducer,
+        deepbookHumanReadableReviewProducer: createDeepbookSwapHumanReadableReviewProducer(),
+        reviewTimeSimulationProducer,
+        ptbVisualizationProducer: (vizInput) =>
+          producePtbVisualizationArtifact({ materialStore: transactionMaterialStore, ...vizInput })
+      }
+    })
+  };
 }

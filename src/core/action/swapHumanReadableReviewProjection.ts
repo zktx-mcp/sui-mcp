@@ -27,7 +27,7 @@ export function createSwapHumanReadableReviewEvidence(input: {
   review: HumanReadableReviewEvidence["review"];
   derivedAt: Date;
 }): HumanReadableReviewEvidence {
-  return verifySwapHumanReadableReviewEvidence({
+  return verifySwapProjection({
     transactionMaterial: input.transactionMaterial,
     transactionMaterialDigest: input.transactionMaterialDigest,
     swapQuotePolicy: input.swapQuotePolicy,
@@ -40,26 +40,26 @@ export function createSwapHumanReadableReviewEvidence(input: {
       actionKind: input.actionKind,
       review: input.review,
       derivedAt: input.derivedAt
-    }),
-    now: input.derivedAt
+    })
   });
 }
 
-export function verifySwapHumanReadableReviewEvidence(input: {
+type SwapProjectionInput = {
   transactionMaterial: LocalTransactionMaterialHandle;
   transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
   swapQuotePolicy: SwapQuotePolicyEvidence;
   transactionObjectOwnership: TransactionObjectOwnershipEvidence;
   evidence: HumanReadableReviewEvidence;
-  now?: Date | undefined;
-}): HumanReadableReviewEvidence {
-  const evidence = verifyHumanReadableReviewEvidence({
-    transactionMaterial: input.transactionMaterial,
-    transactionMaterialDigest: input.transactionMaterialDigest,
-    evidence: input.evidence,
-    now: input.now
-  });
+};
 
+export function verifySwapHumanReadableReviewEvidence(
+  input: SwapProjectionInput & { now?: Date | undefined }
+): HumanReadableReviewEvidence {
+  return verifySwapProjection({ ...input, evidence: verifyHumanReadableReviewEvidence(input) });
+}
+
+export function verifySwapProjection(input: SwapProjectionInput): HumanReadableReviewEvidence {
+  const { evidence } = input;
   if (evidence.review.kind !== "swap_human_readable_review") {
     throw new Error("swap human-readable review evidence requires a swap_human_readable_review projection");
   }
@@ -97,6 +97,7 @@ function assertSwapHumanReadableReviewProjectsQuotePolicy(
   evidence: HumanReadableReviewEvidence,
   swapQuotePolicy: SwapQuotePolicyEvidence
 ): void {
+  if (evidence.review.kind !== "swap_human_readable_review") throw new Error("Swap projection required.");
   assertSingleAmountProjection(
     "outgoing",
     evidence.review.assetFlow.outgoing,

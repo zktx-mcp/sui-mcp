@@ -1,3 +1,5 @@
+import { predictBudgetDisplay } from "../../core/session/predictPreparation.js";
+import { predictExposureRows } from "../../../review-app/src/ui/predictExposureView.js";
 import { WALLET_CHAINS, WALLET_CHAIN_LABELS, walletChainsSchema, type WalletChainId } from "../../core/session/chainAccounts.js";
 import { settingsViewSchema, SETTINGS_IMPORT_MAX_SIZE, type SettingsDraft } from "../../core/session/settingsOperation.js";
 import type { CardSnapshot } from "../contracts.js";
@@ -17,13 +19,13 @@ const pageLabels: Record<Page, string> = { overview: "Settings", address: "Addre
   troubleshooting: "Troubleshooting", advanced: "Advanced settings" };
 const menuDescriptions = { address: "Clear the saved address used for implicit asset reads.", networks: "Choose the networks to request when connecting a wallet.", records: "Back up, restore or delete records saved on this computer.",
   troubleshooting: "Check or restart the wallet connection service.", advanced: "Change the Sui network addresses used to retrieve data and send transactions." };
-const recordScope = "Local records are saved addresses, reviews, transaction and activity records, wallet network choices, and Sui network settings on this computer. They do not include wallet keys, wallet connections or wallet approvals.";
+const recordScope = "Local records are game preparations, saved addresses, reviews, transaction and activity records, wallet network choices, and Sui network settings on this computer. They do not include wallet keys, wallet connections or wallet approvals.";
 const restartApps = "Fully quit every app using Sui MCP, then reopen them. Closing a window or quitting only one app may leave Sui MCP running.";
 const serviceLabels = { available: "Ready", initializing: "Starting", recovering: "Restarting", unavailable: "Unavailable" };
 const sourceLabels = { environment: "App launch settings", local_db: "Saved in Sui MCP", builtin_default: "Built-in default" };
 const connectionLabels: Record<WalletConnection["status"], string> = { connected: "Connected", awaiting_approval: "Waiting for wallet approval",
   rejected: "Rejected", failed: "Failed", expired: "Expired", stopped: "Stopped", disconnected: "Disconnected" };
-const recordLabels = [["accounts", "Saved addresses"], ["reviewSessions", "Reviews"], ["reviewRequests", "Transaction requests"],
+const recordLabels = [["predictPreparations", "Game preparations"], ["accounts", "Saved addresses"], ["reviewSessions", "Reviews"], ["reviewRequests", "Transaction requests"],
   ["outcomeUnknownRequests", "Transaction requests with unconfirmed results"], ["externalActivityTransactions", "Activity records"], ["localSettings", "Saved network settings"]] as const;
 const titles: Record<SettingsDraft["kind"], string> = {
   set_endpoint: "Save network address?", restore_endpoint: "Use default network address?", set_wallet_networks: "Save selected networks?", clear_read_address: "Clear saved read address",
@@ -407,6 +409,22 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
       }
       content.append(element("p", "ui-note", "To make another change or try delivery again, ask in chat for a new card."));
       details(content, state.draft ? pageFor(state.draft.kind) : "overview", undefined, state.draft);
+      node.replaceChildren(content); return;
+    }
+    if (state.predictPreparation) {
+      const { previous, next, change, available } = state.predictPreparation;
+      const budget = predictBudgetDisplay(next);
+      content.append(element("h2", undefined, change === "start" ? "Start game preparation" : change === "end" ? "End game preparation" : "Change allowed loss"),
+        row("Preparation", next.preparationId), row("Wallet", next.account), row("Predict account", next.accountId),
+        ...(change === "end" ? [] : predictExposureRows(state.predictPreparation.exposure ?? null)),
+        row("Starting principal", budget.startingPrincipalUsdc + " USDC"), row("Allowed loss", previous && change === "update" ?
+          predictBudgetDisplay(previous).allowedLossUsdc + " USDC" + " → " + budget.allowedLossUsdc + " USDC" : budget.allowedLossUsdc + " USDC"),
+        row("Remaining baseline", budget.remainingBaselineUsdc + " USDC"),
+        element("p", "ui-note", "This setting records your budget. Funds stay where they are."));
+      if (available && act) content.append(action(change === "end" ? "End preparation" : "Confirm budget",
+        { action: "settings_confirm_predict_preparation", operationId: state.operationId }, "primary"));
+      else content.append(element("p", "ui-note", state.predictPreparation.unavailableMessage ?? "Confirmation is unavailable. Read the current preparation in chat."));
+      if (act && state.allowedActions.includes("settings_cancel")) content.append(action("Cancel", { action: "settings_cancel" }));
       node.replaceChildren(content); return;
     }
     const progress = commandProgress && currentSnapshot.state === "ready" && commandProgress.cardId === currentSnapshot.cardId &&

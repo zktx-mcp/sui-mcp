@@ -1,3 +1,4 @@
+import type { SettingsWalletConflict } from "./settingsOperation.js";
 import { z } from "zod";
 
 export const walletDisplaySchema = z.object({
@@ -54,7 +55,7 @@ export type CardResponse = {
   displayAttemptId?: string;
   // retrySameReport: nothing from this download report was recorded because a
   // shared Settings slot was briefly held; the same report may be sent again.
-  error?: { code: "invalid_card_input" | "card_conflict" | "wallet_unavailable"; message: string; retrySameReport?: true };
+  error?: { code: "invalid_card_input" | "card_conflict" | "wallet_unavailable"; message: string; walletRefusal?: SettingsWalletConflict["details"]; retrySameReport?: true };
 };
 export type CardReference = { cardId: string; permission: string };
 export type CardSubmission = CardReference & { revision: number; input: Record<string, unknown> };

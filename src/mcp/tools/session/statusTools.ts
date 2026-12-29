@@ -16,7 +16,7 @@ import { latest, reviewStatusResponseShape, readCurrentReview } from "./shared.j
 import { pendingConnectionStatusSchema, connectionViewSchema, assetReadAccountSchema } from "../../../core/session/workflowView.js";
 import { pendingWalletConnectionOperationSchema } from "../../../core/session/walletConnectionOperations.js";
 
-export function registerSessionStatusTools(server: McpServer, deps: McpServerDeps): void {
+export function registerSessionStatusTools(server: McpServer, deps: Pick<McpServerDeps, "workflow" | "sessions" | "activityStore" | "logger">): void {
   server.registerTool(TOOL_NAMES.sessionGetInteractionStatus, {
     title: "Get local interaction status", description: "Read the current wallet connection, asset read account, and pending interactions.",
     inputSchema: noParamsInputSchema,
@@ -60,7 +60,7 @@ export function registerSessionStatusTools(server: McpServer, deps: McpServerDep
       const session = state.session;
       return okToolResult({ ...reviewStatusResponse(state),
         userAnswerUse: reviewStatusUserAnswerUse(!!session.reviewState, !!session.reviewState?.adapterLifecycle,
-          !!session.reviewState?.humanReadableReview, !!session.reviewState?.simulation, !!state.connectionReconciliationRequired, !!state.lookupIssue,
+          session.reviewState?.humanReadableReview?.kind ?? false, !!session.reviewState?.simulation, !!state.connectionReconciliationRequired, !!state.lookupIssue,
           isNonSignableReview(session), !!state.request && !!state.requestProgress, !!state.request) });
     } catch (error) { return sessionStoreToolError(error, deps.logger); }
   });

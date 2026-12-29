@@ -59,6 +59,14 @@ export function readReceiptResponse(result: SuiClientTypes.TransactionResult<Rec
   };
 }
 
+// A row without a readable owner could belong to this account, so its list is
+// unavailable. Another account's unreadable amount says nothing about it.
+export function receiptAccountChanges(facts: ReceiptResponseFacts, account: string) {
+  if (!facts.balanceRows || facts.balanceRows.some(row => row.address === undefined)) return undefined;
+  const own = facts.balanceRows.filter(row => row.address === account).map(row => row.change);
+  return own.every((change): change is SuiChainReceiptAccountBalanceChange => change !== undefined) ? own : undefined;
+}
+
 export function readable<T>(read: () => T | undefined): T | undefined {
   try { return read(); } catch { return undefined; }
 }

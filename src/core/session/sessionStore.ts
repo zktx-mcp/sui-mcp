@@ -1,3 +1,4 @@
+import { verifyFundingBalanceChanges } from "../action/predictFunding.js";
 import { simulationWithinSwapLimits } from "../action/swapSimulationLimits.js";
 import { safeErrorDiagnostic } from "../errorDiagnostic.js";
 import { canTransitionReview, reviewStatusAfterBinding } from "./reviewTransitions.js";
@@ -151,6 +152,7 @@ export type InMemorySessionStoreOptions = {
     error(message: string, meta?: Record<string, unknown>): void;
   };
   verifySwapMinimum?: VerifySwapMinimum;
+  verifyFunding?: import("../action/humanReadableReviewProjectionVerifier.js").VerifyFundingProjection;
   validateAdapterLifecycle: AdapterLifecycleValidator;
 };
 
@@ -175,6 +177,7 @@ export class LocalSessionStore implements SessionStore {
     "deleteReviewSessionTransactionMaterials" | "deleteTransactionMaterial" | "getTransactionMaterial"
   > | undefined;
   private readonly logger: InMemorySessionStoreOptions["logger"];
+  private readonly verifyFunding: LocalSessionStoreOptions["verifyFunding"];
   private readonly verifyMinimum: VerifySwapMinimum | undefined;
   private readonly validateAdapterLifecycle: InMemorySessionStoreOptions["validateAdapterLifecycle"];
 
@@ -188,6 +191,7 @@ export class LocalSessionStore implements SessionStore {
     this.activityStore = options.activityStore;
     this.transactionMaterialStore = options.transactionMaterialStore;
     this.logger = options.logger;
+    this.verifyFunding = options.verifyFunding;
     this.verifyMinimum = options.verifySwapMinimum;
     this.validateAdapterLifecycle = options.validateAdapterLifecycle;
   }
@@ -769,6 +773,9 @@ export class LocalSessionStore implements SessionStore {
     }
     const humanReadableReview = privateArtifacts.humanReadableReview
       ? verifySupportedHumanReadableReviewEvidence({
+          transactionData: parsed.transactionData,
+          verifyFunding: this.verifyFunding,
+          planData: this.sessions.get(reviewSessionId)?.plans.find(p => p.id === state.planId)?.adapterData,
           transactionMaterial: parsed.transactionMaterial,
           transactionMaterialDigest: parsed.transactionMaterialDigest,
           swapQuotePolicy,
@@ -784,6 +791,11 @@ export class LocalSessionStore implements SessionStore {
           now
         })
       : undefined;
+    if (humanReadableReview?.review.kind === "predict_funding_review") {
+      if (!reviewTimeSimulation || !state.transactionReviewData || state.transactionReviewData.slippageOrMinOut.status !== "not_required_for_action")
+        throw new ReviewEvidenceMismatch("Funding requires a verified simulation and custody contract.");
+      verifyFundingBalanceChanges(humanReadableReview.review.funding, reviewTimeSimulation);
+    }
     if (reviewTimeSimulation && swapQuotePolicy?.enforcement && !simulationWithinSwapLimits(reviewTimeSimulation, swapQuotePolicy)) {
       throw new ReviewEvidenceMismatch("Stored simulation differs from the reviewed amount limits");
     }

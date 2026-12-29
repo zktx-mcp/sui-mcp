@@ -1,3 +1,4 @@
+import { fundingEventSchema, fundingReconciliationSchema } from "./predictFunding.js";
 import { z } from "zod";
 import { makeCanonicalRawU64StringSchema, makeSignedRawIntegerStringSchema, parseSignedRawInteger } from "../numeric/rawU64.js";
 import { normalizeCoinType } from "../read/coinMetadata.js";
@@ -119,7 +120,11 @@ export const suiChainReceiptEffectsStatusSchema = z.discriminatedUnion("success"
   z.object({ success: z.literal(false), ...failureFacts, minimumReceiveFailure: z.literal(true).optional() }).strict()
 ]);
 
+export const postFundingBalanceSchema = z.strictObject({ account: suiAddressStringSchema, wrapperId: suiAddressStringSchema, availableUsdcRaw: makeCanonicalRawU64StringSchema("balance"), observedAt: z.iso.datetime() });
+
 const receiptShape = z.object({
+  fundingEvents: z.array(fundingEventSchema).optional(),
+  postFundingBalance: postFundingBalanceSchema.optional(),
   kind: z.literal("sui_chain_receipt_v1"),
   source: z.object({
     method: z.literal("client.core.getTransaction"),
@@ -138,8 +143,8 @@ const receiptShape = z.object({
 // A complete receipt keeps the full v1 contract. A verified outcome can also be
 // recorded when optional on-chain detail was absent or malformed. The stored and
 // public receipts have the same facts and differ only in their effects status.
-function receiptKinds<Status extends z.ZodType>(effectsStatus: Status) {
-  const receipt = receiptShape.extend({ effectsStatus });
+function receiptKinds<Status extends z.ZodType, Extra extends z.ZodRawShape>(effectsStatus: Status, extra: Extra) {
+  const receipt = receiptShape.extend({ ...extra, effectsStatus });
   return z.discriminatedUnion("kind", [
     receipt,
     receipt.extend({ kind: z.literal("sui_chain_receipt_outcome_v2"),
@@ -151,8 +156,8 @@ function receiptKinds<Status extends z.ZodType>(effectsStatus: Status) {
   ]);
 }
 
-export const suiChainReceiptObservationSchema = receiptKinds(suiChainReceiptObservedStatusSchema);
-export const suiChainReceiptEvidenceSchema = receiptKinds(suiChainReceiptEffectsStatusSchema);
+export const suiChainReceiptObservationSchema = receiptKinds(suiChainReceiptObservedStatusSchema, {});
+export const suiChainReceiptEvidenceSchema = receiptKinds(suiChainReceiptEffectsStatusSchema, { funding: fundingReconciliationSchema.optional() });
 
 // Validates one fresh reading once, before its kind is known. Required fields
 // throw. Optional detail that is absent or malformed becomes undefined, which

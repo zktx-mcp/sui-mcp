@@ -235,7 +235,8 @@ export type SwapHumanReadableReviewSummary =
   HumanReadableReviewSummaryBase<"swap_human_readable_review"> &
   SwapHumanReadableReviewProjection;
 
-export type HumanReadableReviewSummary = SwapHumanReadableReviewSummary;
+export type HumanReadableReviewSummary = SwapHumanReadableReviewSummary |
+  (HumanReadableReviewSummaryBase<"predict_funding_review"> & { funding: import("./predictFunding.js").PredictFundingTerms; exposure: import("../read/predictFundsObservation.js").PredictFundsObservation });
 
 export type ActionPlan<TAdapterData extends UnknownRecord = UnknownRecord> = {
   id: string;

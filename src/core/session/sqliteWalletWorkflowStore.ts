@@ -625,12 +625,20 @@ export class SqliteWalletWorkflowStore {
       { current_attempt_id: string | null } | undefined;
     return row?.current_attempt_id ? this.request(row.current_attempt_id) : undefined;
   }
-  reviewedOutputGuard(digest: string, sender: string) {
+  private currentReceiptReviews(digest: string, sender: string) {
     const attempts = this.db.prepare(`SELECT r.attempt_id FROM review_requests r
       JOIN live_request_authority a ON a.attempt_id=r.attempt_id
       JOIN accounts w ON w.id=r.account_id AND w.chain_id='sui:mainnet'
       WHERE r.transaction_digest=? AND w.address=? AND a.owner_id=?`).all(digest, sender, this.ownerId) as { attempt_id: string }[];
-    const guards = attempts.map(row => this.requestReview(row.attempt_id)?.transactionReviewData?.slippageOrMinOut.enforcement);
+    return attempts.map(row => this.requestReview(row.attempt_id));
+  }
+  reviewedFunding(digest: string, sender: string) {
+    const terms = this.currentReceiptReviews(digest, sender).map(state => state?.humanReadableReview)
+      .map(review => review?.kind === "predict_funding_review" ? review.funding : undefined);
+    return terms.every(value => isDeepStrictEqual(value, terms[0])) ? terms[0] : undefined;
+  }
+  reviewedOutputGuard(digest: string, sender: string) {
+    const guards = this.currentReceiptReviews(digest, sender).map(state => state?.transactionReviewData?.slippageOrMinOut.enforcement);
     const guard = guards[0];
     return guard?.transactionDigest === digest && guards.every(item => isDeepStrictEqual(guard, item)) ? guard : undefined;
   }
@@ -642,6 +650,20 @@ export class SqliteWalletWorkflowStore {
   authority(id: string): RequestAuthority | undefined {
     return this.db.prepare("SELECT * FROM live_request_authority WHERE attempt_id=?").get(id) as RequestAuthority | undefined;
   }
+  recordPostFundingBalance(id: string, digest: string,
+    balance: NonNullable<import("../action/suiChainReceiptEvidence.js").SuiChainReceiptObservation["postFundingBalance"]>) {
+    this.db.transaction(() => {
+      const execution = this.request(id)?.execution;
+      const funding = execution?.chainReceipt.funding;
+      if (execution?.origin !== "verified_here" || execution.txDigest !== digest || execution.status !== "success" ||
+          funding?.terms.account !== balance.account || funding.terms.wrapperId !== balance.wrapperId || execution.chainReceipt.postFundingBalance) return;
+      const row = this.db.prepare("SELECT result_json FROM review_executions WHERE attempt_id=?").get(id) as {result_json: string};
+      const stored = storedTransactionExecutionSchema.parse(JSON.parse(row.result_json));
+      stored.chainReceipt.postFundingBalance = balance;
+      this.db.prepare("UPDATE review_executions SET result_json=? WHERE attempt_id=? AND origin='verified_here'")
+        .run(JSON.stringify(storedTransactionExecutionSchema.parse(stored)), id);
+    }).immediate();
+  }
   executionDetails(id: string): { data: unknown; receiptDisplay?: ReceiptDisplay } | undefined {
     const row = this.db.prepare(`SELECT d.model_json,d.display_json,r.transaction_digest FROM live_execution_details d
       JOIN review_requests r ON r.attempt_id=d.attempt_id WHERE d.attempt_id=?`).get(id) as
@@ -649,7 +671,7 @@ export class SqliteWalletWorkflowStore {
     const execution = row && this.request(id)?.execution;
     if (!row || !execution) return undefined;
     // Bound to the attempt's digest, with the effects status of its own execution record.
-    const data: unknown = publicExecutionDetails(JSON.parse(row.model_json), row.transaction_digest, execution.chainReceipt.effectsStatus);
+    const data: unknown = publicExecutionDetails(JSON.parse(row.model_json), row.transaction_digest, execution.chainReceipt.effectsStatus, execution.chainReceipt.funding, execution.chainReceipt.postFundingBalance);
     assertNoForbiddenMcpFields(data);
     return { data, ...(row.display_json === null ? {} : { receiptDisplay: receiptDisplaySchema.parse(JSON.parse(row.display_json)) }) };
   }

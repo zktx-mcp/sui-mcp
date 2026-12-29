@@ -51,7 +51,7 @@ The package targets Node.js `>=22`. Node 22 or 24 LTS is recommended.
 
 The default data directory name is `sui-mcp` on each supported operating
 system. Sui MCP uses the `SUI_MCP_DATA_DIR` override and the
-`sui-mcp.local-data.3` format identifier. Material source enum values
+`sui-mcp.local-data.4` format identifier. Material source enum values
 `sui_mcp_built` and `sui_mcp_verified` identify backend-built or
 backend-verified material. The database, a backup file and the shared server all
 carry the same format identifier, and any other value is refused. This installation
@@ -79,7 +79,9 @@ PRAGMA synchronous=NORMAL;
 PRAGMA foreign_keys=ON;
 ```
 
-Writes use SQLite's normal file-backed engine. An empty file is initialized to the current schema. An existing file is checked read-only before opening for writes: its table, column, constraint, index and trigger definitions must match the current schema. The schema names its own format in the constraint on `settings_control.data_format`, so a database whose stored JSON has another meaning is refused even when its tables are otherwise the same. The identifier changes whenever a stored field, or the meaning of a stored JSON value, changes. The runtime does not migrate, repair or silently reset another format.
+A joining client authenticates the existing owner using the profile identity and format. New owners inspect the committed SQLite catalog before acquiring the profile lease. Inspection keeps its working data in process memory. New directories receive a fully initialized database before the runtime creates a control credential.
+
+Writes use SQLite's normal file-backed engine. On first startup the runtime publishes a newly initialized database in an empty profile directory. An existing empty database file causes startup to stop. An existing file is checked read-only before opening for writes: its table, column, constraint, index and trigger definitions must match the current schema. The schema names its own format in the constraint on `settings_control.data_format`, so a database whose stored JSON has another meaning is refused even when its tables are otherwise the same. The identifier changes whenever a stored field, or the meaning of a stored JSON value, changes. The runtime does not migrate, repair or silently reset another format.
 
 On a first installation, the runtime creates the default data directory and database automatically; `SUI_MCP_DATA_DIR` is optional. An incompatible existing database remains untouched. Follow [Database format mismatch](MCP_SETUP.md#database-format-mismatch) to preserve it or explicitly choose a fresh start. Product reset during normal operation is a separate confirmed Settings action.
 
@@ -519,7 +521,9 @@ updates preserve the original operation result and card input lifetime.
 
 The runtime accepts one current SQLite structure, checked against its table, column, constraint, index and trigger definitions before writes. There is no migration registry or older-format decoder. All clients sharing a data directory must use the same package release and format.
 
-A current backup carries `format`, `network`, `exportedAt` and its product data. Its `format` must be exactly `sui-mcp.local-data.3`. Import rejects a different format, unknown or missing fields, invalid references or invalid raw quantities. Missing settings or activity arrays are not filled from defaults. Supported `function_scan` provenance remains part of the current format. A file is offered for download only when the same rules accept it for import. Validation failure leaves current data intact.
+Game preparations retain their wallet and canonical Predict identities, starting principal, allowed loss, revision and ended state. A restored preparation is historical. Reconnecting the same wallet grants no permission to change it. Successful funding receipts preserve observed custody events and the wallet balance changes used to verify a withdrawal. The verified execution is saved before a later balance read. A new result card can show that observation with its own time. A card closed earlier retains the facts it displayed.
+
+A current backup carries `format`, `network`, `exportedAt` and its product data. Its `format` must be exactly `sui-mcp.local-data.4`. Import rejects a different format, unknown or missing fields, invalid references or invalid raw quantities. Missing settings or activity arrays are not filled from defaults. Supported `function_scan` provenance remains part of the current format. A file is offered for download only when the same rules accept it for import. Validation failure leaves current data intact.
 
 A failed execution leaves in the backup as it was observed. A backup that states `minimumReceiveFailure`, an execution `origin` or another derived conclusion is rejected. After import, the same rule derives the cause from the restored review and observation, and the result is marked `imported`. A scan keeps the endpoint host and a hash of the full endpoint URL, so a restored page can be continued only against the endpoint that returned it. A restored scan completes a window only when its pages, their recorded order and their source bounds prove it.
 

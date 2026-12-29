@@ -1,3 +1,5 @@
+import { predictFundsObservationSchema } from "../read/predictFundsObservation.js";
+import { predictFundingTermsSchema } from "./predictFunding.js";
 import { swapQuoteInputFlowSchema } from "./swapQuoteAmounts.js";
 import { z } from "zod";
 import { proposalReviewModelSchema } from "../proposal/schemas.js";
@@ -277,7 +279,8 @@ export const swapHumanReadableReviewSummarySchema = humanReadableReviewEnvelopeS
   .merge(swapHumanReadableReviewProjectionSchema);
 
 export const humanReadableReviewSummarySchema = z.discriminatedUnion("kind", [
-  swapHumanReadableReviewSummarySchema
+  swapHumanReadableReviewSummarySchema,
+  humanReadableReviewEnvelopeSchema.extend({ kind: z.literal("predict_funding_review"), funding: predictFundingTermsSchema, exposure: predictFundsObservationSchema })
 ]);
 
 export const actionPlanSchema = z.object({

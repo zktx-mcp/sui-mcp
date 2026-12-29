@@ -1,10 +1,12 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { build } from "vite";
+import { build, normalizePath } from "vite";
+import { predictDeployment } from "../src/core/read/predictDeployment.js";
 import { PRODUCT_DISPLAY_NAME } from "../src/mcp/serverInfo.js";
 
 const root = process.cwd();
+const deploymentModule = normalizePath(resolve(root, "src/core/read/predictDeployment.ts"));
 const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string };
 
 // The pinned npm archive omits this upstream notice. Its UTF-8 contents, including
@@ -67,6 +69,16 @@ for (const kind of ["account", "receipt", "chart", "connect", "disconnect", "rev
   const built = await build({
     configFile: false,
     root,
+    plugins: [{
+      name: "predict-deployment-data",
+      enforce: "pre",
+      load(id) {
+        if (id === deploymentModule) {
+          // Resolve deployment facts at build time. A card has no use for the protocol client.
+          return `export const predictDeployment = ${JSON.stringify(predictDeployment)};`;
+        }
+      }
+    }],
     define: {
       __SUI_MCP_VERSION__: JSON.stringify(manifest.version)
     },

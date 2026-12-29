@@ -1,3 +1,6 @@
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { McpServer } from "@modelcontextprotocol/server";
+import { registerPredictFundsTools } from "../../src/mcp/tools/read/predictFunds.js";
 import type { SqliteActivityStore } from "../../src/core/activity/sqliteActivityStore.js";
 import type { SqliteLocalDataService } from "../../src/core/activity/localDataService.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -16,6 +19,7 @@ import { walletWorkflowFixture } from "./walletWorkflow.js";
 // External endpoint/wallet/chain sources are synthetic. Settings/CardStore,
 // SQLite admission/replacement, file I/O, digests and supervisor paths are real.
 export async function settingsWorkflowFixture(options: Parameters<typeof walletWorkflowFixture>[0] & {
+  readPredictExposure?: NonNullable<ConstructorParameters<typeof SettingsWorkflow>[0]["readPredictExposure"]>;
   existingWallet?: Awaited<ReturnType<typeof walletWorkflowFixture>>;
   existingLocalData?: SqliteLocalDataService;
   validateUpload?: typeof validateSealedBackup;
@@ -23,7 +27,7 @@ export async function settingsWorkflowFixture(options: Parameters<typeof walletW
   env?: NodeJS.ProcessEnv;
 } = {}) {
   const wallet = options.existingWallet ?? await walletWorkflowFixture(options);
-  const records = wallet.run(() => wallet.activity.createSettingsWorkflowStore("fixture-owner", wallet.now));
+  const records = wallet.run(() => wallet.activity.createSettingsWorkflowStore(wallet.ownerId, wallet.now));
   const preferences = wallet.run(() => wallet.activity.createPreferencesRepository());
   const localSettings = new RuntimeLocalSettingsService({ preferencesRepository: preferences, env: options.env ?? {}, now: wallet.now,
     verifyGrpcEndpoint: options.verifyEndpoint ?? (async () => {}), verifyGraphqlEndpoint: options.verifyEndpoint ?? (async () => {}) });
@@ -34,7 +38,7 @@ export async function settingsWorkflowFixture(options: Parameters<typeof walletW
     hasUnsavedWalletOutcome: () => wallet.records.hasUnsavedSignatureOutcome() || wallet.workflow.hasHeldConnectionWork(),
     onDataReplaced: () => { wallet.access.dataReplaced(); wallet.workflow.dataReplaced(); settings.dataReplaced(); },
     verifySuiGrpcUrl: options.verifyEndpoint ?? (async () => {}), verifySuiGraphqlUrl: options.verifyEndpoint ?? (async () => {}) }));
-  const settings = new SettingsWorkflow({ records, files, preferences, activity: wallet.activity, localData, validateUpload: options.validateUpload ?? validateSealedBackup, wallet: wallet.workflow,
+  const settings = new SettingsWorkflow({ ...(options.readPredictExposure ? { readPredictExposure: options.readPredictExposure } : {}), records, files, preferences, activity: wallet.activity, localData, validateUpload: options.validateUpload ?? validateSealedBackup, wallet: wallet.workflow,
     assertCurrent: wallet.access.assertCurrent, runMaintenance: (work) => wallet.run(work),
     resolveEndpoint: (input) => localSettings.resolveEndpointChange(input),
     verifyEndpoint: (input) => localSettings.prepareEndpointChange(input),
@@ -48,7 +52,7 @@ export async function settingsWorkflowFixture(options: Parameters<typeof walletW
         assetReadAccount: context.assetReadAccount, walletAvailability: context.walletAvailability,
         ...(context.connectionReconciliationRequired ? { connectionReconciliationRequired: true as const } : {}) };
     }) });
-  const cards = wallet.run(() => createCardStore({ records: wallet.cardRecords, ownerId: "fixture-owner", assertCurrent: wallet.access.assertCurrent,
+  const cards = wallet.run(() => createCardStore({ records: wallet.cardRecords, ownerId: wallet.ownerId, assertCurrent: wallet.access.assertCurrent,
     now: wallet.now, workflow: wallet.workflow, settings,
     readService: { summarizeAccountInventory: async () => { throw new Error("Unexpected account source"); } },
     publicChainReceiptReader: async () => { throw new Error("Unexpected receipt source"); }, chart: createDeepbookUsdcChartService() }));
@@ -78,6 +82,21 @@ export async function settingsWorkflowFixture(options: Parameters<typeof walletW
   };
   return { wallet, records, preferences, localSettings, localData, files, settings, cards, create, status, delivery, read, act, prepare, confirm, download, saveNetworks,
     async close() { cards.stop(); try { await settings.close(); } finally { if (!options.existingWallet) wallet.close(); } } };
+}
+
+export async function connectPredictReads(f: Awaited<ReturnType<typeof settingsWorkflowFixture>>,
+  predictFunds?: Parameters<typeof registerPredictFundsTools>[1]["predictFunds"]) {
+  const server = new McpServer({ name: "game-settings", version: "1" });
+  const host = new Client({ name: "settings-host", version: "1" });
+  const { logger, workflow, activity: activityStore } = f.wallet;
+  registerPredictFundsTools(server, { logger, workflow, activityStore, ...(predictFunds ? { predictFunds } : {}) });
+  const [local, peer] = InMemoryTransport.createLinkedPair();
+  await f.wallet.run(() => server.connect(peer));
+  await host.connect(local);
+  return {
+    call: (name: string, args: Record<string, unknown> = {}) => f.wallet.run(() => host.callTool({ name, arguments: args })),
+    async close() { await host.close(); await server.close(); }
+  };
 }
 
 // Component checks use the real sealed-file decoder and the same preview as Settings.

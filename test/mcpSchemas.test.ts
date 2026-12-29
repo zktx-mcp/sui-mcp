@@ -672,7 +672,7 @@ describe("MCP schemas", () => {
     expect(
       SUPPORTED_PROTOCOLS.find((protocol) => protocol.id === "deepbook-v3")?.support
     ).toBe("read_and_local_review");
-    expect(SUPPORTED_PROTOCOLS.find(protocol => protocol.id === "deepbook-predict")?.support).toBe("read_only");
+    expect(SUPPORTED_PROTOCOLS.find(protocol => protocol.id === "deepbook-predict")?.support).toBe("read_and_local_review");
   });
 });
 

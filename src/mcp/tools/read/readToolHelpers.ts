@@ -1,4 +1,4 @@
-import { CONNECTION_RECONCILIATION_MESSAGE } from "../../../core/session/walletConnection.js";
+import { connectedAssetReadTarget, CONNECTION_RECONCILIATION_MESSAGE } from "../../../core/session/walletConnection.js";
 import {
   ReadServiceCacheError,
   ReadServiceInputError
@@ -19,7 +19,7 @@ export async function resolveExplicitOrActiveAccount(
   input: AssetAccountInput,
   deps: Pick<McpServerDeps, "activityStore" | "workflow" | "logger">
 ): Promise<
-  | { status: "ok"; account: string }
+  | { status: "ok"; account: string; connectionId?: string | undefined }
   | { status: "error"; result: ReturnType<typeof errorToolResult> }
   | { status: "address_required"; message: string; result: ReturnType<typeof errorToolResult> }
 > {
@@ -59,7 +59,8 @@ export async function resolveExplicitOrActiveAccount(
   }
   try {
     const context = deps.workflow?.reconcileConnectionContext();
-    if (context?.assetReadAccount.status === "available") return { status: "ok", account: context.assetReadAccount.account };
+    const target = connectedAssetReadTarget(context);
+    if (target) return { status: "ok", ...target };
     const availability = context?.walletAvailability ?? walletUnavailable("initialization_failed");
     if (input.mode === "connected_only") {
       if (availability.status !== "available") return { status: "error", result: errorToolResult({ kind: "wallet_unavailable",

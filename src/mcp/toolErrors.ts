@@ -1,4 +1,4 @@
-import { SettingsConflict } from "../core/session/settingsOperation.js";
+import { SettingsConflict, SettingsWalletConflict } from "../core/session/settingsOperation.js";
 import { WalletUnavailableError } from "../core/session/walletConnection.js";
 import { WorkflowConflict } from "../core/session/sqliteWalletWorkflowStore.js";
 import { CardError } from "../core/session/cardSessionStore.js";
@@ -56,6 +56,9 @@ export function transactionActivityToolError(error: unknown, logger: ToolErrorLo
 }
 
 export function sessionDomainToolError(error: unknown) {
+  if (error instanceof SettingsWalletConflict) return errorToolResult({
+    kind: error.reason === "wallet_unavailable" ? "wallet_unavailable" : "input_invalid", details: error.details
+  });
   if (error instanceof WalletUnavailableError) return errorToolResult({ kind: "wallet_unavailable",
     details: { ...(error.availability.status === "unavailable" ? { reason: error.availability.reason } : {}),
       message: error.message, walletAvailability: error.availability } });

@@ -72,6 +72,7 @@ const ADAPTER_SLIPPAGE_POLICY_SOURCE_FIELDS = ["maxSlippageBps", "minOutRaw"] as
 const OBJECT_OWNERSHIP_SOURCE_FIELDS = ["ownerAccount", "objects"] as const;
 
 const ADAPTER_SOURCE_OF_TRUTH_KINDS = [
+  "verified_transaction_material",
   "pinned_sdk_registry",
   "verified_mainnet_onchain_metadata",
   "wallet_account_read",
@@ -82,6 +83,7 @@ const ADAPTER_SOURCE_OF_TRUTH_KINDS = [
 ] as const;
 
 const RAW_QUANTITY_ROLES = [
+  "funding_amount",
   "input",
   "expected_output",
   "minimum_output",
@@ -112,6 +114,7 @@ type SourceEvidenceRequirement = {
 };
 
 const RAW_QUANTITY_AMOUNT_EVIDENCE_BY_ROLE: Record<RawQuantityRole, SourceEvidenceRequirement> = {
+  funding_amount: { kinds: ["verified_transaction_material"], fields: RAW_AMOUNT_SOURCE_FIELDS },
   input: {
     kinds: ["validated_request_fact", "wallet_account_read", "user_explicit_choice"],
     fields: RAW_AMOUNT_SOURCE_FIELDS

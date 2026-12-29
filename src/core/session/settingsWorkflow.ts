@@ -1,3 +1,10 @@
+import { predictAccountIdentity } from "../read/predictAccountIdentity.js";
+import { walletServiceNextStep } from "./workflowState.js";
+import { WalletRunInterruptedError } from "./walletRuntime.js";
+import { CONNECTION_RECONCILIATION_MESSAGE, WalletUnavailableError } from "./walletConnection.js";
+import type { PredictWrapperExposure } from "../read/predictFundsObservation.js";
+import { predictBudgetDisplay, predictPreparationTargetSchema, predictPreparationSchema } from "./predictPreparation.js";
+import { SqlitePredictPreparations } from "./sqlitePredictPreparations.js";
 import { downloadBlockHashes } from "./settingsFileStore.js";
 import { randomUUID } from "node:crypto";
 import { basename, dirname } from "node:path";
@@ -15,7 +22,7 @@ import { DEFAULT_SESSION_TTL_MS } from "./localSession.js";
 import { isSettingsDownloadFile, settingsDownloadPath } from "./settingsFileIdentity.js";
 import { SettingsFileStore, SettingsDownloadPathExists, settingsFileDigest, decodeSettingsChunk } from "./settingsFileStore.js";
 import { SqliteSettingsWorkflowStore, settingsIdentity } from "./sqliteSettingsWorkflowStore.js";
-import { SettingsConflict, settingsCardInputSchema, settingsDownload, isSettingsDownloadFileAction, type SettingsDownloadFileAction, settingsViewSchema, endpointPreparationSchema, storedRestoreCheckSchema, retainedBackupRejection, permitsBackupRecheck, type RestoreCheck, type SettingsAction, type SettingsDraft, type SettingsFile, type SettingsOperation, type SettingsResult, type SettingsView } from "./settingsOperation.js";
+import { SettingsConflict, SettingsWalletConflict, settingsCardInputSchema, settingsDownload, isSettingsDownloadFileAction, type SettingsDownloadFileAction, settingsViewSchema, endpointPreparationSchema, storedRestoreCheckSchema, retainedBackupRejection, permitsBackupRecheck, type RestoreCheck, type SettingsAction, type SettingsDraft, type SettingsFile, type SettingsOperation, type SettingsResult, type SettingsView } from "./settingsOperation.js";
 import type { WalletWorkflow } from "./walletWorkflow.js";
 import { WorkflowConflict } from "./sqliteWalletWorkflowStore.js";
 import type { WalletRuntimeEvent } from "./walletRuntime.js";
@@ -24,6 +31,8 @@ import type { SettingsLocalSaveOutcome } from "./settingsOperation.js";
 // One existing product-session length from physical snapshot readiness.
 export const DOWNLOAD_RETRY_WINDOW_MS = DEFAULT_SESSION_TTL_MS;
 type EndpointChange = { key: "suiGrpcUrl" | "suiGraphqlUrl"; value: string; status: "saved" | "reset" };
+function withoutImportFlag({ imported: _imported, ...record }: ReturnType<SqlitePredictPreparations["list"]>[number]) { return record; }
+
 export class SettingsWorkflow {
   // `startupRunId`: a restart's startup result for the run its reservation
   // started (see startupBindings); it is saved only for that run.
@@ -46,6 +55,7 @@ export class SettingsWorkflow {
   private readonly localSaveResults = new Map<string, { saveAttemptId: string; outcome: SettingsLocalSaveOutcome }>();
   constructor(private readonly options: {
     records: SqliteSettingsWorkflowStore; files: SettingsFileStore; activity: SqliteActivityStore;
+    readPredictExposure?(account: string): Promise<PredictWrapperExposure>;
     validateUpload?(bytes: Buffer): Promise<LocalDataEnvelope>; localData: SqliteLocalDataService; preferences: SqlitePreferencesRepository; wallet: WalletWorkflow;
     readFacts(): Promise<NonNullable<SettingsView["facts"]>>;
     resolveEndpoint(input: Extract<SettingsDraft, { kind: "set_endpoint" | "restore_endpoint" }>): EndpointChange;
@@ -58,8 +68,64 @@ export class SettingsWorkflow {
       runtimeEvent: (event) => this.runtimeEvent(event), readyPublished: (runId) => this.readyPublished(runId) });
   }
   private get records() { this.options.assertCurrent(); return this.options.records; }
+  private predictWalletTarget(requireSavedReadAddress: boolean, expected?: { account: string; connectionId: string }) {
+    const target = this.options.wallet.resolveReviewTarget(requireSavedReadAddress);
+    if (target.status === "unavailable") {
+      if (target.reason === "read_address_required") throw new SettingsConflict("A saved read address for the connected wallet is required to inspect its Predict funds.");
+      if (target.reason === "wallet_unavailable") throw this.predictServiceConflict(target.walletAvailability);
+      throw new SettingsWalletConflict(target.reason, target.reason === "connection_state_unconfirmed" ? CONNECTION_RECONCILIATION_MESSAGE :
+        "A usable mainnet wallet connection is required. Check the current connection and pending requests in chat.");
+    }
+    if (expected && (target.connectionId !== expected.connectionId || target.account !== expected.account)) throw this.changedPredictTarget();
+    return target;
+  }
+
+  private predictServiceConflict(availability: WalletUnavailableError["availability"]) {
+    return new SettingsWalletConflict("wallet_unavailable", availability.message + " " + walletServiceNextStep(availability.status).message, availability);
+  }
+
+  private changedPredictTarget() {
+    return new SettingsWalletConflict("connection_target_changed", "The original wallet account and connection could not be confirmed for this proposal. Check the current wallet account before requesting a new proposal.");
+  }
+
+  private bindPredictWallet(target: { account: string; connectionId: string }) {
+    const validate = this.options.wallet.bindFirstReviewTarget(target);
+    return () => {
+      try { validate(); }
+      catch (error) {
+        if (error instanceof WalletUnavailableError) throw this.predictServiceConflict(error.availability);
+        if (error instanceof WalletRunInterruptedError || error instanceof WorkflowConflict) throw this.changedPredictTarget();
+        throw error;
+      }
+    };
+  }
+
   async create(record: CardRecord): Promise<void> {
     const input = settingsCardInputSchema.parse(record.state.input);
+    if (input.predictPreparation) {
+      const needsExposure = input.predictPreparation.kind !== "end";
+      const wallet = this.predictWalletTarget(needsExposure);
+      const target = { ...predictAccountIdentity(wallet.account), connectionId: wallet.connectionId, change: input.predictPreparation };
+      const validateTarget = this.bindPredictWallet(target);
+      const preparations = new SqlitePredictPreparations(this.records.db);
+      let exposure: PredictWrapperExposure | null | undefined;
+      if (needsExposure) {
+        preparations.proposed(target, record.operationId!, this.now());
+        exposure = await this.options.readPredictExposure?.(target.account).catch(() => null) ?? null;
+        this.predictWalletTarget(needsExposure, target);
+      }
+      validateTarget();
+      if (exposure && (exposure.account !== target.account || exposure.wrapperId !== target.wrapperId || exposure.accountId !== target.accountId)) {
+        throw new SettingsConflict("The observed Predict account differs from the selected wallet.");
+      }
+      this.records.transaction(() => {
+        const proposal = preparations.proposed(target, record.operationId!, this.now());
+        const preview = { ...(exposure === undefined ? {} : { exposure }), change: target.change.kind, next: proposal.next,
+          ...(proposal.previous ? { previous: predictPreparationSchema.parse(withoutImportFlag(proposal.previous)) } : {}) };
+        this.records.create({ ...record, state: { ...record.state, input: { predictTarget: target, preview } } });
+      });
+      return;
+    }
     if (!input.operationStatus) { this.records.create(record); return; }
     const operation = this.records.get(input.operationStatus.operationId);
     if (!operation || operation.dataEpoch !== this.records.control().data_epoch) {
@@ -557,7 +623,27 @@ export class SettingsWorkflow {
     // Computed once from the settled state read above; the offered actions and
     // the displayed counts or impact follow it, and final admission repeats it.
     const preparationCheck = inputOpen ? this.preparationCheck(record, operation) : undefined;
-    if (inputOpen) {
+    const scopedTarget = record.state.input.predictTarget && predictPreparationTargetSchema.parse(record.state.input.predictTarget);
+    let predictPreparation: SettingsView["predictPreparation"];
+    if (scopedTarget) {
+      const target = predictPreparationTargetSchema.parse(scopedTarget);
+      let available = false, unavailableMessage: string | undefined;
+      if (inputOpen) {
+        try {
+          this.predictWalletTarget(false, target);
+          if (this.records.control().active_operation_id === null && this.records.fileIOAvailable()) {
+            new SqlitePredictPreparations(this.records.db).proposed(target, operation.operationId, this.now());
+            available = true;
+          }
+        } catch (error) {
+          if (!(error instanceof SettingsConflict)) throw error;
+          if (error instanceof SettingsWalletConflict) unavailableMessage = error.message;
+        }
+        if (available) allowed.push("settings_confirm_predict_preparation");
+        allowed.push("settings_cancel");
+      }
+      predictPreparation = { ...(record.state.input.preview as Omit<NonNullable<SettingsView["predictPreparation"]>, "available" | "unavailableMessage">), available, ...(unavailableMessage ? { unavailableMessage } : {}) };
+    } else if (inputOpen) {
       const fileIOAvailable = this.records.fileIOAvailable();
       if (fileIOAvailable) {
         allowed.push("settings_select", "settings_cancel");
@@ -627,7 +713,7 @@ export class SettingsWorkflow {
       // Check status, and that read saves owed local records first; a save that
       // changes its facts resets it for a new check.
       observe: !readingDownloadStatus && (activeDelivery ? !storedDownload.readyAt || localSave?.status === "saving" : !operation.result && (["executing", "stopping", "starting"].includes(operation.phase) || restoreCheck?.status === "checking")),
-      ...(restoreCheck ? { restoreCheck } : {}), ...(preparationCheck ? { preparationCheck } : {}), ...(download ? { download } : {}),
+      ...(predictPreparation ? { predictPreparation } : {}), ...(restoreCheck ? { restoreCheck } : {}), ...(preparationCheck ? { preparationCheck } : {}), ...(download ? { download } : {}),
       ...(backupLocation ? { backupLocation } : {}),
       ...(operation.draft ? { draft: operation.draft } : {}), ...(operation.preparationId ? { preparationId: operation.preparationId } : {}),
       ...(operation.preparation && !storedDownload ? { preparation: operation.preparation } : {}), ...(recordedResult && !activeDelivery ? { result: recordedResult } : {}),
@@ -650,6 +736,32 @@ export class SettingsWorkflow {
     this.options.assertCurrent();
     if (this.closing) throw new SettingsConflict("This server is closing; Settings cannot accept another action.");
     const stored = this.records.forCard(expected);
+    const scope = expected.state.input.predictTarget;
+    if (scope && action.action !== "settings_confirm_predict_preparation" && action.action !== "settings_cancel")
+      throw new SettingsConflict("This card is scoped to one game preparation.");
+    if (action.action === "settings_confirm_predict_preparation") {
+      if (!scope) throw new SettingsConflict("Open a game preparation card to confirm these terms.");
+      if (stored.acceptedDigest === settingsIdentity(action)) return;
+      const input = action;
+      const target = predictPreparationTargetSchema.parse(scope);
+      this.predictWalletTarget(false, target);
+      const checkTarget = this.bindPredictWallet(target);
+      this.records.transaction(() => {
+        const { card, operation } = this.records.requireInput(expected, input.operationId);
+        checkTarget();
+        this.records.requireFinalSlot();
+        this.records.claimFinal(operation.operationId);
+        const now = this.now();
+        const next = new SqlitePredictPreparations(this.records.db).confirm(target, operation.operationId, now);
+        const budget = predictBudgetDisplay(next);
+        this.records.write(operation, { ...operation, phase: "executing", admittedAt: now.toISOString(), acceptedDigest: settingsIdentity(action) },
+          card, { ...card, acceptedInput: action, state: { ...card.state, state: "running", revision: card.state.revision + 1 } });
+        this.records.finish(operation.operationId, { outcome: "completed", recordedAt: now.toISOString(),
+          message: `Game preparation ${next.preparationId} ${next.status === "ended" ? "ended" : "saved"}. Starting principal ${budget.startingPrincipalUsdc} USDC. Allowed loss ${budget.allowedLossUsdc} USDC. Remaining baseline ${budget.remainingBaselineUsdc} USDC.`,
+          details: next });
+      });
+      return;
+    }
     if (action.action === "settings_download_backup") {
       if (stored.acceptedDigest === settingsIdentity(action)) return;
       await this.startDownload(expected, action); return;

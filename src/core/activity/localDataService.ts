@@ -92,6 +92,8 @@ export class SqliteLocalDataService implements LocalDataService {
         network: LOCAL_DATA_NETWORK,
         exportedAt: now.toISOString(),
         data: {
+          predictPreparations: this.db.prepare(`SELECT preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,revision,status,updatedAt
+            FROM predict_preparations ORDER BY preparationId`).all() as LocalDataPayload["predictPreparations"],
           accounts: this.selectAll<AccountExportRow>("accounts"),
           reviewSessions: this.selectAll<ReviewSessionExportRow>("review_sessions"),
           reviewStateSnapshots: this.selectAll<ReviewStateSnapshotExportRow>("review_state_snapshots"),
@@ -138,6 +140,10 @@ export class SqliteLocalDataService implements LocalDataService {
     this.assertReplacementAllowed(now);
     this.resetLocalDataTables(preserveCardId);
     if (envelope) {
+      const importedPreparation = this.db.prepare(`INSERT INTO predict_preparations
+        (preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,revision,status,updatedAt,imported)
+        VALUES (@preparationId,@account,@wrapperId,@accountId,@principalRaw,@allowanceRaw,@revision,@status,@updatedAt,1)`);
+      for (const preparation of envelope.data.predictPreparations) importedPreparation.run(preparation);
       this.insertAccounts(envelope.data.accounts);
       this.insertReviewSessions(envelope.data.reviewSessions);
       this.insertReviewStateSnapshots(envelope.data.reviewStateSnapshots);
@@ -187,6 +193,7 @@ export class SqliteLocalDataService implements LocalDataService {
       "review_executions",
       "review_requests",
       "review_sessions",
+      "predict_preparations",
       "coin_metadata_cache",
       "accounts",
       "local_settings"
@@ -208,6 +215,7 @@ export class SqliteLocalDataService implements LocalDataService {
 
   getDataCountsSync(): LocalDataCounts {
     return {
+      predictPreparations: this.count("predict_preparations"),
       accounts: this.count("accounts"),
       reviewSessions: this.count("review_sessions"),
       reviewStateSnapshots: this.count("review_state_snapshots"),

@@ -113,7 +113,7 @@ export function executionResultUserAnswerUse(
 export function reviewStatusUserAnswerUse(
   hasReviewState: boolean,
   hasAdapterLifecycle = false,
-  hasHumanReadableReview = false,
+  humanKind: false | "swap_human_readable_review" | "predict_funding_review" = false,
   hasSimulation = false,
   reconciliationRequired = false,
   hasLookupIssue = false,
@@ -126,7 +126,7 @@ export function reviewStatusUserAnswerUse(
       "current_local_review_session_status",
       "current_review_checks_when_reviewState_is_present",
       ...(hasAdapterLifecycle ? ["current_adapter_review_lifecycle_stage_status"] : []),
-      ...(hasHumanReadableReview ? ["current_human_readable_review_facts_projected_from_verified_review_evidence"] : []),
+      ...(humanKind ? ["current_human_readable_review_facts_projected_from_verified_review_evidence"] : []),
       ...(hasSimulation ? ["current_review_time_simulation_summary_projected_from_private_review_evidence"] : []),
       "whether_user_action_or_chain_polling_is_still_pending",
       "wallet_operation_availability_separate_from_stored_transaction_facts",
@@ -174,13 +174,13 @@ export function reviewStatusUserAnswerUse(
             "reviewState.adapterLifecycle.missingStages"
           ]
         : []),
-      ...(hasHumanReadableReview
+      ...(humanKind
         ? [
             "reviewState.humanReadableReview",
             "reviewState.humanReadableReview.kind",
             "reviewState.humanReadableReview.proposedAction",
-            "reviewState.humanReadableReview.assetFlow",
-            "reviewState.humanReadableReview.targets",
+            ...(humanKind === "predict_funding_review" ? ["reviewState.humanReadableReview.funding", "reviewState.humanReadableReview.exposure"] :
+              ["reviewState.humanReadableReview.assetFlow", "reviewState.humanReadableReview.targets"]),
             "reviewState.humanReadableReview.evidenceUsed",
             "reviewState.humanReadableReview.missingEvidence",
             "reviewState.humanReadableReview.requiredUserChoices",

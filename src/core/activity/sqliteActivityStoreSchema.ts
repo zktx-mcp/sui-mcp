@@ -213,6 +213,18 @@ const CURRENT_SCHEMA_SQL = `
     CREATE INDEX IF NOT EXISTS idx_external_activity_transactions_digest
       ON external_activity_transactions(digest);
 
+    CREATE TABLE IF NOT EXISTS predict_preparations (
+      preparationId TEXT PRIMARY KEY,
+      account TEXT NOT NULL,
+      wrapperId TEXT NOT NULL,
+      accountId TEXT NOT NULL,
+      principalRaw TEXT NOT NULL,
+      allowanceRaw TEXT NOT NULL,
+      revision INTEGER NOT NULL CHECK (revision > 0),
+      status TEXT NOT NULL CHECK (status IN ('open','ended')),
+      updatedAt TEXT NOT NULL,
+      imported INTEGER NOT NULL CHECK (imported IN (0,1))
+    );
     CREATE TABLE IF NOT EXISTS local_settings (
       key TEXT PRIMARY KEY,
       value_json TEXT NOT NULL,
@@ -398,19 +410,21 @@ export function configureDatabase(db: SqliteDatabase): void {
 // The schema carries the data format value, so a database whose tables match but
 // whose stored values have another meaning is refused as well. The reference is
 // built once from the single current schema, not from the DB being checked.
-let currentSchemaSignature: string | undefined;
+let referenceSchema: { signature: string; initialBytes: number } | undefined;
+export function initialDatabaseBytes() { return expectedSchema().initialBytes; }
 function schemaSignature(db: SqliteDatabase): string {
   return JSON.stringify(db.prepare(
     "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
   ).all());
 }
-function expectedSchemaSignature(): string {
-  if (currentSchemaSignature !== undefined) return currentSchemaSignature;
+function expectedSchema() {
+  if (referenceSchema) return referenceSchema;
   const reference = new Database(":memory:");
   try {
     reference.exec(CURRENT_SCHEMA_SQL);
-    currentSchemaSignature = schemaSignature(reference);
-    return currentSchemaSignature;
+    const initialBytes = Number(reference.pragma("page_count", { simple: true })) * Number(reference.pragma("page_size", { simple: true }));
+    referenceSchema = { signature: schemaSignature(reference), initialBytes };
+    return referenceSchema;
   } finally {
     reference.close();
   }
@@ -419,7 +433,7 @@ function expectedSchemaSignature(): string {
 export function assertCurrentDatabaseFormat(db: SqliteDatabase): "empty" | "current" {
   const signature = schemaSignature(db);
   if (signature === "[]" && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return "empty";
-  if (signature === expectedSchemaSignature()) return "current";
+  if (signature === expectedSchema().signature) return "current";
   throw new ActivityDatabaseFormatError();
 }
 
@@ -471,7 +485,7 @@ function externalActivityScansTableSql(): string {
 function settingsRevisionTriggers(): string {
   const userTables = ["accounts", "review_sessions", "review_state_snapshots",
     "review_status_transitions", "review_executions", "review_requests", "external_activity_scans",
-    "external_activity_transactions", "external_activity_observations", "local_settings"];
+    "external_activity_transactions", "external_activity_observations", "local_settings", "predict_preparations"];
   const walletTables = ["live_wallet_connections", "wallet_connection_operations", "live_review_sessions", "live_request_authority"];
   const invalidate = (condition: string) => `
     UPDATE live_read_cards SET revision=revision+1

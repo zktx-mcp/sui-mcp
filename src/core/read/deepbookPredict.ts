@@ -52,7 +52,7 @@ export type PredictSource = (signal: AbortSignal) => {
   sample(expiry: bigint, compare: boolean): Promise<Sample>;
 };
 
-async function clock(client: SuiGrpcClient, signal: AbortSignal): Promise<Stamp> {
+export async function predictClock(client: SuiGrpcClient, signal: AbortSignal): Promise<Stamp> {
   const info = await client.ledgerService.getServiceInfo({}, { abort: signal }).response;
   const t = info.timestamp;
   if (info.chainId !== SUI_MAINNET_CHAIN_IDENTIFIER || info.checkpointHeight == null || !t ||
@@ -62,7 +62,7 @@ async function clock(client: SuiGrpcClient, signal: AbortSignal): Promise<Stamp>
 
 // Registry coordinates identify BTC and expiry, but a longer market can occupy
 // that expiry instead. Skip only a verified longer slot when looking back.
-async function markets(client: SuiGrpcClient, expiry: bigint, signal: AbortSignal): Promise<Pick<Sample, "current" | "previous">> {
+export async function predictMarkets(client: SuiGrpcClient, expiry: bigint, signal: AbortSignal): Promise<Pick<Sample, "current" | "previous">> {
   const expiries = [expiry, expiry - minute, expiry - 2n * minute];
   const tx = new Transaction();
   tx.setSender(DEFAULT_DEEPBOOK_SIMULATION_SENDER);
@@ -145,7 +145,7 @@ async function marketFeeBands(client: SuiGrpcClient, parentId: string, signal: A
 }
 
 async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint, compare: boolean): Promise<Sample> {
-  const slots = await markets(client, expiry, signal).catch(() => ({
+  const slots = await predictMarkets(client, expiry, signal).catch(() => ({
     current: "unavailable" as const, previous: "unavailable" as const
   }));
   const result: Sample = {
@@ -203,14 +203,17 @@ async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint
   return result;
 }
 
+export function predictReadClient(url: string, signal: AbortSignal) {
+  return createMainnetGrpcClient(url, (input, init) => fetch(input, {
+    ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
+  }));
+}
+
 export function mainnetPredictSource(url: string): PredictSource {
   return signal => {
-    // The facade's internal simulations have no signal argument.
-    const client = createMainnetGrpcClient(url, (input, init) => fetch(input, {
-      ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
-    }));
+    const client = predictReadClient(url, signal);
     return {
-      clock: () => clock(client, signal),
+      clock: () => predictClock(client, signal),
       sample: (expiry, compare) => sample(client, signal, expiry, compare)
     };
   };

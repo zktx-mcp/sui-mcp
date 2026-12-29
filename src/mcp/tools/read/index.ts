@@ -1,3 +1,4 @@
+import { registerPredictFundsTools } from "./predictFunds.js";
 import { MarketReadRequests } from "./marketReadRequests.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { McpServerDeps } from "../../server.js";
@@ -19,6 +20,7 @@ export function registerReadTools(server: McpServer, deps: McpServerDeps, regist
   fixedResources: Parameters<typeof registerServerStatusTools>[3]): void {
   registerServerStatusTools(server, registeredPromptNames, registeredTools, fixedResources);
   const marketReads = new MarketReadRequests(server, deps.marketReadLifetime);
+  registerPredictFundsTools(server, deps);
   registerDeepbookReadTools(server, deps, marketReads);
   registerWalletReadTools(server, deps, registeredTools);
   registerReviewActivityListTool(server, deps);

@@ -59,6 +59,7 @@ describe("Sui endpoint guard", () => {
       baseUrl: "https://fullnode.mainnet.sui.io:443",
       network: "mainnet",
       format: "text",
+      interceptors: [expect.objectContaining({ interceptUnary: expect.any(Function) })],
       fetch: expect.any(Function)
     });
   });

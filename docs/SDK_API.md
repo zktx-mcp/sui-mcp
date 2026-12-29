@@ -28,6 +28,12 @@ checks that market's dynamic fields and withholds estimates for unverified
 bands, applicable non-unit multipliers or missing required inventory.
 No account plan or transaction execution is used.
 
+## Predict account funding
+
+The pinned account SDK supplies the mainnet registry and the Move type tags for its wrapper and account keys. Both keys contain the connected wallet’s BCS address. The server and cards use the Sui SDK’s `deriveObjectID` with these inputs to verify both IDs. Card builds embed the deployment values and USDC units. The pinned account SDK’s `AccountContract.balance` supplies available USDC, including eligible unsettled deliveries. Queue records identify custody by internal account ID. The wallet's USDC and SUI totals come from the wallet inventory read.
+
+The pinned Predict SDK builds creation with `tx.createManager()`, deposit with `tx.deposit(owner, amount, { create })`, and withdrawal with `tx.withdraw(owner, amount)`. The amount is a USDC decimal string. Reconciliation uses the admitted digest and typed `AccountCreated`, `Deposited` and `Withdrawn` events. Withdrawal also requires the reviewed wallet's actual USDC increase. See the [account API](https://docs.sui.io/onchain-finance/deepbook/deepbook-predict-sdk/accounts).
+
 ## Package Versions
 
 - `@modelcontextprotocol/ext-apps`: `2.0.3`
@@ -148,6 +154,10 @@ Confirmed methods:
 | `client.core.simulateTransaction(options)` | `GrpcCoreClient.simulateTransaction(options)` | Accepts `transaction`, optional `include`, optional `checksEnabled`. |
 
 `SimulateTransactionOptions.checksEnabled` defaults to enabled and can be set to `false` for debug/read inspection. Read-only DeepBook SDK methods use simulation internally and must not be presented as signing readiness.
+
+Wallet inventory, including Predict wallet USDC and SUI, uses `client.core.listBalances`. The gRPC client checks that each listed row supplies a coin type and total before Core normalizes the reply. The single-page wallet summary requires complete rows. For a requested coin, Predict and intent evidence use the same raw total from the bounded scan. A consistent row supplies its amount, including an explicit zero, even when another row or page is unreadable. If the scan covers the wallet from the first page to the last and finds no row for that coin, its total is zero. An incomplete scan leaves a missing coin unknown. Conflicting rows leave only their own coin in dispute.
+
+Transaction-specific funding checks use `stateService.getBalance` for the selected coin and the exact `balance` or `addressBalance` field they require. An omitted field cannot establish funding. Settings and funding Review observe the selected Predict wrapper’s available USDC, grants and covered queue records. Wallet inventory is available through the separate personal funds inquiry.
 
 For review-time transaction simulation, use the public gRPC `client.transactionExecutionService.simulateTransaction` with validation checks enabled (`checks: ENABLED`), `doGasSelection: true`, and the complete stored BCS transaction. In the pinned core API, `doGasSelection: false` can let the node inject mock gas for an empty gas payment, changing the simulated digest. Require returned BCS to equal the submitted bytes and require the effects digest to match. Selection must not change the reviewed material. Use the digest-verified builder snapshot only after this equality check. Request effects, balance changes and object id/type facts, and require the normalized `effects`, `balanceChanges`, `objectTypes` and `transaction` evidence. Missing required fields must fail closed. Returned BCS is only a private equality check and must not enter public or stored review evidence. The raw transaction bytes are not an MCP or review-app output. `commandResults` remains scoped to read-only DeepBook raw quote extraction using `client.core.simulateTransaction`, not swap review simulation evidence. Failed simulations are blocked pre-signing review facts, not wallet rejection, transaction submission failure, or automatic transient retry evidence.
 

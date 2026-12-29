@@ -465,6 +465,7 @@ export type ActivityWindowBinding = {
 };
 
 export interface ActivityStore {
+  listPredictPreparations?(account: string): Array<import("../session/predictPreparation.js").PredictPreparation & { imported: number }>;
   finalizeReviewEvaluation?(candidate: ReviewEvaluationCandidate, clock: () => Date): ReviewEvaluation;
   upsertAccount(address: string, source: AccountSource, now?: Date): Promise<AccountRecord>;
   getKnownAccount(address: string): Promise<AccountRecord | undefined>;

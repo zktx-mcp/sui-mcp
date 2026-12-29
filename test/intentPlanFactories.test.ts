@@ -84,9 +84,11 @@ describe("intent plan factories", () => {
     // registered order, independent of how many adapters are installed.
     expect(factoryOrder).toEqual(["deep"]);
     expect(surfaceOrder).toEqual(factoryOrder);
-    // The status list leads with the swap venues in the same order before the
-    // notes-only margin entry.
-    const statusSwapVenues = SUPPORTED_PROTOCOLS.filter((protocol) => protocol.support === "read_and_local_review").map((protocol) => protocol.id);
-    expect(statusSwapVenues).toEqual(["deepbook-v3"]);
+    // Status also covers local review for Predict funding and read-only protocol notes.
+    expect(SUPPORTED_PROTOCOLS.map(({ id, support }) => [id, support])).toEqual([
+      ["deepbook-v3", "read_and_local_review"],
+      ["deepbook-predict", "read_and_local_review"],
+      ["deepbook-margin", "protocol_notes_only"]
+    ]);
   });
 });

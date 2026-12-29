@@ -603,5 +603,6 @@ async function produceCompletedHumanReviewEvidence(
   if (outcome.status !== "completed") {
     throw new Error("human-readable review producer did not complete");
   }
-  return outcome.evidence;
+  if (outcome.evidence.review.kind !== "swap_human_readable_review") throw new Error("Expected a reviewed swap.");
+  return { ...outcome.evidence, review: outcome.evidence.review };
 }

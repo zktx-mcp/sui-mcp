@@ -8,7 +8,7 @@ describe("MCP tool names", () => {
       "ui_submit_card", "ui_act_card", "ui_read_settings_file", "session_open_review_management",
       "read_get_server_status", "read_list_supported_protocols", "read_list_deepbook_pools",
       "read_list_deepbook_tokens", "read_inspect_deepbook_orderbook", "read_get_deepbook_mid_price",
-      "read_get_deepbook_predict", "read_get_predict_url",
+      "read_get_deepbook_predict", "read_get_predict_funds", "read_list_predict_preparations", "read_get_predict_url",
       "read_get_deepbook_usdc_price_history", "read_get_deepbook_usdc_price_at_time",
       "read_quote_deepbook_action", "read_quote_deepbook_display_amount",
       "read_summarize_deepbook_account_inventory", "read_summarize_wallet_assets",

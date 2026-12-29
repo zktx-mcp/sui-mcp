@@ -75,10 +75,11 @@ function boundExecutionDetails(data: unknown, digest: string) {
 // its one effects status, so the stored details keep none, and a read attaches
 // the public status of that same execution.
 export function storedExecutionDetails(data: unknown, digest: string) {
-  const { receipt: { effectsStatus: _status, ...receipt }, ...details } = boundExecutionDetails(data, digest);
+  const { receipt: { effectsStatus: _status, funding: _funding, postFundingBalance: _balance, ...receipt }, ...details } = boundExecutionDetails(data, digest);
   return { ...details, receipt };
 }
-export function publicExecutionDetails(data: unknown, digest: string, effectsStatus: SuiChainReceiptEffectsStatus) {
+export function publicExecutionDetails(data: unknown, digest: string, effectsStatus: SuiChainReceiptEffectsStatus, funding?: import("../action/suiChainReceiptEvidence.js").SuiChainReceiptEvidence["funding"],
+  postFundingBalance?: import("../action/suiChainReceiptEvidence.js").SuiChainReceiptEvidence["postFundingBalance"]) {
   const details = boundExecutionDetails(data, digest);
-  return { ...details, receipt: { ...details.receipt, effectsStatus } };
+  return { ...details, receipt: { ...details.receipt, effectsStatus, ...(funding ? { funding } : {}), ...(postFundingBalance ? { postFundingBalance } : {}) } };
 }

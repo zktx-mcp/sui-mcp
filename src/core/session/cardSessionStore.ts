@@ -15,7 +15,7 @@ import { WorkflowConflict } from "./sqliteWalletWorkflowStore.js";
 import { closedReviewCardSchema, parseWorkflowAction } from "./workflowView.js";
 import { randomUUID } from "node:crypto";
 import type { SettingsWorkflow } from "./settingsWorkflow.js";
-import { settingsActionSchema, isSettingsDownloadFileAction, SettingsConflict } from "./settingsOperation.js";
+import { settingsActionSchema, isSettingsDownloadFileAction, SettingsConflict, SettingsWalletConflict } from "./settingsOperation.js";
 import { settingsInputError } from "./settingsInputError.js";
 
 
@@ -199,7 +199,9 @@ export class CardStore {
         const invalid = settingsInputError(error, kind);
         if (!(error instanceof SettingsConflict) && invalid === undefined) throw error;
         return { ...await this.describe(this.current(input.cardId), "local"), error: {
-          code: invalid === undefined ? "card_conflict" : "invalid_card_input",
+          code: error instanceof SettingsWalletConflict && error.reason === "wallet_unavailable" ? "wallet_unavailable" :
+            invalid === undefined ? "card_conflict" : "invalid_card_input",
+          ...(error instanceof SettingsWalletConflict ? { walletRefusal: error.details } : {}),
           message: invalid?.message ?? (error as SettingsConflict).message,
           ...(error instanceof SettingsConflict && error.retrySameReport && parsed.data.action === "settings_report_download" ? { retrySameReport: true as const } : {})
         } };

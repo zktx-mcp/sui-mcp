@@ -45,7 +45,7 @@ export function cardToolResult(response: CardResponse, savedLink = false, gatewa
   const snapshot = response.snapshot;
   const result = response.error
     ? errorToolResult({ kind: response.error.code === "wallet_unavailable" ? "wallet_unavailable" : "input_invalid", details: { code: response.error.code,
-        reason: response.error.message, snapshot, ...(response.error.retrySameReport ? { retrySameReport: true } : {}) } })
+        ...(response.error.walletRefusal ?? { reason: response.error.message }), snapshot, ...(response.error.retrySameReport ? { retrySameReport: true } : {}) } })
     : okToolResult(gateway ? { ...gateway, card: snapshot } : snapshot);
   if (savedLink) result.content.push({ type: "resource_link", name: `card_${response.snapshot.cardId}`,
     uri: `${CARD_RESOURCE_PREFIX}${response.snapshot.cardId}`, mimeType: "application/json", description: "Saved data for this exact card." });

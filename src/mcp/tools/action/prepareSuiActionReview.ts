@@ -1,3 +1,4 @@
+import { predictFundingIntent, predictFundingPlan } from "../../../adapters/deepbook/predictFundingReview.js";
 import { cardMetadata, cardUnavailableResult, createdWorkflowCardResult, supportsCards } from "../../../mcp-ui/tools.js";
 import { cardSnapshotSchema } from "../../../mcp-ui/contracts.js";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -8,7 +9,7 @@ import {
   swapIntentInputSchema
 } from "../../../adapters/intentPlanFactories.js";
 import { actionPlanSchema, reviewCheckSchema } from "../../../core/action/schemas.js";
-import type { McpActionResponse, ReviewCheck } from "../../../core/action/types.js";
+import type { ActionPlan, McpActionResponse, ReviewCheck } from "../../../core/action/types.js";
 import { externalProposalToActionPlan } from "../../../core/proposal/externalProposalReview.js";
 import { externalProposalSchema } from "../../../core/proposal/schemas.js";
 import {
@@ -27,10 +28,10 @@ export function registerActionTools(server: McpServer, deps: Pick<McpServerDeps,
   server.registerTool(
     TOOL_NAMES.actionStartReview,
     {
-      title: "Start swap review",
-      description: "Create a local swap review session on a supported protocol. Returns an internal review card.",
+      title: "Start transaction review",
+      description: "Review a supported swap or an explicit Predict account creation, USDC deposit or withdrawal. Creation requires confirmed account absence. Returns the Review card.",
       inputSchema: z.object({
-        intent: swapIntentInputSchema
+        intent: z.union([swapIntentInputSchema, predictFundingIntent])
       }).strict(),
       outputSchema: successOutputSchema({
         reviewSessionId: z.string(),
@@ -45,28 +46,32 @@ export function registerActionTools(server: McpServer, deps: Pick<McpServerDeps,
     async ({ intent }) => {
       if (!supportsCards(server)) return cardUnavailableResult();
       const now = new Date();
-      const { protocol: protocolSlug, ...swapIntent } = intent;
-      const resolution = resolveIntentPlanFactory(INTENT_PLAN_FACTORIES, swapIntent.type, protocolSlug);
-      if (resolution.status !== "resolved") {
-        return errorToolResult({
-          kind: resolution.status === "unsupported_action" ? "unsupported_action" : "input_invalid",
-          details:
-            resolution.status === "unsupported_action"
-              ? { reason: "unsupported_action", actionKind: resolution.actionKind }
-              : resolution.status === "unknown_protocol"
-                ? {
-                    reason: "unknown_protocol",
-                    protocol: resolution.protocolSlug,
-                    availableProtocols: resolution.available
-                  }
-                : {
-                    reason: "protocol_choice_required",
-                    availableProtocols: resolution.available,
-                    guidance: "Several protocols support this action; set intent.protocol to one of availableProtocols. Ask the user - do not pick a protocol silently."
-                  }
-        });
+      let plan: ActionPlan;
+      if (intent.type === "predict_funding") plan = predictFundingPlan(intent, now);
+      else {
+        const { protocol: protocolSlug, ...swapIntent } = intent;
+        const resolution = resolveIntentPlanFactory(INTENT_PLAN_FACTORIES, swapIntent.type, protocolSlug);
+        if (resolution.status !== "resolved") {
+          return errorToolResult({
+            kind: resolution.status === "unsupported_action" ? "unsupported_action" : "input_invalid",
+            details:
+              resolution.status === "unsupported_action"
+                ? { reason: "unsupported_action", actionKind: resolution.actionKind }
+                : resolution.status === "unknown_protocol"
+                  ? {
+                      reason: "unknown_protocol",
+                      protocol: resolution.protocolSlug,
+                      availableProtocols: resolution.available
+                    }
+                  : {
+                      reason: "protocol_choice_required",
+                      availableProtocols: resolution.available,
+                      guidance: "Several protocols support this action; set intent.protocol to one of availableProtocols. Ask the user - do not pick a protocol silently."
+                    }
+          });
+        }
+        plan = resolution.factory.createPlan(swapIntent, now);
       }
-      const plan = resolution.factory.createPlan(swapIntent, now);
 
       try {
         const target = deps.workflow?.resolveReviewTarget();

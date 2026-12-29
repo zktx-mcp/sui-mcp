@@ -26,15 +26,17 @@ export function createDeepbookBuildClient(input: {
   // with an empty gas payment. The SDK applies it only when none was set.
   expiration?: GrpcTypes.TransactionExpiration | undefined;
 }) {
-  const client = createMainnetGrpcClient("https://unused.invalid");
+  const client = createMainnetGrpcClient("https://unused.invalid", async () => { throw new Error("Networking disabled in the build fixture."); });
   const balanceFor = (coinType: string) => ({
     coin: input.coinBalances?.[coinType] ?? "1000000000000",
     address: input.addressBalances?.[coinType] ?? "0"
   });
-  vi.spyOn(client.core, "getBalance").mockImplementation(async ({ coinType = SUI_TYPE_ARG }) => {
+  vi.spyOn(client.stateService, "getBalance").mockImplementation(({ coinType = SUI_TYPE_ARG }) => {
     const type = normalizeStructTag(coinType), held = balanceFor(type);
-    return { balance: { coinType: type, balance: (BigInt(held.coin) + BigInt(held.address)).toString(),
-      coinBalance: held.coin, addressBalance: held.address } };
+    const result = { balance: { coinType: type, balance: BigInt(held.coin) + BigInt(held.address),
+      addressBalance: BigInt(held.address), coinBalance: BigInt(held.coin) } };
+    // Core awaits the unary call, while presence-sensitive readers await its response.
+    return Object.assign(Promise.resolve({ response: result }), { response: Promise.resolve(result) }) as never;
   });
   vi.spyOn(client.core, "listCoins").mockImplementation(async ({ coinType = SUI_TYPE_ARG, owner }) => {
     const type = normalizeStructTag(coinType), coin = coinsByType.get(type);
@@ -64,7 +66,7 @@ export function createDeepbookBuildClient(input: {
       item.mutable ??= normalizeSuiAddress(item.objectId) !== normalizeSuiAddress("0x6");
       item.mutability ??= item.mutable ? GrpcTypes.Input_Mutability.MUTABLE : GrpcTypes.Input_Mutability.IMMUTABLE;
     }
-    transaction.gasPayment = { owner: transaction.sender!, price: 1n, budget: transaction.gasPayment!.budget!,
+    transaction.gasPayment = { owner: transaction.sender!, price: 1n, budget: transaction.gasPayment?.budget ?? 50_000_000n,
       objects: input.gasPayments ?? [{ objectId: gasCoinId, version: 1n, digest: "7".repeat(44) }] };
     transaction.expiration = input.expiration ? structuredClone(input.expiration) : transaction.gasPayment.objects.length === 0
       ? { kind: GrpcTypes.TransactionExpiration_TransactionExpirationKind.VALID_DURING,

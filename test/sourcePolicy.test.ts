@@ -1498,15 +1498,15 @@ describe("source policy", () => {
     expect(swapProjectionSource).toMatch(/SwapQuotePolicyEvidence/);
     expect(swapProjectionSource).toMatch(/TransactionObjectOwnershipEvidence/);
     expect(swapProjectionSource).toMatch(/swap_output_asset/);
-    expect(projectionVerifierSource.indexOf("verifyHumanReadableReviewEvidence")).toBeLessThan(
-      projectionVerifierSource.indexOf("switch (evidence.review.kind)")
+    expect(projectionVerifierSource).toMatch(
+      /const evidence = verifyHumanReadableReviewEvidence\(input\);\s*switch \(evidence\.review\.kind\)/
     );
-    expect(projectionVerifierSource).toMatch(/switch \(evidence\.review\.kind\)/);
+    expect(projectionVerifierSource).toMatch(/case "predict_funding_review"/);
     expect(projectionVerifierSource).toMatch(/case "swap_human_readable_review"/);
-    expect(projectionVerifierSource).toMatch(/verifySwapHumanReadableReviewEvidence/);
+    expect(projectionVerifierSource).toMatch(/return verifySwapProjection\(/);
     expect(projectionVerifierSource).toMatch(/unsupported human-readable review projection kind/);
     expect(sessionStoreSource).toMatch(/verifySupportedHumanReadableReviewEvidence/);
-    expect(sessionStoreSource).not.toMatch(/verifySwapHumanReadableReviewEvidence/);
+    expect(sessionStoreSource).not.toMatch(/verifySwapHumanReadableReviewEvidence|verifySwapProjection/);
     expect(responseGuidanceSource).toMatch(/reviewState\.humanReadableReview\.targets/);
     expect(responseGuidanceSource).toMatch(/reviewState\.humanReadableReview\.blockingChecks/);
   });

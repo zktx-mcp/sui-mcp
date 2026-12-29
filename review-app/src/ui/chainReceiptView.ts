@@ -1,6 +1,7 @@
+import { displayPredictUsdc } from "../../../src/core/read/predictUnits.js";
 // Supplementary chain facts inside one disclosure, without nested disclosures.
 import type { PublicChainReceipt, PublicChainReceiptEvent, PublicChainReceiptInput } from "../../../src/core/action/suiChainReceiptReader.js";
-import type { SuiChainReceiptEffectsStatus, SuiChainReceiptPackageCall } from "../../../src/core/action/suiChainReceiptEvidence.js";
+import type { SuiChainReceiptEvidence, SuiChainReceiptEffectsStatus, SuiChainReceiptPackageCall } from "../../../src/core/action/suiChainReceiptEvidence.js";
 import { section, detailItem, element, mono, placeholder, row, timeValue } from "./ui.js";
 import { qualifiedName, shortHex, shortType, suiAmount, typeName } from "../format.js";
 import { t } from "../i18n/i18n.js";
@@ -8,7 +9,7 @@ import { t } from "../i18n/i18n.js";
 export function chainReceiptDetails(receipt: PublicChainReceipt): HTMLElement {
   const node = section();
   node.append(row("Transaction hash", mono(receipt.txDigest)), row(t.common.retrievedAt, timeValue(receipt.fetchedAt)));
-  node.append(...failureFactRows(receipt.effectsStatus));
+  node.append(...failureFactRows(receipt.effectsStatus), ...fundingRows(receipt));
   node.append(element("h3", "ui-section-title", "Network fee breakdown"));
   node.append(element("p", "ui-note", t.receipt.netFeeExplanation));
   if (receipt.gas) for (const item of gasRows(receipt.gas)) node.append(item);
@@ -114,4 +115,14 @@ function eventsSection(events: PublicChainReceiptEvent[]): HTMLElement {
     }
   }
   return body;
+}
+
+export function fundingRows({ funding, postFundingBalance }: Pick<SuiChainReceiptEvidence, "funding" | "postFundingBalance">) {
+  if (!funding) return [];
+  const { terms, status } = funding;
+  return [row("Predict funding details", status === "verified" ? "Verified on Sui" : "Unconfirmed"),
+    row("Reviewed movement", terms.movement.replaceAll("_", " ")), row("Predict account", mono(terms.accountId)),
+    ...(terms.movement === "create" ? [] : [row("Reviewed amount", displayPredictUsdc(terms.amountRaw) + " USDC")]),
+    ...(postFundingBalance ? [row("Available Predict USDC", displayPredictUsdc(postFundingBalance.availableUsdcRaw)),
+      row("Balance observed at", timeValue(postFundingBalance.observedAt))] : [row("Balance after execution", "Unavailable in this receipt. Ask for current Predict funds.")])];
 }

@@ -43,6 +43,8 @@ not grant input permission; a saved card is read through its bound resource.
 | `read_list_deepbook_tokens` | Implemented | Lists DeepBook mainnet tokens from pinned `@mysten/deepbook-v3` constants. |
 | `read_inspect_deepbook_orderbook` | Implemented | Uses pinned DeepBook SDK read methods over Sui gRPC simulation reads with an internal sender placeholder; `ticks` is capped at 50. |
 | `read_get_deepbook_mid_price` | Implemented | Returns a DeepBook pool mid price snapshot from pinned SDK simulation reads. |
+| `read_get_predict_funds` | Implemented | Reads the connected mainnet wallet's USDC and SUI, canonical Predict wrapper, available USDC, grants and scoped queue records. |
+| `read_list_predict_preparations` | Implemented | Reads confirmed budgets for the connected wallet. Specify a preparation ID to select one game, or `historicalAccount` for historical inquiry. |
 | `read_get_deepbook_predict` | Implemented | Observes the one-minute BTC/USD market and preceding round without a wallet. |
 | `read_get_predict_url` | Implemented | Returns the local address of the read-only Predict view. |
 | `read_get_deepbook_usdc_price_history` | Implemented | Returns pool-bound DeepBook USDC candle evidence for a requested UTC interval. |
@@ -804,7 +806,7 @@ This tool does not run scans, start a background indexer, create a price cache, 
 
 | Tool | Status | Purpose |
 | --- | --- | --- |
-| `action_start_review` | Internal swap Review card | Creates a local review session and internal Review card for a supported swap action proposal. Account-bound DeepBook reviews may build local unsigned transaction material inside the review server, internally bind a Sui transaction digest to it, and derive object ownership, quote/policy, human-readable review, review-time simulation, and PTB visualization evidence. When every required evidence stage completes, an explicit Review card selection can admit backend-mediated WalletConnect approval for that exact transaction. The MCP tool does not return transaction bytes, signing data, or signing readiness. |
+| `action_start_review` | Transaction Review card | Creates a local review session for a supported swap or Predict funding request. Funding reviews bind the movement, amount and destination to the reviewed transaction and simulation. Account-bound DeepBook reviews may build local unsigned transaction material inside the review server, internally bind a Sui transaction digest to it, and derive object ownership, quote/policy, human-readable review, review-time simulation, and PTB visualization evidence. When every required evidence stage completes, an explicit Review card selection can admit backend-mediated WalletConnect approval for that exact transaction. The MCP tool does not return transaction bytes, signing data, or signing readiness. |
 | `action_create_proposal_review` | Non-signable review | Creates a local review session and internal Review card from an untrusted structured external proposal. It does not return transaction bytes. |
 
 `action_start_review` accepts only `intent` and verifies the requested adapter
@@ -818,6 +820,8 @@ remove the unwanted session in the wallet app. An unavailable service returns
 The accepted account and connection are fixed in the initial card, before
 preparation. Preparation, display and retry retain that same target, including
 when it becomes unavailable or its saved read address is cleared.
+
+For Predict funding pass `intent.type` as `predict_funding` and choose `movement` from `create`, `create_and_deposit`, `deposit` and `withdraw`. Supply `amountUsdc` as a positive decimal string for each transfer. Creation alone takes no amount. Withdrawals return to the connected owner. The funding Review includes the existing Predict balance, delegation and covered queue observations. A successful execution can have unconfirmed funding details. A later balance has its own observation time.
 
 `action_start_review` accepts a protocol-neutral swap `intent`
 (`type: "swap"`, `from.symbol`, `from.amount`, `to.symbol`,
@@ -1745,7 +1749,7 @@ does not repeat the address-clearing effect or change its stored outcome.
 
 | Tool | Status | Purpose |
 | --- | --- | --- |
-| `settings_create_local_settings_session` | Implemented | Empty input opens Settings. `operationStatus: {operationId}` records a read-only status card. `backupDelivery: {operationId, fileId}` opens a new delivery-purpose card for the exact retained backup. These strict input forms cannot be mixed. |
+| `settings_create_local_settings_session` | Implemented | Empty input opens Settings. A `predictPreparation` proposal uses `kind: "start"` with `principalRaw` and `allowanceRaw` in USDC millionths, `"update"` with preparation ID, revision and new allowance, or `"end"` with ID and revision. Starting or updating a budget requires the connected wallet's saved read address and queries mainnet for the selected Predict account's existing exposure. Ending uses the identified local preparation. The user confirms the terms on the card. `operationStatus: {operationId}` records a read-only status card. `backupDelivery: {operationId, fileId}` opens a new delivery-purpose card for the exact retained backup. These strict input forms cannot be mixed. |
 | `settings_get_local_settings` | Implemented | Reads requested wallet networks and stored/effective Sui endpoints, sources and pending restart information. |
 
 The result is a `kind: "settings"` card snapshot

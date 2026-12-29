@@ -1,3 +1,4 @@
+import { verifyFundingProjection } from "../../src/adapters/deepbook/predictFundingReview.js";
 import { verifyInstalledMinimum } from "../../src/adapters/reviewAdapters.js";
 import type { GrpcTypes } from "@mysten/sui/grpc";
 import { createFixtureReviewComputation } from "./reviewComputation.js";
@@ -41,6 +42,10 @@ export function deferred<T>() {
 // SQLite admission, signature verification, receipt verification and projection
 // are real. These fixtures do not establish adapter-build or mainnet success.
 export async function walletWorkflowFixture(options: {
+  databasePath?: string;
+  ownerId?: string;
+  readPostFundingBalance?: NonNullable<ConstructorParameters<typeof WalletWorkflow>[0]["readPostFundingBalance"]>;
+  checkPredictWrapper?: (account: string, signal: AbortSignal) => Promise<"absent" | "existing" | "unavailable">;
   quoteSource?: DeepbookSwapReviewQuoteSource;
   existingStore?: SqliteActivityStore;
   availableDeepRaw?: string; receiptDetails?: boolean; eventLog?: EventLogSink; addressBalance?: boolean;
@@ -53,7 +58,7 @@ export async function walletWorkflowFixture(options: {
   const access = new RuntimeDataAccess();
   let clock = Date.now();
   const now = () => new Date(clock);
-  const ownerId = "fixture-owner";
+  const ownerId = options.ownerId ?? "fixture-owner";
   const accountKey = Ed25519Keypair.generate();
   const account = accountKey.toSuiAddress();
   // A synthetic storage refusal at the SQLite driver boundary, for tests only:
@@ -71,7 +76,8 @@ export async function walletWorkflowFixture(options: {
       return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
     }
   });
-  const activity = options.existingStore ?? new SqliteActivityStore({ databasePath: join(directory, "activity.sqlite"),
+  const databasePath = options.databasePath ?? join(directory, "activity.sqlite");
+  const activity = options.existingStore ?? new SqliteActivityStore({ databasePath,
     guardDatabase: (database) => refusingReads(access.guardDatabase(database)), validateAdapterLifecycle: validateSupportedAdapterLifecycle });
   if (!options.existingStore) await activity.createPreferencesRepository().ensureDefaultLocalSettings({ suiGrpcUrl: DEFAULT_SUI_GRPC_URL, suiGraphqlUrl: DEFAULT_SUI_GRAPHQL_URL });
   let runtime: WalletRuntime | undefined;
@@ -82,7 +88,7 @@ export async function walletWorkflowFixture(options: {
   const cardRecords = activity.createCardRecordStore(), records = activity.createWalletWorkflowStore(ownerId, now, () => runtime?.snapshot(), submissionChecks);
   const materialStore = activity.createTransactionMaterialStore();
   const logger = { info() {}, warn() {}, error: vi.fn() };
-  const sessions = new LocalSessionStore({ verifySwapMinimum: verifyInstalledMinimum, now, ...(options.eventLog ? { eventLog: options.eventLog } : {}), ownerId, activityStore: activity, transactionMaterialStore: materialStore,
+  const sessions = new LocalSessionStore({ verifyFunding: verifyFundingProjection, verifySwapMinimum: verifyInstalledMinimum, now, ...(options.eventLog ? { eventLog: options.eventLog } : {}), ownerId, activityStore: activity, transactionMaterialStore: materialStore,
     sessions: activity.createSessionRecordStore(), artifacts: activity.createPrivateReviewArtifactStore(),
     logger, validateAdapterLifecycle: validateSupportedAdapterLifecycle });
   // Preserve errors from real preparation/storage for actionable fixture failures.
@@ -139,6 +145,8 @@ export async function walletWorkflowFixture(options: {
   const verifyReceipt = (input: Parameters<typeof verifySuiChainReceipt>[1]) => verifySuiChainReceipt({ client: chain, network: "mainnet", expectedChainIdentifier: chainIdentifier, includeDisplay: options.receiptDetails ?? false }, input);
   runtime = options.createRuntime ? await options.createRuntime(directory, { account }) : new FixtureWalletRuntime(transport);
   const workflow = new WalletWorkflow({ records, sessions, ownerId, runtime, computation,
+    ...(options.checkPredictWrapper ? { checkPredictWrapper: options.checkPredictWrapper } : {}),
+    ...(options.readPostFundingBalance ? { readPostFundingBalance: options.readPostFundingBalance } : {}),
     verifyReceipt,
     submitTransaction: submit, assertCurrent: access.assertCurrent,
     bindExternalEvent: (work) => access.bind(work), invocationMarks: () => access.invocationMarks(), logger, now });
@@ -218,10 +226,10 @@ export async function walletWorkflowFixture(options: {
     const session = await run(() => sessions.getReviewSession(created.session.id, now));
     return { card, session: session! };
   };
-  return { directory, access, run, activity, localData, cards, cardRecords, records, sessions, workflow, runtime, submissionChecks, transport, accountKey, account, sign, connect, submit, chainRead, quote, simulate,
+  return { directory, ownerId, access, run, activity, localData, cards, cardRecords, records, sessions, workflow, runtime, submissionChecks, transport, accountKey, account, sign, connect, submit, chainRead, quote, simulate,
     approval, createConnection, createDisconnection, reviewInput, connectionInput, act, read, approve, connectSession, prepare, now, plan, logger, verifyNetwork, computation, verifyReceipt,
     objectSource: review.objectSource,
-    seedConnection(session: WalletSession) { return seedApprovedConnection(join(directory, "activity.sqlite"), session, { ownerId, runId: runtime.runId, at: now() }); },
+    seedConnection(session: WalletSession) { return seedApprovedConnection(databasePath, session, { ownerId, runId: runtime.runId, at: now() }); },
     setChainOutcome(status: "success" | "failure") { chainFailure = status === "failure"; },
     // Explicit synthetic object/simulation ownership, independent of the selected
     // product account. Signing still uses accountKey unless a test replaces it.

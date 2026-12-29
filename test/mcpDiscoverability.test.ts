@@ -863,6 +863,12 @@ describe("MCP discoverability", () => {
         });
       }
 
+      expect(toolsByName.get(TOOL_NAMES.settingsCreateLocalSettingsSession)?.annotations).toMatchObject({
+        readOnlyHint: false, openWorldHint: true
+      });
+      expect(toolsByName.get(TOOL_NAMES.settingsGetLocalSettings)?.annotations).toMatchObject({
+        readOnlyHint: true, openWorldHint: false
+      });
       expect(toolsByName.get(TOOL_NAMES.readSummarizeWalletAssets)?.annotations).toMatchObject({
         readOnlyHint: false,
         openWorldHint: true

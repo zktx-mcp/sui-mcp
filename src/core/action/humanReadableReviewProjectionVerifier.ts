@@ -1,7 +1,8 @@
-import type { HumanReadableReviewEvidence } from "./humanReadableReviewEvidence.js";
-import {
-  verifySwapHumanReadableReviewEvidence
-} from "./swapHumanReadableReviewProjection.js";
+import { isDeepStrictEqual } from "node:util";
+import type { TransactionData } from "@mysten/sui/transactions";
+import { PREDICT_FUNDING } from "./predictFunding.js";
+import { verifyHumanReadableReviewEvidence, type HumanReadableReviewEvidence } from "./humanReadableReviewEvidence.js";
+import { verifySwapProjection } from "./swapHumanReadableReviewProjection.js";
 import type { SwapQuotePolicyEvidence } from "./swapQuotePolicyEvidence.js";
 import type { TransactionObjectOwnershipEvidence } from "./transactionObjectOwnershipEvidence.js";
 import type {
@@ -9,18 +10,34 @@ import type {
   LocalTransactionMaterialHandle
 } from "../session/transactionMaterialStore.js";
 
+export type VerifyFundingProjection = (data: TransactionData, evidence: HumanReadableReviewEvidence, ownership: TransactionObjectOwnershipEvidence) => void;
+
 export function verifySupportedHumanReadableReviewEvidence(input: {
   transactionMaterial: LocalTransactionMaterialHandle;
   transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
+  verifyFunding?: VerifyFundingProjection | undefined;
+  transactionData?: TransactionData;
+  planData?: Record<string, unknown> | undefined;
   swapQuotePolicy?: SwapQuotePolicyEvidence | undefined;
   transactionObjectOwnership?: TransactionObjectOwnershipEvidence | undefined;
   evidence: HumanReadableReviewEvidence;
   now?: Date | undefined;
 }): HumanReadableReviewEvidence {
-  const evidence = input.evidence;
+  const evidence = verifyHumanReadableReviewEvidence(input);
   switch (evidence.review.kind) {
+    case "predict_funding_review": {
+      const { funding } = evidence.review;
+      if (!input.transactionData || !input.transactionObjectOwnership || input.transactionMaterial.kind !== "deepbook_predict_funding_transaction_data" ||
+          input.swapQuotePolicy || !isDeepStrictEqual(input.planData, { movement: funding.movement, amountRaw: funding.amountRaw }) ||
+          funding.account !== input.transactionMaterial.account || evidence.adapterId !== PREDICT_FUNDING.adapterId ||
+          evidence.protocol !== PREDICT_FUNDING.protocol || evidence.actionKind !== PREDICT_FUNDING.actionKind) throw Error("Unbound funding review.");
+      if (!input.verifyFunding) throw Error("A funding projection verifier is required.");
+      input.verifyFunding(input.transactionData, evidence, input.transactionObjectOwnership);
+      return evidence;
+    }
     case "swap_human_readable_review":
-      return verifySwapHumanReadableReviewEvidence({
+      if (input.transactionMaterial.kind !== "deepbook_swap_transaction_data") throw Error("Swap material required.");
+      return verifySwapProjection({
         transactionMaterial: input.transactionMaterial,
         transactionMaterialDigest: input.transactionMaterialDigest,
         swapQuotePolicy: requireProjectionArtifact(
@@ -31,13 +48,11 @@ export function verifySupportedHumanReadableReviewEvidence(input: {
           input.transactionObjectOwnership,
           "swap human-readable review evidence requires transaction object ownership evidence"
         ),
-        evidence,
-        now: input.now
+        evidence
       });
   }
 
-  const unsupportedKind: never = evidence.review.kind;
-  throw new Error(`unsupported human-readable review projection kind: ${String(unsupportedKind)}`);
+  throw new Error("unsupported human-readable review projection kind");
 }
 
 function requireProjectionArtifact<T>(value: T | undefined, message: string): T {

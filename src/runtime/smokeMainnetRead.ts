@@ -141,7 +141,7 @@ async function main(): Promise<void> {
     });
     // The same composition as the product runtime, in this utility's own temporary database.
     const { sessions, computation: reviewDependencies } = createRuntimeReviewComposition({ store: activityStore, logger,
-      client: suiClient, chainIdentifier, expectedChainIdentifier: config.expectedChainIdentifier, readService });
+      client: suiClient, grpcUrl: config.grpcUrl, chainIdentifier, expectedChainIdentifier: config.expectedChainIdentifier, readService });
     // Known-account history in this utility's temporary DB for optional review computation. This does not
     // create a live wallet session or prove address ownership.
     await activityStore.upsertAccount(smokeAddress, "review_record");

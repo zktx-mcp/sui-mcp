@@ -19,7 +19,7 @@ export type ReviewTimeSimulationClientFixture = CoreSimulationFixture & ReviewTi
 };
 
 export function createSuccessfulReviewTimeSimulationClient(
-  account: string, sourceEffects: { gasObjectId?: string | null } = {}
+  account: string, sourceEffects: { gasObjectId?: string | null; balanceChanges?: SuiClientTypes.BalanceChange[] } = {}
 ): ReviewTimeSimulationClientFixture {
   const calls: ReviewTimeSimulationClientFixture["calls"] = [];
   return withGrpcSimulation<CoreSimulationFixture & Pick<ReviewTimeSimulationClientFixture, "calls">>({
@@ -53,7 +53,7 @@ export function createSuccessfulReviewTimeSimulationClient(
             epoch: "1",
             timestampMs: null, checkpoint: null,
             status: { success: true, error: null },
-            balanceChanges: mockChanges,
+            balanceChanges: sourceEffects.balanceChanges ?? mockChanges,
             effects: {
               bcs: null,
               version: 1,

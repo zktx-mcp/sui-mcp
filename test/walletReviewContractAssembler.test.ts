@@ -268,9 +268,6 @@ describe("assembleTransactionReviewData", () => {
       reviewedTransactionDigest: other.digest.transactionDigest
     });
 
-    expect(outcome.status).toBe("declined");
-    if (outcome.status === "declined") {
-      expect(outcome.reason).toContain("contract schema rejected");
-    }
+    expect(outcome).toEqual({ status: "declined", reason: "Reviewed transaction digest differs from bound evidence" });
   });
 });
