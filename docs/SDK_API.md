@@ -13,8 +13,13 @@ simulation and object reads. The SDK decodes expiry markets and supplies
 `read.queue`, `read.price` and `read.feePolicy`. Queue timing uses
 `queue.previewTiming` at the closing ledger time. The SDK's wall-clock
 cutoff is ignored. Its other queue refusals remain in force.
-Queue and object pause flags and no-trade windows are compared before
-reporting a pricing window. Propbook's latest Pyth row uses generation
+Without queue heads, `queue.orderCutoffMs` and `queue.channelTickMs`
+identify the first excluded tick. When ledger time plus desk delay
+reaches that tick, queue adjustments can only keep pricing closed.
+The reader compares market mint pause, protocol trading pause, freeze
+and no-trade window separately across reads. `queue.cashNeedBudget`
+measures the backing required against the market's `spareCash`. The
+mint queue limit concerns pending mints. Propbook's latest Pyth row uses generation
 microseconds rounded up to milliseconds. Exact history has a distinct key.
 
 `cost.mintCostForBudget` uses the budget remaining after the order fee.

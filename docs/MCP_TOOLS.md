@@ -110,11 +110,17 @@ An invalid amount fails input validation. No account or authorization is used.
 - `entry.status` distinguishes `no_market`, `reference_pending`, `paused`,
   `restricted`, `closed`, `within_window` and `unavailable`. The preview
   pricing time must precede `pricingCutoff`, so pricing can close before
-  that timestamp. If the pause or no-trade window changed between reads,
-  `notices` explains the conflict and estimates are withheld. A window
-  does not establish order acceptance.
+  that timestamp. With no verified queue, `previewPricingTime` is null.
+  Desk and protocol terms alone can prove `closed` when even the earliest
+  pricing tick is too late. They cannot establish `within_window`.
+  `paused` concerns mint entry. Check `notices` for a market mint pause,
+  protocol trading pause, protocol freeze or full mint queue. Changed
+  pause flags or no-trade windows are reported and estimates withheld.
+  A window does not establish order acceptance.
 - `comparison.up` and `.down` each report `unavailable` with a reason or
-  `estimated` amounts. Estimated USDC cost is premium plus trading fee
+  `estimated` amounts. Insufficient spare market cash concerns the backing
+  needed for this budget. Queue capacity counts pending orders separately.
+  Estimated USDC cost is premium plus trading fee
   less subsidy plus the order fee, within the total budget. Gross winning
   payout assumes a fill and a win. No gas, builder fee or congestion charge
   is included. Prices may change before a fill. Values carry integer

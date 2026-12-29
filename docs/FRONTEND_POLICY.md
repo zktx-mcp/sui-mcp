@@ -693,7 +693,16 @@ Separate the reference, spot difference and recorded settlement. Mark retained
 facts stale after interruption until a newer observation arrives. Show gaps
 across missing reads. Provide keyboard access, text for direction
 and state, visible-only serial refresh, pause and explicit retry. Local
-countdowns estimate elapsed time. Backend observations decide market state.
+countdowns for cutoff and expiry start from the closing ledger time
+and advance by elapsed time since receipt. Delivery latency is unknown,
+so the displayed estimates can lag. Backend observations decide market state.
+
+The pricing cutoff applies to the delayed pricing tick. To withdraw
+confirmation conservatively, count from the request start and mark an
+unclosed observation and its comparison stale by cutoff minus delay.
+This can be early because the view includes the whole request in this
+check and lacks the tick grid. Keep the observed values and wait for a
+new read to report closure.
 
 ## Out Of Scope
 

@@ -20,7 +20,7 @@ function usd(value?: { display: string } | null, signed = false) {
 const directions = ["up", "down"] as const;
 const statusLabels = {
   no_market: "No one-minute round", unavailable: "Conditions unavailable",
-  reference_pending: "Waiting for reference", paused: "Trading paused",
+  reference_pending: "Waiting for reference", paused: "Minting paused",
   restricted: "Entry restricted", closed: "Pricing closed", within_window: "Within pricing window"
 };
 
@@ -86,6 +86,7 @@ const samples: { time: number; price: Price; gap: boolean }[] = [];
 let gap = false;
 let chartMarket: string | undefined;
 let last: PredictObservation | undefined;
+let requestStarted = 0;
 let received = 0;
 let requestedBudget = "";
 let rejectedBudget = "";
@@ -97,6 +98,7 @@ let failure = "";
 let controller: AbortController | undefined;
 let next = 0;
 let timer: number | undefined;
+let countdownTimer: number | undefined;
 
 function collect({ current, spot }: PredictObservation) {
   if (!current) {
@@ -211,26 +213,35 @@ function draw() {
 }
 
 function countdown() {
+  window.clearTimeout(countdownTimer);
   const at = last?.observation?.observedAt;
   if (!last || !at || document.hidden) return;
-  const elapsed = performance.now() - received;
-  const now = Date.parse(at) + elapsed;
-  const cutoff = last.entry.pricingCutoff, expiry = last.current?.expiresAt;
-  const closed = last.entry.status === "closed";
-  // Losing confirmation is a presentation change only. A timer cannot
-  // determine the market result, reopen pricing or confirm the next round.
-  if (!stale && (elapsed >= PREDICT_POLL_MS * 2 || (expiry && now >= Date.parse(expiry)) ||
-      (!closed && cutoff && now >= Date.parse(cutoff)))) {
-    stale = true;
-    updateStatus();
-    comparison();
-  }
-  const remaining = (target?: string | null) => {
-    if (!target || stale) return "";
-    return "≈ " + Math.ceil((Date.parse(target) - now) / 1000) + "s left";
-  };
-  show("untilCutoff", closed && !stale ? "Pricing closed" : remaining(cutoff));
-  show("untilExpiry", remaining(expiry));
+  // The closing ledger stamp already includes the observation interval.
+  // Only the elapsed time since receipt advances the displayed estimate.
+  const localNow = performance.now();
+  const observed = Date.parse(at);
+  const sinceReceipt = localNow - received;
+  const { pricingCutoff, pricingDelayMs, status } = last.entry;
+  const expiry = last.current?.expiresAt;
+  const untilExpiry = expiry ? Date.parse(expiry) - observed : Infinity;
+  const untilCutoff = pricingCutoff ? Date.parse(pricingCutoff) - observed : Infinity;
+  // Delivery alone cannot be measured. Use the entire request as a
+  // conservative allowance only for withdrawing confirmation.
+  const untilStale = Math.min(PREDICT_POLL_MS * 2, untilExpiry,
+    status !== "closed" && pricingDelayMs != null ? untilCutoff - Number(pricingDelayMs) : Infinity)
+    - (localNow - requestStarted);
+  if (untilStale <= 0) stale = true;
+  const remaining = (ms: number, label: string) =>
+    stale || !Number.isFinite(ms) ? "" : "≈ " + Math.ceil((ms - sinceReceipt) / 1000) + "s " + label;
+  show("untilCutoff", status === "closed" && !stale ? "Pricing closed" : remaining(untilCutoff, "to cutoff"));
+  show("untilExpiry", remaining(untilExpiry, "left"));
+  if (!stale) countdownTimer = window.setTimeout(() => {
+    countdown();
+    if (stale) {
+      updateStatus();
+      comparison();
+    }
+  }, Math.min(500, untilStale));
 }
 
 function budget() {
@@ -240,10 +251,12 @@ function budget() {
 function comparison() {
   const amount = budget();
   const results = amount && requestedBudget === amount ? last?.comparison : null;
+  const estimated = results && directions.some(side => results[side].status === "estimated");
   const invalid = input.value && !amount;
   input.setAttribute("aria-invalid", String(!!invalid));
   show("hint", invalid ? "Use a positive USDC amount up to 18446744073709.551615 with at most six decimal places." :
-    !amount ? "Estimates only. No orders." : results ? (stale ? "Stale estimate · " : "Comparing ") + results.budgetUsdc.display + " USDC · No orders" :
+    !amount ? "Estimates only. No orders." : results ?
+      (!estimated ? "No estimate at last read · " : stale ? "Stale estimate · " : "Comparing ") + results.budgetUsdc.display + " USDC · No orders" :
     paused || failure ? "Resume updates for this amount." : "Waiting for the next observation…");
   for (const side of directions) {
     const box = byId(side), estimate = results?.[side];
@@ -309,8 +322,8 @@ function updateStatus() {
 
 function schedule() {
   window.clearTimeout(timer);
-  updateStatus();
   countdown();
+  updateStatus();
   comparison();
   if (!controller && !failure && !paused && !document.hidden)
     timer = window.setTimeout(refresh, Math.max(0, next - performance.now()));
@@ -321,7 +334,8 @@ async function refresh() {
   controller = new AbortController();
   const signal = controller.signal;
   const amount = budget();
-  next = performance.now() + PREDICT_POLL_MS;
+  const started = performance.now();
+  next = started + PREDICT_POLL_MS;
   try {
     const response = await fetch(PREDICT_API + (amount ? "?amount=" + encodeURIComponent(amount) : ""), {
       headers: { [PREDICT_HEADER]: "1" }, credentials: "omit", cache: "no-store", redirect: "error",
@@ -357,6 +371,7 @@ async function refresh() {
       gap = true;
       return;
     }
+    requestStarted = started;
     received = performance.now();
     next = received + PREDICT_POLL_MS;
     stale = false;
@@ -392,5 +407,4 @@ for (const id of ["five", "ten"]) byId(id).addEventListener("click", () => {
   input.dispatchEvent(new Event("input"));
 });
 new ResizeObserver(draw).observe(plot);
-window.setInterval(countdown, 500);
 schedule();

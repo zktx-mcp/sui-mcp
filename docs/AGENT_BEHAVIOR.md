@@ -52,8 +52,10 @@ If the user asks "What is 1 SUI worth?", answer with the current read context av
 For DeepBook Predict, use `read_get_deepbook_predict` for a single BTC
 observation. Give the UTC observation time and relevant verified results.
 Distinguish Pyth spot and its source time from the market reference and
-recorded settlement. Use the entry status and pricing preview for cutoff
-questions. Never infer a winner from spot. Compare only the user's stated
+recorded settlement. Use `entry.status` and `notices` for cutoff questions.
+Pricing can close before the cutoff even without a queue preview. State
+which activity is paused. Distinguish a full mint queue from insufficient
+market cash for a budget. Never infer a winner from spot. Compare only the user's stated
 USDC budget and describe conditional payouts separately from costs.
 Do not suggest a side or claim admission, payment, personal history or odds.
 

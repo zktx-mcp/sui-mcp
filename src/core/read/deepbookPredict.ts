@@ -32,14 +32,15 @@ type Market = {
   paused: boolean; min: bigint; max: bigint; balance: bigint;
 };
 type Slot = Market | "longer" | "absent" | "unavailable";
+type ProtocolPause = Pick<MarketQueueView["protocol"], "tradingPaused" | "frozen">;
 type Gates = Pick<MarketQueueView, "queueId" | "heads" | "spareCash" | "mintPaused"> & {
   refusal: MarketQueueView["refusal"]["mint"]; subsidyRate: bigint;
-  protocolPaused: boolean; noTrade: bigint;
+  protocol: ProtocolPause; noTrade: bigint;
 };
 type Sample = {
   current: Slot; previous: Slot;
   gates: Gates | null; policy: queue.DelayedExecutionPolicy | null;
-  noTrade: bigint | null; protocolPaused: boolean | null;
+  noTrade: bigint | null; protocol: ProtocolPause | null;
   fees: cost.FeePolicy | null;
   feeBands: bigint[] | null;
   prices: { up: number; down: number } | null;
@@ -148,7 +149,7 @@ async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint
     current: "unavailable" as const, previous: "unavailable" as const
   }));
   const result: Sample = {
-    ...slots, gates: null, policy: null, protocolPaused: null, noTrade: null,
+    ...slots, gates: null, policy: null, protocol: null, noTrade: null,
     feed: null, freshness: null, fees: null, feeBands: null, prices: null
   };
   const market = slots.current;
@@ -160,7 +161,7 @@ async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint
         q.desk.id === config.objects.orderDesk && q.minEntryProbability === market.min) {
       result.gates = {
         queueId: q.queueId, heads: q.heads, spareCash: q.spareCash,
-        mintPaused: q.mintPaused, protocolPaused: q.protocol.tradingPaused || q.protocol.frozen,
+        mintPaused: q.mintPaused, protocol: q.protocol,
         noTrade: q.protocol.noTradeWindowMs,
         refusal: q.refusal.mint, subsidyRate: q.protocol.feeIncentiveSubsidyRate
       };
@@ -191,7 +192,7 @@ async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint
         if (protocol.id !== o.objectId) continue;
         result.freshness = protocol.pricing_config.pyth_spot_freshness_ms;
         result.noTrade = protocol.no_trade_window_ms;
-        result.protocolPaused = protocol.trading_paused || protocol.frozen;
+        result.protocol = { tradingPaused: protocol.trading_paused, frozen: protocol.frozen };
       } else if (o.objectId === config.objects.orderDesk &&
           o.type === config.packages.predictOrdersV1 + "::desk::OrderDesk") {
         const desk = deskMoveCalls.OrderDesk.parse(o.content);
@@ -249,7 +250,8 @@ function estimate(m: Market, sample: Sample, up: bigint, side: "up" | "down", no
   const available = budget - policy.orderFee;
   if (available < cost.MIN_PREMIUM) return missing("Budget below minimum premium plus order fee.");
   try {
-    if (queue.cashNeedBudget(available, m.min) > gates.spareCash) return missing("Budget exceeds queue capacity.");
+    if (queue.cashNeedBudget(available, m.min) > gates.spareCash)
+      return missing("This budget requires more spare cash than the market has.");
     const { raw } = cost.mintCostForBudget({
       fees, expiryMs: m.expires, nowMs: now, lotSize: BigInt(config.units.positionLotSize),
       probabilities: side === "up" ? { lowerUp: up, higherUp: null } : { lowerUp: null, higherUp: up },
@@ -343,25 +345,35 @@ function derive(sample: Sample, start: Stamp, end: Stamp, budget: bigint | null)
   // Keep the queue and the independent object observations separate until
   // both are available. A changed rule cannot support an entry estimate.
   const timingChanged = gates && sample.noTrade != null && gates.noTrade !== sample.noTrade;
-  const pauseChanged = gates && (m.paused !== gates.mintPaused ||
-    (sample.protocolPaused != null && gates.protocolPaused !== sample.protocolPaused));
+  const protocol = sample.protocol ?? gates?.protocol;
+  const mintChanged = gates && m.paused !== gates.mintPaused;
+  const tradingChanged = gates && gates.protocol.tradingPaused !== protocol?.tradingPaused;
+  const freezeChanged = gates && gates.protocol.frozen !== protocol?.frozen;
+  const pauseChanged = mintChanged || tradingChanged || freezeChanged;
   if (timingChanged) notices.push("The no-trade window changed during the read. Refresh to verify the cutoff.");
-  if (pauseChanged) notices.push("The trading pause changed during the read. Refresh to verify market conditions.");
+  if (pauseChanged) notices.push("A minting or protocol pause changed during the read. Refresh to verify market conditions.");
   const noTrade = timingChanged ? null : sample.noTrade ?? gates?.noTrade;
   if (noTrade != null) entry.noTradeWindowMs = String(noTrade);
   let beforeCutoff: boolean | null = null;
   if (policy && noTrade != null) {
-    if (gates) {
-      const timing = queue.previewTiming({
-        nowMs: now, expiryMs: m.expires, noTradeWindowMs: noTrade, heads: gates.heads, policy
-      });
-      entry.pricingCutoff = instant(timing.cutoffMs);
-      entry.previewPricingTime = instant(timing.tauMs);
-      beforeCutoff = timing.beforeCutoff;
+    const preview = gates && queue.previewTiming({
+      nowMs: now, expiryMs: m.expires, noTradeWindowMs: noTrade, heads: gates.heads, policy
+    });
+    const cutoff = preview?.cutoffMs ?? queue.orderCutoffMs(m.expires, policy, noTrade);
+    entry.pricingCutoff = instant(cutoff);
+    if (preview) {
+      entry.previewPricingTime = instant(preview.tauMs);
+      beforeCutoff = preview.beforeCutoff;
     } else {
-      const cutoff = queue.orderCutoffMs(m.expires, policy, noTrade);
-      entry.pricingCutoff = instant(cutoff);
-      if (now >= cutoff) beforeCutoff = false;
+      // Invert plan_timing's floor to find the first tick at or above
+      // cutoff. Queue adjustments can only push pricing later.
+      try {
+        const tick = queue.channelTickMs(policy.pythChannel);
+        const firstExcludedTick = (cutoff + tick - 1n) / tick * tick;
+        if (now + policy.delayMs >= firstExcludedTick) beforeCutoff = false;
+      } catch {
+        notices.push("The desk's pricing channel could not be verified.");
+      }
     }
   } else notices.push("Pricing cutoff unavailable.");
   // read.queue's cutoff flag uses Date.now(). Only the closing ledger time
@@ -370,11 +382,14 @@ function derive(sample: Sample, start: Stamp, end: Stamp, budget: bigint | null)
   const up = readUp(sample.prices);
   const down = up == null ? null : BigInt(config.units.fixedPointScale) - up;
   const restricted = up != null && down != null && (up < m.min || up > m.max) && (down < m.min || down > m.max);
-  const paused = !pauseChanged && (m.paused || sample.protocolPaused || gates?.protocolPaused || refusal === "paused");
+  const paused = !pauseChanged && (m.paused || protocol?.tradingPaused || protocol?.frozen || refusal === "paused");
   if (m.reference == null) notices.push("The market has no recorded reference yet.");
   if (!gates) notices.push("Queue conditions could not be verified.");
-  if (paused) notices.push("Trading is paused.");
-  if (refusal && refusal !== "paused") notices.push("Queue restriction (" + refusal + ").");
+  if (!mintChanged && m.paused) notices.push("Minting is paused for this market.");
+  if (!tradingChanged && protocol?.tradingPaused) notices.push("The protocol trading pause is active.");
+  if (!freezeChanged && protocol?.frozen) notices.push("The protocol is frozen.");
+  if (refusal === "queue-full") notices.push("This market's mint queue is full (queue-full).");
+  else if (refusal && refusal !== "paused") notices.push("Queue restriction (" + refusal + ").");
   if (restricted) notices.push("Both sides are outside the entry price band.");
   if (beforeCutoff === false && result.current?.settlement === "unsettled")
     notices.push("Pricing has closed for new orders. Settlement follows expiry.");

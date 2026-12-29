@@ -462,7 +462,23 @@ describe("MCP discoverability", () => {
       const locator = await client.callTool({ name: "read_get_predict_url", arguments: {} });
       expect(locator.structuredContent).toMatchObject({ data: { url: predictUrl, display: expect.stringContaining("inspect the rendered BTC view") } });
       const name = "read_get_deepbook_predict";
-      const read = async () => (await client.callTool({ name, arguments: { amount: "5" } })).structuredContent;
+      const read = async (amount = "5") => {
+        const { structuredContent } = await client.callTool({ name, arguments: { amount } });
+        const { data: { userAnswerUse, ...observation }, ...envelope } = structuredContent as {
+          data: { userAnswerUse: { canAnswer: string[]; cannotAnswer: string[] } };
+        };
+        const { canAnswer, cannotAnswer } = userAnswerUse;
+        for (const guidance of [
+          "Use entry.status and notices for mint entry. Pricing can close before entry.pricingCutoff, even when entry.previewPricingTime is unavailable.",
+          "Use notices for the scope of pauses and queue limits. A comparison reason about spare market cash applies to that budget."
+        ]) {
+          expect(canAnswer).toContain(guidance);
+          expect(cannotAnswer).not.toContain(guidance);
+        }
+        expect(cannotAnswer).toContain("Admission, fill or payment");
+        expect(canAnswer).not.toContain("Admission, fill or payment");
+        return { ...envelope, data: observation };
+      };
       expect((await client.callTool({ name, arguments: { amount: "18446744073709.551616" } })).isError).toBe(true);
       const api = origin + "/api/predict?amount=5";
       const headers = { "x-sui-mcp-predict": "1" };
@@ -476,7 +492,7 @@ describe("MCP discoverability", () => {
       expect(busy.status).toBe(429);
       expect(Number(busy.headers.get("retry-after"))).toBeGreaterThan(0);
       const mcp = await read();
-      expect(mcp).toEqual({ ok: true, data: { ...data, userAnswerUse: expect.any(Object) } });
+      expect(mcp).toEqual({ ok: true, data });
       // 9.13 contracts × (0.50 premium + 0.05 fee − 0.005 subsidy) + 0.02 order fee.
       expect(data).toMatchObject({ entry: { status: "within_window" }, previous: { outcome: "DOWN" },
         spot: { freshness: "fresh", sourceTime: "1970-01-01T00:01:01.001Z", differenceFromReferenceUsd: { display: "10" } },
@@ -486,16 +502,42 @@ describe("MCP discoverability", () => {
       expect(await read()).toMatchObject({ data: { spot: null } });
       latest.value.feed_update_timestamp_us = "61000000";
       latest.value.price_magnitude = "44999999";
-      sample.protocolPaused = true;
+      sample.protocol!.tradingPaused = true;
       expect(await read()).toMatchObject({ data: { entry: { status: "unavailable" },
         notices: [expect.stringContaining("pause changed")], comparison: { up: { status: "unavailable" } },
         spot: { differenceFromReferenceUsd: { display: "-0.001" } } } });
-      sample.protocolPaused = false;
+      gates.refusal = "paused";
+      gates.protocol.tradingPaused = true;
+      expect(await read()).toMatchObject({ data: { entry: { status: "paused" },
+        notices: ["The protocol trading pause is active."] } });
+      sample.protocol = { tradingPaused: false, frozen: true };
+      expect(await read()).toMatchObject({ data: { entry: { status: "unavailable" },
+        notices: [expect.stringContaining("pause changed")], comparison: { down: { status: "unavailable" } } } });
+      gates.protocol = { tradingPaused: false, frozen: true };
+      expect(await read()).toMatchObject({ data: { entry: { status: "paused" }, notices: ["The protocol is frozen."] } });
+      gates.protocol.frozen = sample.protocol.frozen = false;
+      gates.refusal = null;
       sample.noTrade = 20_000n;
       expect(await read()).toMatchObject({ data: { entry: { status: "unavailable", pricingCutoff: null },
         notices: expect.arrayContaining([expect.stringContaining("no-trade window changed")]),
         comparison: { down: { status: "unavailable" } }, previous: { outcome: "DOWN" } } });
       sample.noTrade = gates.noTrade;
+      // The 99.98 USDC mint budget at a 0.15 minimum requires
+      // ceil(99,980,001 × 17 / 3) + 1 raw USDC in spare market cash.
+      market.min = 150_000_000n;
+      market.max = 850_000_000n;
+      sample.fees = { ...sample.fees!, minEntryProbability: market.min, maxEntryProbability: market.max };
+      gates.spareCash = 500_000_000n;
+      const cash = { status: "unavailable", reason: expect.stringContaining("spare cash") };
+      expect(await read("100")).toMatchObject({ data: { entry: { status: "within_window" },
+        notices: [], comparison: { up: cash, down: cash } } });
+      gates.spareCash = 566_553_340n;
+      expect(await read("100")).toMatchObject({ data: { comparison: { up: { status: "estimated" },
+        down: { status: "estimated" } } } });
+      gates.refusal = "queue-full";
+      expect(await read("100")).toMatchObject({ data: { entry: { status: "restricted" },
+        notices: [expect.stringContaining("mint queue is full")], comparison: { up: { status: "unavailable" } } } });
+      gates.refusal = null;
       sample.prices = { up: 0.4, down: 0.6 };
       sample.feeBands = [400_000_000n, 600_000_000n, 1_200_000_000n];
       expect(await read()).toMatchObject({ data: { comparison: {
@@ -507,12 +549,37 @@ describe("MCP discoverability", () => {
       expect(await read()).toMatchObject({ data: { entry: { status: "reference_pending" } } });
       sample.current = { ...market, paused: true };
       gates.mintPaused = true;
-      expect(await read()).toMatchObject({ data: { entry: { status: "paused" } } });
+      gates.refusal = "paused";
+      expect(await read()).toMatchObject({ data: { entry: { status: "paused" },
+        notices: ["Minting is paused for this market."] } });
+      gates.refusal = null;
       gates.mintPaused = false;
       sample.current = market;
+      // A previously queued tick can reach a tightened cutoff even
+      // while this policy's delay alone would still fit.
+      now = 103_960n;
+      gates.heads = { nextId: 1n, resolveHead: 0n, lastTauMs: 105_000n, lastCommittedTauMs: 0n };
+      expect(await read()).toMatchObject({ data: { entry: { status: "closed", previewPricingTime: "1970-01-01T00:01:45.000Z" } } });
       now = 104_200n;
+      gates.heads = { nextId: 0n, resolveHead: 0n, lastTauMs: 0n, lastCommittedTauMs: 0n };
       expect(await read()).toMatchObject({ data: { entry: { status: "closed", previewPricingTime: "1970-01-01T00:01:45.000Z" },
         current: { settlement: "unsettled" }, spot: { freshness: "stale" } } });
+      sample.gates = null;
+      sample.prices = null;
+      sample.fees = null;
+      expect(await read()).toMatchObject({ data: { entry: { status: "closed", previewPricingTime: null } } });
+      now = 104_600n;
+      expect(await read()).toMatchObject({ data: { entry: { status: "closed", queueId: null,
+        pricingCutoff: "1970-01-01T00:01:45.000Z", previewPricingTime: null },
+        previous: { outcome: "DOWN" }, notices: expect.arrayContaining([expect.stringContaining("Queue conditions")]),
+        comparison: { up: { status: "unavailable" } } } });
+      // Cutoff 105001 falls between ticks. At 104250 + 800 the two
+      // channels round to 105000 and 105050 respectively.
+      sample.noTrade = 14_999n;
+      now = 104_250n;
+      expect(await read()).toMatchObject({ data: { entry: { status: "unavailable", previewPricingTime: null } } });
+      sample.policy!.pythChannel = 2;
+      expect(await read()).toMatchObject({ data: { entry: { status: "closed", previewPricingTime: null } } });
       sample.current = "longer";
       sample.previous = { ...market, opens: 0n, expires: 60_000n };
       expect(await read()).toMatchObject({ data: { current: null, entry: { status: "no_market" },
