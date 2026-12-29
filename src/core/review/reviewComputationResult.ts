@@ -124,13 +124,9 @@ export function blockedAdapterLifecycleReviewResult(
 
 export function producerStageMissingReviewResult(
   checks: ReviewCheck[],
-  adapterLifecycle: AdapterLifecycle,
-  fields: Pick<ReviewComputationResultBase, "humanReadableReview"> = {}
+  adapterLifecycle: AdapterLifecycle
 ): ReviewComputationResult {
-  return blockedReviewResult("producer_stage_missing", checks, {
-    adapterLifecycle,
-    ...fields
-  });
+  return blockedAdapterLifecycleReviewResult("producer_stage_missing", checks, adapterLifecycle);
 }
 
 export function walletReviewContractEmitMissingResult(

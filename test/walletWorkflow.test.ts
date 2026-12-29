@@ -4,7 +4,7 @@ import { seedReadAddressCleared } from "./fixtures/readAccount.js";
 import { closedReviewCardSchema, workflowViewSchema } from "../src/core/session/workflowView.js";
 import { suiGrants } from "./fixtures/walletGrants.js";
 import { FixtureWalletRuntime } from "./fixtures/walletRuntime.js";
-import { WalletWorkflow, signingFailureOutcome } from "../src/core/session/walletWorkflow.js";
+import { WalletWorkflow, signingFailureOutcome, verifyWalletSignature } from "../src/core/session/walletWorkflow.js";
 import { WalletCommandNotSentError, WalletRunInterruptedError, WalletSignNotDispatchedError } from "../src/core/session/walletRuntime.js";
 import { SIGN_DISPATCH_DECISION_GRACE_MS, SIGNATURE_WAIT_MS, lookupFailureMessages, requestProgress } from "../src/core/session/transactionRequest.js";
 import Database from "better-sqlite3";
@@ -13,6 +13,10 @@ import { DEFAULT_SUI_GRPC_URL, DEFAULT_SUI_GRAPHQL_URL } from "../src/runtime/co
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
+import { Secp384r1Keypair } from "@mysten/sui/keypairs/secp384r1";
+import { MultiSigPublicKey } from "@mysten/sui/multisig";
+import { getZkLoginSignature, toZkLoginPublicIdentifier } from "@mysten/sui/zklogin";
+import { createMainnetGrpcClient } from "../src/core/suiEndpoint.js";
 import { walletWorkflowFixture, deferred } from "./fixtures/walletWorkflow.js";
 import { buildTestTransactionBytes } from "./fixtures/transactionMaterial.js";
 import { findForbiddenMcpFields } from "../src/core/action/forbiddenFields.js";
@@ -26,6 +30,54 @@ function readArchivedRequests(f: Awaited<ReturnType<typeof fixture>>) {
   return f.localData.validateBackupBytes(Buffer.from(JSON.stringify(archive))).data.reviewRequests;
 }
 afterEach(() => { for (const value of fixtures.splice(0)) value.close(); });
+
+it("keeps ordinary signatures local and sends only zkLogin proofs for exact identities", async () => {
+  const client = createMainnetGrpcClient("https://node.example.invalid");
+  // A permissive node would also accept an alias. Only the node response is synthetic.
+  const remote = vi.spyOn(client.core, "verifySignature").mockResolvedValue({ valid: true });
+  const signer = Ed25519Keypair.generate(), address = signer.toSuiAddress();
+  const bytes = await buildTestTransactionBytes(address);
+  const { signature } = await signer.signTransaction(bytes);
+  await verifyWalletSignature(bytes, signature, address, client);
+  await expect(verifyWalletSignature(bytes, signature, Ed25519Keypair.generate().toSuiAddress(), client)).rejects.toThrow();
+  expect(remote).not.toHaveBeenCalled();
+
+  const issuer = "https://issuer.invalid";
+  const proof = getZkLoginSignature({ inputs: {
+    addressSeed: "1", headerBase64: "", proofPoints: { a: [], b: [], c: [] },
+    issBase64Details: { value: Buffer.from(`"iss":"${issuer}",`).toString("base64url"), indexMod4: 0 }
+  }, maxEpoch: "1", userSignature: [] });
+  const key = toZkLoginPublicIdentifier(1n, issuer, { legacyAddress: false });
+  const legacy = toZkLoginPublicIdentifier(1n, issuer, { legacyAddress: true });
+  expect(legacy.toSuiAddress()).not.toBe(key.toSuiAddress());
+  const group = MultiSigPublicKey.fromPublicKeys({ threshold: 2, publicKeys: [
+    { publicKey: signer.getPublicKey(), weight: 1 }, { publicKey: key, weight: 1 }
+  ] });
+  const combined = group.combinePartialSignatures([signature, proof]);
+  await expect(verifyWalletSignature(bytes, combined, address, client)).rejects.toThrow();
+  expect(remote).not.toHaveBeenCalled();
+  await verifyWalletSignature(bytes, proof, legacy.toSuiAddress(), client);
+  await verifyWalletSignature(bytes, combined, group.toSuiAddress(), client);
+  expect(remote.mock.calls).toEqual([legacy, key].map(identity => [{
+    signature: proof, transaction: bytes, address: identity.toSuiAddress(), checkAddressAliases: false
+  }]));
+  remote.mockResolvedValue({ valid: false });
+  await expect(verifyWalletSignature(bytes, combined, group.toSuiAddress(), client)).rejects.toThrow();
+  expect(remote).toHaveBeenCalledTimes(3);
+});
+
+it("rejects Secp384r1 both as signer and as an unselected multisig key", async () => {
+  const key = Secp384r1Keypair.generate(), other = Ed25519Keypair.generate();
+  const group = MultiSigPublicKey.fromPublicKeys({ threshold: 1, publicKeys: [
+    { publicKey: other.getPublicKey(), weight: 1 }, { publicKey: key.getPublicKey(), weight: 1 }
+  ] });
+  const bytes = await buildTestTransactionBytes(key.toSuiAddress());
+  const { signature } = await key.signTransaction(bytes);
+  await expect(verifyWalletSignature(bytes, signature, key.toSuiAddress())).rejects.toThrow(/Unsupported wallet/);
+  const partial = await other.signTransaction(bytes);
+  await expect(verifyWalletSignature(bytes, group.combinePartialSignatures([partial.signature]), group.toSuiAddress()))
+    .rejects.toThrow(/Unsupported wallet/);
+});
 
 describe("stored wallet workflows", () => {
   it("keeps pairing private and creates it only after one admitted selection", async () => {
@@ -335,10 +387,12 @@ describe("stored wallet workflows", () => {
     } finally { db.exec("DROP TRIGGER IF EXISTS refuse_decline"); db.close(); }
   });
 
-  it.each(["signer", "transaction"] as const)("refuses an otherwise valid response with a different %s", async (mismatch) => {
+  it.each(["signer", "transaction", "trailing byte"] as const)("refuses an otherwise valid response with a different %s", async (mismatch) => {
     const f = await fixture(); const { connection } = await f.approve(); const ready = await f.prepare(connection.connectionId);
     f.sign.mockImplementationOnce(async (input) => {
-      const bytes = mismatch === "transaction" ? await buildTestTransactionBytes(f.account) : Buffer.from(input.transactionBytesBase64, "base64");
+      const original = Buffer.from(input.transactionBytesBase64, "base64");
+      const bytes = mismatch === "transaction" ? await buildTestTransactionBytes(f.account)
+        : mismatch === "trailing byte" ? Buffer.concat([original, Buffer.of(0)]) : original;
       const signed = await (mismatch === "signer" ? Ed25519Keypair.generate() : f.accountKey).signTransaction(bytes);
       return { transactionBytes: signed.bytes, signature: signed.signature };
     });
@@ -794,6 +848,73 @@ it("disables the workflow if a wallet-change transaction cannot be committed and
     exit(); pending.resolve(signed!); await new Promise((resolve) => setImmediate(resolve));
     expect(f.submit).not.toHaveBeenCalled(); expect(f.runtime.availability().status).toBe("unavailable");
   } finally { db.exec("DROP TRIGGER IF EXISTS reject_wallet_change"); db.close(); }
+});
+
+it("keeps a gas reference mismatch stable through publication, card read and explicit retry", async () => {
+  const f = await fixture(), { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const id = ready.session.id, revision = ready.session.reviewRevision;
+  const prepare = { action: "prepare_review", connectionId: connection.connectionId, account: f.account };
+  const getObject = f.objectSource.getObject.bind(f.objectSource);
+  const changed = vi.spyOn(f.objectSource, "getObject").mockImplementation(async input => {
+    const { object } = await getObject(input);
+    if (input.objectId === `0x${"b".repeat(64)}`) object.version = "2";
+    return { object };
+  });
+  expect((await f.act(ready.card, { ...prepare, reviewRevision: revision })).error).toBeUndefined();
+  await vi.waitFor(() => expect(f.run(() => f.sessions.readReviewSession(id))?.reviewRevision).toBe(revision + 1));
+
+  const published = f.run(() => f.sessions.readReviewSession(id))!.reviewState!;
+  expect(published).toMatchObject({ status: "refresh_required", refreshReason: "quote_stale" });
+  expect(published.checks.filter(check => check.status === "fail").map(check => check.id)).toEqual(["transaction_object_reference_mismatch"]);
+  expect(published.ptbVisualization).toBeUndefined();
+  expect(published.evidenceValidity).toBeUndefined();
+  const read = await f.read(ready.card);
+  const view = workflowViewSchema.parse(read.snapshot.data);
+  expect(view.allowedActions).toContain("prepare_review");
+  expect(view.allowedActions).not.toContain("request_signature");
+  expect((await f.run(() => f.sessions.getReviewSession(id, f.now)))?.reviewState).toEqual(published);
+  const history = await f.run(() => f.activity.getReviewSessionDetail({ reviewSessionId: id, account: f.account }));
+  expect(history.stateSnapshots.filter(snapshot => snapshot.reviewRevision === revision + 1)
+    .map(snapshot => snapshot.stateJson)).toEqual([published]);
+
+  changed.mockRestore();
+  expect((await f.act(read, { ...prepare, reviewRevision: revision + 1 })).error).toBeUndefined();
+  await vi.waitFor(() => expect(f.run(() => f.sessions.readReviewSession(id))).toMatchObject({
+    reviewRevision: revision + 2, status: "ready_for_wallet_review"
+  }));
+  expect(f.sign).not.toHaveBeenCalled();
+  expect(f.submit).not.toHaveBeenCalled();
+});
+
+it("allows a new review without exposing obsolete evidence if stored bytes change during simulation", async () => {
+  const f = await fixture(), { connection } = await f.approve(), ready = await f.prepare(connection.connectionId);
+  const db = new Database(join(f.directory, "activity.sqlite"));
+  try {
+    const replacement = await buildTestTransactionBytes(f.account);
+    let replaced = 0;
+    const simulate = f.simulate.getMockImplementation()!;
+    f.simulate.mockImplementationOnce(async input => {
+      const result = await simulate(input);
+      replaced = db.prepare(`UPDATE live_transaction_materials SET transaction_bytes=? WHERE review_session_id=?
+        AND preparation_id=(SELECT preparation_id FROM live_review_sessions WHERE id=review_session_id)`)
+        .run(replacement, ready.session.id).changes;
+      return result;
+    });
+    await f.act(ready.card, { action: "prepare_review", connectionId: connection.connectionId,
+      account: f.account, reviewRevision: ready.session.reviewRevision });
+    await vi.waitFor(async () => {
+      const saved = workflowViewSchema.parse((await f.read(ready.card)).snapshot.data);
+      expect(replaced).toBe(1);
+      if (!("review" in saved)) throw new Error("Expected the review card");
+      expect(saved.review?.state).toMatchObject({ status: "refresh_required", refreshReason: "quote_stale" });
+      expect(saved.review?.state?.humanReadableReview).toBeUndefined();
+      expect(saved.review?.state?.ptbVisualization).toBeUndefined();
+      expect(saved.allowedActions).toContain("prepare_review");
+      expect(saved.allowedActions).not.toContain("request_signature");
+    });
+    expect(f.sign).not.toHaveBeenCalled();
+    expect(f.submit).not.toHaveBeenCalled();
+  } finally { db.close(); }
 });
 
 it.each(["simulation", "publication"] as const)("records quote expiry during %s without publishing approval material", async (stage) => {

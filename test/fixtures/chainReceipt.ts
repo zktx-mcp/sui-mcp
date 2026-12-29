@@ -1,3 +1,4 @@
+import type { SuiClientTypes } from "@mysten/sui/client";
 import {
   SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE,
   type SuiChainReceiptEvidence
@@ -9,6 +10,11 @@ export const chainReceiptObjectId = "0xccccccccccccccccccccccccccccccccccccccccc
 // Synthetic digests: Base58 encodings of 32 bytes filled with 1 and 2.
 export const chainReceiptDigest = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
 export const otherChainReceiptDigest = "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR";
+
+// The SDK exposes the same decoded body on the transaction and on its kind.
+export function programmableBody(body: SuiClientTypes.ProgrammableTransaction) {
+  return { ...body, kind: { $kind: "ProgrammableTransaction" as const, ProgrammableTransaction: body } };
+}
 
 export function chainReceiptFixture(
   overrides: Partial<Extract<SuiChainReceiptEvidence, { kind: "sui_chain_receipt_v1" }>> = {}

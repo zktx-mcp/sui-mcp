@@ -297,7 +297,12 @@ it("retains the service-loss reason when an interrupted computation returns late
   const before = f.run(() => f.sessions.readReviewSession(session.id))!;
   expect(before.preparationId).toBeUndefined();
   expect(before.preparationError).toContain("stopped");
-  held.resolve(); await vi.waitFor(() => expect(f.simulate).toHaveBeenCalled());
+  // The interrupted preparation can no longer store a candidate. Wait for
+  // that computation to settle, then check both the stored reason and effects.
+  const settle = vi.spyOn(f.records, "failPreparation");
+  held.resolve();
+  await vi.waitFor(() => expect(settle).toHaveBeenCalledWith(session.id, expect.any(String), expect.any(Date)));
+  expect(f.simulate).not.toHaveBeenCalled();
   expect(f.run(() => f.sessions.readReviewSession(session.id))?.preparationError).toBe(before.preparationError);
   expect(f.sign).not.toHaveBeenCalled(); expect(f.submit).not.toHaveBeenCalled();
 });

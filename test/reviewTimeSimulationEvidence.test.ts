@@ -1,14 +1,14 @@
-import { GrpcTypes, SuiGrpcClient } from "@mysten/sui/grpc";
+import { GrpcTypes } from "@mysten/sui/grpc";
 import { Transaction } from "@mysten/sui/transactions";
 import { withGrpcSimulation } from "./fixtures/reviewTimeSimulation.js";
 import { describe, expect, it } from "vitest";
-import { transportObservingFetch } from "../src/core/suiEndpoint.js";
+import { createMainnetGrpcClient } from "../src/core/suiEndpoint.js";
 import {
   createReviewTimeSimulationProducer,
   publicTransactionSimulationSummaryFromEvidence,
   verifyReviewTimeSimulationEvidence
 } from "../src/core/action/reviewTimeSimulationEvidence.js";
-import { InMemoryLocalTransactionMaterialStore } from "../src/core/session/transactionMaterialStore.js";
+import { InMemoryLocalTransactionMaterialStore, verifyLocalTransactionMaterialArtifacts } from "../src/core/session/transactionMaterialStore.js";
 import { buildTestTransactionBytes, guardedSaleFixture, recordTestTransactionMaterial } from "./fixtures/transactionMaterial.js";
 import {
   createFailedReviewTimeSimulationClient,
@@ -19,10 +19,21 @@ const account = `0x${"a".repeat(64)}`;
 const chainIdentifier = "mainnet-chain";
 const sale = await guardedSaleFixture(account);
 
+async function simulationMaterial(input: Parameters<typeof recordTestTransactionMaterial>[0] & {
+  materialStore: InMemoryLocalTransactionMaterialStore;
+}) {
+  const { handle, digest } = await recordTestTransactionMaterial(input);
+  const verifiedMaterial = await verifyLocalTransactionMaterialArtifacts({
+    materialStore: input.materialStore, transactionMaterial: handle, transactionMaterialDigest: digest,
+    now: new Date(digest.computedAt)
+  });
+  return { handle, digest, verifiedMaterial };
+}
+
 describe("review-time simulation evidence", () => {
   it("simulates stored transaction material with required fields and keeps public summary redacted", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -41,8 +52,7 @@ describe("review-time simulation evidence", () => {
     });
 
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
 
@@ -82,9 +92,7 @@ describe("review-time simulation evidence", () => {
       }
     });
     expect(verifyReviewTimeSimulationEvidence({
-        transactionBytes: materialStore.getTransactionMaterial(material.handle, new Date(material.handle.createdAt))!.transactionBytes,
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       evidence: outcome.evidence,
       now: new Date("2026-06-06T00:00:03.000Z")
     })).toEqual(outcome.evidence);
@@ -107,7 +115,7 @@ describe("review-time simulation evidence", () => {
 
   it("fails closed before simulation when the mainnet identity is not verified", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -126,8 +134,7 @@ describe("review-time simulation evidence", () => {
     });
 
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
 
@@ -141,7 +148,7 @@ describe("review-time simulation evidence", () => {
 
   it("blocks deterministic failed simulation results instead of marking them refreshable", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -159,8 +166,7 @@ describe("review-time simulation evidence", () => {
     });
 
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
 
@@ -177,7 +183,7 @@ describe("review-time simulation evidence", () => {
     [GrpcTypes.ExecutionError_ExecutionErrorKind.INSUFFICIENT_COIN_BALANCE, "insufficient_balance", "coin balance"]
   ] as const)("classifies explicit failed simulation kind %s from its typed source", async (kind, blockedReason, asset) => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -195,8 +201,7 @@ describe("review-time simulation evidence", () => {
     });
 
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
 
@@ -214,7 +219,7 @@ describe("review-time simulation evidence", () => {
     "changedObjects_deleted_after_decode", "other_effects_digest", "other_result_digest", "other_bytes"
   ] as const)("blocks a successful result with incomplete, malformed or unrelated %s without claiming transaction rejection", async (fault) => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore, reviewSessionId: "review_1", planId: "plan_1", account,
       now: new Date("2026-06-06T00:00:00.000Z"),
       expiresAt: new Date("2026-06-06T00:30:00.000Z")
@@ -244,7 +249,7 @@ describe("review-time simulation evidence", () => {
     };
     const outcome = await createReviewTimeSimulationProducer({
       client, materialStore, network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier
-    })({ transactionMaterial: material.handle, transactionMaterialDigest: material.digest,
+    })({ verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z") });
 
     expect(client.rpcCalls).toHaveLength(1);
@@ -263,7 +268,7 @@ describe("review-time simulation evidence", () => {
     "qualifies the minimum failure against returned effects and bytes for %s", async (scenario, check) => {
     const materialStore = new InMemoryLocalTransactionMaterialStore(), now = new Date("2026-06-06T00:00:00.000Z");
     const { protocolAbort } = sale.guard;
-    const material = await recordTestTransactionMaterial({ transactionBytes: sale.bytes, materialStore, reviewSessionId: "review_1", planId: "plan_1", account, now, expiresAt: new Date(now.getTime() + 30000) });
+    const material = await simulationMaterial({ transactionBytes: sale.bytes, materialStore, reviewSessionId: "review_1", planId: "plan_1", account, now, expiresAt: new Date(now.getTime() + 30000) });
     expect(sale.data.commands[sale.swapCommand]!.MoveCall).toMatchObject({ package: protocolAbort.packageId, module: protocolAbort.module, function: protocolAbort.function });
     const source = createFailedReviewTimeSimulationClient();
     const producer = createReviewTimeSimulationProducer({ materialStore, network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier,
@@ -279,7 +284,7 @@ describe("review-time simulation evidence", () => {
         } : { command: BigInt(scenario === "funding_split" ? sale.fundingSplit : sale.outputSplit), kind: GrpcTypes.ExecutionError_ExecutionErrorKind.INSUFFICIENT_COIN_BALANCE });
         return result;
       } } } });
-    const outcome = await producer({ transactionMaterial: material.handle, transactionMaterialDigest: material.digest, now,
+    const outcome = await producer({ verifiedMaterial: material.verifiedMaterial, now,
       minimumOutputGuard: sale.guard });
     expect(outcome.status).toBe(check === "minimum_output_not_met" ? "refresh_required" : "blocked");
     expect(outcome.checks[0]?.id).toBe(check);
@@ -291,7 +296,7 @@ describe("review-time simulation evidence", () => {
     ["wrapped", () => new Error("", { cause: Object.assign(new Error(""), { code: "UNAVAILABLE" }) })]
   ] as const)("marks a %s transport-level code on a thrown simulation call as a transient refresh-required failure", async (_form, thrown) => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -316,8 +321,7 @@ describe("review-time simulation evidence", () => {
     });
 
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
 
@@ -356,9 +360,11 @@ describe("review-time simulation evidence", () => {
       headers: { "content-type": "application/grpc-web", "grpc-status": "99" } }), "blocked"],
     ["malformed header status on HTTP 503", () => new Response("", { status: 503, statusText: "Service Unavailable",
       headers: { "content-type": "application/grpc-web", "grpc-status": "99" } }), httpStatus(503)],
-    // The transport reports INTERNAL; the recorded interruption establishes the failure.
+    // The transport can report INTERNAL or UNAVAILABLE for these interruptions.
     ["body-receive disconnect", () => interruptedGrpcWeb({}), interrupted],
     ["request rejected before any response", () => { throw new TypeError("fetch failed"); }, interrupted],
+    ["cancelled fetch", () => { throw new DOMException("cancelled", "AbortError"); }, "blocked"],
+    ["deadline exceeded", () => grpcWeb({ "grpc-status": "4" }), "The call ended with the code DEADLINE_EXCEEDED."],
     // The transport ends the call on the header status and never reads the
     // body, so the body's failure is no fact of this call: the node's status,
     // or the malformed header the transport reports as INTERNAL, decides.
@@ -388,13 +394,15 @@ describe("review-time simulation evidence", () => {
     ["explicit UNAVAILABLE without status text", () => grpcWeb({ "grpc-status": "14" }), "The call ended with the code UNAVAILABLE."]
   ] as const)("classifies a %s from facts recorded for that call, not from the code or text", async (_label, respond, expected) => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({ materialStore, reviewSessionId: "review_1", planId: "plan_1", account,
+    const material = await simulationMaterial({ materialStore, reviewSessionId: "review_1", planId: "plan_1", account,
       now: new Date("2026-06-06T00:00:00.000Z"), computedAt: new Date("2026-06-06T00:00:01.000Z"), expiresAt: new Date("2026-06-06T00:30:00.000Z") });
     const signals: Array<AbortSignal | null | undefined> = [];
-    const client = new SuiGrpcClient({ network: "mainnet", baseUrl: "https://node.example.invalid",
-      fetch: transportObservingFetch(async (_url, init) => { signals.push(init?.signal); return respond(); }) });
+    const client = createMainnetGrpcClient("https://node.example.invalid", async (_url, init) => {
+      signals.push(init?.signal);
+      return respond();
+    });
     const producer = createReviewTimeSimulationProducer({ client, materialStore, network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier });
-    const outcome = await producer({ transactionMaterial: material.handle, transactionMaterialDigest: material.digest,
+    const outcome = await producer({ verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z") });
     // One simulation request, sent with the producer's own call signal.
     expect(signals).toHaveLength(1);
@@ -411,7 +419,7 @@ describe("review-time simulation evidence", () => {
 
   it("blocks non-transient thrown simulation calls instead of marking them refreshable", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -435,8 +443,7 @@ describe("review-time simulation evidence", () => {
     });
 
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
 
@@ -449,7 +456,7 @@ describe("review-time simulation evidence", () => {
 
   it("rejects successful simulation responses that omit required included fields", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -484,8 +491,7 @@ describe("review-time simulation evidence", () => {
     });
 
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
 
@@ -498,7 +504,7 @@ describe("review-time simulation evidence", () => {
 
   it("rejects non-canonical signed balance delta amounts from simulation results", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -536,8 +542,7 @@ describe("review-time simulation evidence", () => {
     });
 
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
 
@@ -550,7 +555,7 @@ describe("review-time simulation evidence", () => {
 
   it("rejects simulation evidence whose digest does not match stored material", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -568,8 +573,7 @@ describe("review-time simulation evidence", () => {
       expectedChainIdentifier: chainIdentifier
     });
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
     if (outcome.status !== "completed") {
@@ -578,13 +582,9 @@ describe("review-time simulation evidence", () => {
 
     expect(() =>
       verifyReviewTimeSimulationEvidence({
-        transactionBytes: materialStore.getTransactionMaterial(material.handle, new Date(material.handle.createdAt))!.transactionBytes,
-        transactionMaterial: material.handle,
-        transactionMaterialDigest: {
-          ...material.digest,
-          transactionDigest: "1".repeat(32)
-        },
-        evidence: outcome.evidence,
+        verifiedMaterial: material.verifiedMaterial,
+        evidence: { ...outcome.evidence, transactionDigest: "1".repeat(32),
+          effects: { ...outcome.evidence.effects, transactionDigest: "1".repeat(32) } },
         now: new Date("2026-06-06T00:00:03.000Z")
       })
     ).toThrow("review-time simulation evidence must match material and digest identity");
@@ -592,7 +592,7 @@ describe("review-time simulation evidence", () => {
 
   it("rejects simulation evidence whose changed object count does not match object changes", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -609,8 +609,7 @@ describe("review-time simulation evidence", () => {
       expectedChainIdentifier: chainIdentifier
     });
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:02.000Z")
     });
     if (outcome.status !== "completed") {
@@ -619,9 +618,7 @@ describe("review-time simulation evidence", () => {
 
     expect(() =>
       verifyReviewTimeSimulationEvidence({
-        transactionBytes: materialStore.getTransactionMaterial(material.handle, new Date(material.handle.createdAt))!.transactionBytes,
-        transactionMaterial: material.handle,
-        transactionMaterialDigest: material.digest,
+        verifiedMaterial: material.verifiedMaterial,
         evidence: {
           ...outcome.evidence,
           effects: {
@@ -634,29 +631,28 @@ describe("review-time simulation evidence", () => {
     ).toThrow("simulation changedObjectCount must match objectChanges length");
   });
 
-  it("blocks material whose digest binding fails without classifying it as stale", async () => {
+  it("does not simulate replacement bytes under a checked handle", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({ materialStore, reviewSessionId: "review_1", planId: "plan_1", account,
-      now: new Date("2026-06-06T00:00:00.000Z"), computedAt: new Date("2026-06-06T00:00:01.000Z"), expiresAt: new Date("2026-06-06T00:30:00.000Z") });
+    const material = await simulationMaterial({ materialStore, reviewSessionId: "review_1", planId: "plan_1", account,
+      now: new Date("2026-06-06T00:00:00.000Z"), expiresAt: new Date("2026-06-06T00:30:00.000Z") });
     const client = createSuccessfulReviewTimeSimulationClient(account);
-    const producer = createReviewTimeSimulationProducer({ client, materialStore, network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier });
-    // A real digest of another transaction, not the stored bytes' digest.
     const other = new Transaction();
     other.setSender(account); other.setGasBudget(2000); other.setGasPrice(1);
     other.setGasPayment([{ objectId: `0x${"b".repeat(64)}`, version: "1", digest: "7".repeat(44) }]);
-    const otherDigest = await Transaction.from(await other.build()).getDigest();
-    expect(otherDigest).not.toBe(material.digest.transactionDigest);
-    const outcome = await producer({ transactionMaterial: material.handle,
-      transactionMaterialDigest: { ...material.digest, transactionDigest: otherDigest }, now: new Date("2026-06-06T00:00:02.000Z") });
-    expect(outcome).toMatchObject({ status: "blocked", blockedReason: "object_resolution_failed",
-      checks: [{ id: "review_time_simulation_material_unavailable", status: "fail",
-        message: "transaction material digest does not match stored transaction bytes" }] });
+    const transactionBytes = await other.build();
+    expect(await other.getDigest()).not.toBe(material.digest.transactionDigest);
+    const producer = createReviewTimeSimulationProducer({ client,
+      materialStore: { getTransactionMaterial: () => ({ ...material.handle, transactionBytes }) },
+      network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier });
+    const outcome = await producer({ verifiedMaterial: material.verifiedMaterial, now: new Date("2026-06-06T00:00:02.000Z") });
+    expect(outcome).toMatchObject({ status: "refresh_required", refreshReason: "quote_stale",
+      checks: [{ id: "review_time_simulation_material_unavailable", status: "fail" }] });
     expect(client.calls).toHaveLength(0);
   });
 
   it("requires live stored material before simulation", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTestTransactionMaterial({
+    const material = await simulationMaterial({
       materialStore,
       reviewSessionId: "review_1",
       planId: "plan_1",
@@ -675,8 +671,7 @@ describe("review-time simulation evidence", () => {
     });
 
     const outcome = await producer({
-      transactionMaterial: material.handle,
-      transactionMaterialDigest: material.digest,
+      verifiedMaterial: material.verifiedMaterial,
       now: new Date("2026-06-06T00:00:05.000Z")
     });
 

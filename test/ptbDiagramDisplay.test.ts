@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Inputs, Transaction } from "@mysten/sui/transactions";
-import { receiptPtbMermaid } from "../src/core/action/receiptPtbGraph.js";
+import { ptbMermaid } from "../src/core/action/ptbGraph.js";
 import { presentedPtbMermaid } from "../src/core/action/ptbDiagramDisplay.js";
 import { loadStrings } from "../review-app/src/i18n/i18n.js";
 
@@ -17,7 +17,7 @@ async function generatedDiagram() {
   const object = transaction.object(Inputs.ObjectRef({ objectId, version: "1", digest: "8".repeat(44) }));
   transaction.moveCall({ target: "0x2::object::id", arguments: [object] });
   const data = Transaction.from(await transaction.build()).getData();
-  return receiptPtbMermaid({ inputs: data.inputs, commands: data.commands })!;
+  return ptbMermaid({ inputs: data.inputs, commands: data.commands })!;
 }
 
 describe("PTB diagram display", () => {

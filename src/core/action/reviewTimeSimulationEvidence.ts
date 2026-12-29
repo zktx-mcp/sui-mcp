@@ -2,7 +2,7 @@ import { missedReviewedMinimum, packageCallsFromTransaction, type CommandFailure
 import { GrpcTypes } from "@mysten/sui/grpc";
 import { describeTransactionFunding, assertTransactionFundingMatches, transactionFundingDescriptionSchema } from "./transactionFunding.js";
 import type { SuiClientTypes } from "@mysten/sui/client";
-import { Transaction } from "@mysten/sui/transactions";
+import type { TransactionData } from "@mysten/sui/transactions";
 import { z } from "zod";
 import { assertNoForbiddenMcpFields } from "./forbiddenFields.js";
 import { observedGrpcTransportFailure, type GrpcTransportFailure } from "../suiEndpoint.js";
@@ -17,7 +17,8 @@ import type {
 } from "./types.js";
 import {
   failReviewCheck,
-  passReviewCheck
+  passReviewCheck,
+  staleTransactionMaterial
 } from "./reviewCheckResults.js";
 import {
   makeRawU64StringSchema,
@@ -30,15 +31,9 @@ import {
   suiTransactionDigestSchema
 } from "../suiAddress.js";
 import { normalizeCoinType } from "../read/coinMetadata.js";
-import type {
-  LocalTransactionMaterialDigestCommitment,
-  LocalTransactionMaterialHandle,
-  LocalTransactionMaterialStore
-} from "../session/transactionMaterialStore.js";
 import {
-  LocalTransactionMaterialStoreError,
-  isStaleLocalTransactionMaterialError,
-  verifyLocalTransactionMaterialArtifacts
+  isCurrentTransactionMaterial, assertTransactionEvidenceBinding, type VerifiedTransactionMaterial,
+  type LocalTransactionMaterialStore
 } from "../session/transactionMaterialStore.js";
 
 export const REVIEW_TIME_SIMULATION_EVIDENCE_VERSION =
@@ -163,8 +158,7 @@ export type ReviewTimeSimulationClient = {
 
 export type ReviewTimeSimulationProducerInput = {
   minimumOutputGuard?: ReviewedOutputGuard | undefined;
-  transactionMaterial: LocalTransactionMaterialHandle;
-  transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
+  verifiedMaterial: VerifiedTransactionMaterial;
   now: Date;
   clock?: () => Date;
 };
@@ -205,49 +199,15 @@ export function parseReviewTimeSimulationEvidence(
 }
 
 export function verifyReviewTimeSimulationEvidence(input: {
-  transactionMaterial: LocalTransactionMaterialHandle;
-  transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
+  verifiedMaterial: VerifiedTransactionMaterial;
   evidence: ReviewTimeSimulationEvidence;
   now?: Date | undefined;
-} & ({ transactionBytes: Uint8Array } | { verifiedMaterial: Awaited<ReturnType<typeof verifyLocalTransactionMaterialArtifacts>> })): ReviewTimeSimulationEvidence {
+}): ReviewTimeSimulationEvidence {
   const evidence = parseReviewTimeSimulationEvidence(input.evidence);
-  assertTransactionFundingMatches(describeTransactionFunding("verifiedMaterial" in input ? input.verifiedMaterial.transactionData : Transaction.from(input.transactionBytes).getData(), input.transactionMaterial.account, evidence.transaction.funding.chainIdentifier), evidence.transaction.funding);
-  const now = input.now ?? new Date();
-  const nowMs = now.getTime();
-  if (!Number.isFinite(nowMs)) {
-    throw new Error("now must be a valid Date");
-  }
-
-  if (
-    evidence.materialId !== input.transactionMaterial.materialId ||
-    evidence.reviewSessionId !== input.transactionMaterial.reviewSessionId ||
-    evidence.planId !== input.transactionMaterial.planId ||
-    evidence.account !== input.transactionMaterial.account ||
-    evidence.expiresAt !== input.transactionMaterial.expiresAt ||
-    evidence.transactionDigest !== input.transactionMaterialDigest.transactionDigest
-  ) {
-    throw new Error("review-time simulation evidence must match material and digest identity");
-  }
-
-  if (
-    input.transactionMaterialDigest.materialId !== input.transactionMaterial.materialId ||
-    input.transactionMaterialDigest.reviewSessionId !== input.transactionMaterial.reviewSessionId ||
-    input.transactionMaterialDigest.planId !== input.transactionMaterial.planId ||
-    input.transactionMaterialDigest.account !== input.transactionMaterial.account ||
-    input.transactionMaterialDigest.expiresAt !== input.transactionMaterial.expiresAt
-  ) {
-    throw new Error("transaction material digest must match material identity before review-time simulation evidence is accepted");
-  }
-
-  const materialCreatedAtMs = Date.parse(input.transactionMaterial.createdAt);
-  const simulatedAtMs = Date.parse(evidence.simulatedAt);
-  const expiresAtMs = Date.parse(evidence.expiresAt);
-  if (simulatedAtMs < materialCreatedAtMs || simulatedAtMs > nowMs || simulatedAtMs >= expiresAtMs) {
-    throw new Error("review-time simulation simulatedAt must be between material creation, now, and material expiry");
-  }
-  if (expiresAtMs <= nowMs) {
-    throw new Error("review-time simulation evidence must not be expired");
-  }
+  const { transactionData, transactionMaterial } = input.verifiedMaterial;
+  assertTransactionFundingMatches(describeTransactionFunding(transactionData, transactionMaterial.account,
+    evidence.transaction.funding.chainIdentifier), evidence.transaction.funding);
+  assertTransactionEvidenceBinding(input.verifiedMaterial, evidence, evidence.simulatedAt, input.now ?? new Date(), "review-time simulation");
   if (evidence.transaction.sender !== evidence.account) {
     throw new Error("review-time simulation transaction sender must match reviewed account");
   }
@@ -291,51 +251,16 @@ export function createReviewTimeSimulationProducer(
       };
     }
 
-    let parsed;
-    try {
-      parsed = await verifyLocalTransactionMaterialArtifacts({
-        materialStore: options.materialStore,
-        transactionMaterial: input.transactionMaterial,
-        transactionMaterialDigest: input.transactionMaterialDigest,
-        now: input.now
-      });
-    } catch (error) {
-      // Only the local material store authors public text here; SDK parse errors are not review data.
-      const message = error instanceof LocalTransactionMaterialStoreError ? error.message : "Stored transaction material could not be verified.";
-      const check = failReviewCheck(
-        "review_time_simulation_material_unavailable",
-        "Review-time simulation material",
-        message,
-        "adapter"
-      );
-      if (isStaleLocalTransactionMaterialError(error)) {
-        return { status: "refresh_required", refreshReason: "quote_stale", checks: [check] };
-      }
-      return { status: "blocked", blockedReason: "object_resolution_failed", checks: [check] };
-    }
-
-    const material = options.materialStore.getTransactionMaterial(parsed.transactionMaterial, input.clock?.() ?? input.now);
-    if (!material || !Buffer.from(parsed.transactionBytes).equals(material.transactionBytes)) {
-      return {
-        status: "refresh_required",
-        refreshReason: "quote_stale",
-        checks: [
-          failReviewCheck(
-            "review_time_simulation_material_unavailable",
-            "Review-time simulation material",
-            "Review-time simulation could not run because the stored local transaction material is unavailable or expired.",
-            "adapter"
-          )
-        ]
-      };
-    }
+    const { verifiedMaterial } = input;
+    const current = (at = input.clock?.() ?? input.now) => isCurrentTransactionMaterial(options.materialStore, verifiedMaterial, at);
+    if (!current()) return staleTransactionMaterial("review_time_simulation");
 
     let simulationResult;
     // One signal per simulation call identifies its own transport facts.
     const call = new AbortController();
     try {
       const result = await options.client.transactionExecutionService.simulateTransaction({
-        transaction: { bcs: { value: material.transactionBytes } },
+        transaction: { bcs: { value: new Uint8Array(verifiedMaterial.transactionBytes) } },
         checks: GrpcTypes.SimulateTransactionRequest_TransactionChecks.ENABLED,
         // With false, the node may inject mock gas for empty payments. A fully
         // specified BCS transaction stays immutable: verify returned bytes below.
@@ -345,6 +270,7 @@ export function createReviewTimeSimulationProducer(
       }, { abort: call.signal });
       simulationResult = result.response.transaction;
     } catch (error) {
+      if (!current()) return staleTransactionMaterial("review_time_simulation");
       const classification = classifySimulationException(
         simulationCallFailure("review_simulation", error, observedGrpcTransportFailure(call.signal)));
       if (classification.status === "refresh_required") {
@@ -376,20 +302,21 @@ export function createReviewTimeSimulationProducer(
     }
 
     const observedAt = input.clock?.() ?? input.now;
-    if (observedAt.getTime() >= Date.parse(material.expiresAt)) {
+    if (observedAt.getTime() >= Date.parse(verifiedMaterial.transactionMaterial.expiresAt)) {
       return { status: "refresh_required", refreshReason: "quote_stale", checks: [
         failReviewCheck("review_time_simulation_quote_expired", "Quote expired", "The quote expired while awaiting simulation.", "quote")
       ] };
     }
+    if (!current(observedAt)) return staleTransactionMaterial("review_time_simulation");
     const simulatedTransaction = simulationResult;
-    const digest = parsed.transactionMaterialDigest.transactionDigest;
+    const digest = verifiedMaterial.transactionMaterialDigest.transactionDigest;
     const returnedBytes = simulatedTransaction?.transaction?.bcs?.value;
     // A result says nothing about this review, whether it succeeded or failed,
     // unless it names this transaction and returns exactly the submitted bytes.
     // This is the one place that binds the result to the reviewed transaction.
     if (typeof simulatedTransaction?.effects?.status?.success !== "boolean" || simulatedTransaction.effects.transactionDigest !== digest ||
         (simulatedTransaction.digest !== undefined && simulatedTransaction.digest !== digest) ||
-        !(returnedBytes instanceof Uint8Array) || !Buffer.from(material.transactionBytes).equals(returnedBytes)) {
+        !(returnedBytes instanceof Uint8Array) || !Buffer.from(verifiedMaterial.transactionBytes).equals(returnedBytes)) {
       return {
         status: "blocked",
         blockedReason: "object_resolution_failed",
@@ -404,7 +331,7 @@ export function createReviewTimeSimulationProducer(
     if (simulatedTransaction.effects.status.success === false) {
       const failureKind = simulatedTransaction.effects.status.error?.kind;
       if (missedReviewedMinimum(input.minimumOutputGuard, digest,
-          simulatedCommandFailure(simulatedTransaction.effects.status.error), packageCallsFromTransaction(parsed.transactionData))) {
+          simulatedCommandFailure(simulatedTransaction.effects.status.error), packageCallsFromTransaction(verifiedMaterial.transactionData))) {
         return { status: "refresh_required", refreshReason: "quote_unavailable", checks: [
           failReviewCheck("minimum_output_not_met", "Minimum receive condition not met",
             "The checked transaction did not meet the reviewed minimum receive condition. Refresh to obtain a new quote.", "simulation")
@@ -433,19 +360,15 @@ export function createReviewTimeSimulationProducer(
     let evidence;
     try {
       evidence = createReviewTimeSimulationEvidenceFromTransaction({
-        transactionMaterial: parsed.transactionMaterial,
-        transactionDigest: digest,
-        verifiedData: parsed.transactionData,
+        verifiedMaterial,
         chainIdentifier: options.chainIdentifier,
         transaction: simulatedTransaction,
         effects: simulatedTransaction.effects,
         simulatedAt: observedAt
       });
       verifyReviewTimeSimulationEvidence({
-        transactionMaterial: parsed.transactionMaterial,
-        transactionMaterialDigest: parsed.transactionMaterialDigest,
         evidence,
-        verifiedMaterial: parsed,
+        verifiedMaterial,
         now: observedAt
       });
     } catch {
@@ -479,15 +402,13 @@ export function createReviewTimeSimulationProducer(
 }
 
 function createReviewTimeSimulationEvidenceFromTransaction(input: {
-  transactionMaterial: LocalTransactionMaterialHandle;
-  transactionDigest: string;
-  verifiedData: ReturnType<Transaction["getData"]>;
+  verifiedMaterial: VerifiedTransactionMaterial;
   chainIdentifier: string;
   transaction: GrpcTypes.ExecutedTransaction;
   effects: GrpcTypes.TransactionEffects;
   simulatedAt: Date;
 }): ReviewTimeSimulationEvidence {
-  const { transaction: tx, effects } = input;
+  const { transaction: tx, effects, verifiedMaterial: { transactionMaterial, transactionMaterialDigest, transactionData } } = input;
   if (!Array.isArray(tx.balanceChanges) || !tx.objects || !Array.isArray(tx.objects.objects)) {
     throw new Error("simulation is missing balance changes or object type evidence");
   }
@@ -505,19 +426,19 @@ function createReviewTimeSimulationEvidenceFromTransaction(input: {
   }));
   return reviewTimeSimulationEvidenceSchema.parse({
     evidenceVersion: REVIEW_TIME_SIMULATION_EVIDENCE_VERSION,
-    materialId: input.transactionMaterial.materialId, reviewSessionId: input.transactionMaterial.reviewSessionId,
-    planId: input.transactionMaterial.planId, account: input.transactionMaterial.account,
-    transactionDigest: input.transactionDigest, kind: "review_time_simulation",
+    materialId: transactionMaterial.materialId, reviewSessionId: transactionMaterial.reviewSessionId,
+    planId: transactionMaterial.planId, account: transactionMaterial.account,
+    transactionDigest: transactionMaterialDigest.transactionDigest, kind: "review_time_simulation",
     provider: REVIEW_TIME_SIMULATION_PROVIDER, network: "sui:mainnet", checksEnabled: true,
     requiredFields: [...WALLET_REVIEW_REQUIRED_SIMULATION_FIELDS], missingFields: [], status: "success",
-    simulatedAt: input.simulatedAt.toISOString(), expiresAt: input.transactionMaterial.expiresAt,
+    simulatedAt: input.simulatedAt.toISOString(), expiresAt: transactionMaterial.expiresAt,
     effects: { transactionDigest: effects.transactionDigest, gasCostSummary: summarizeGasCost({
       computationCost: gas?.computationCost?.toString()!, storageCost: gas?.storageCost?.toString()!,
       storageRebate: gas?.storageRebate?.toString()!, nonRefundableStorageFee: gas?.nonRefundableStorageFee?.toString()!
     }), changedObjectCount: objectChanges.length },
     balanceChanges: tx.balanceChanges.map((change) => ({ address: normalizeSimulationAddress(change.address!, "balance change address"),
       coinType: normalizeCoinType(change.coinType!), amount: change.amount })), objectChanges,
-    transaction: summarizeSimulatedTransaction(input.verifiedData, input.transactionMaterial.account, input.chainIdentifier)
+    transaction: summarizeSimulatedTransaction(transactionData, transactionMaterial.account, input.chainIdentifier)
   });
 }
 
@@ -545,17 +466,13 @@ function summarizeGasCost(gasUsed: SuiClientTypes.GasCostSummary): ReviewTimeSim
 }
 
 function summarizeSimulatedTransaction(
-  transaction: SuiClientTypes.TransactionData, account: string, chainIdentifier: string
+  transaction: TransactionData, account: string, chainIdentifier: string
 ): ReviewTimeSimulationEvidence["transaction"] {
   if (transaction.sender === null || transaction.sender === undefined) {
     throw new Error("simulation transaction sender is missing");
   }
   const sender = normalizeSimulationAddress(transaction.sender, "transaction sender");
-  const gasData = transaction.gasData as {
-    payment?: unknown[] | null;
-    budget?: string | number | null;
-    price?: string | number | null;
-  };
+  const gasData = transaction.gasData;
   return {
     sender,
     funding: describeTransactionFunding(transaction, account, chainIdentifier),
@@ -641,8 +558,7 @@ export function simulationCallFailure(call: SimulationCallFailure["call"], error
 const RETRYABLE_GATEWAY_STATUSES = new Set([502, 503, 504]);
 // The codes the pinned transport reports for a recorded fact without carrying
 // any status of their own: UNKNOWN for HTTP statuses it does not map (such as
-// 502), INTERNAL for an interrupted body, a failed request or a malformed
-// grpc-status header. By themselves they establish nothing.
+// 502), INTERNAL for a malformed grpc-status header or a failed read.
 const TRANSPORT_SUBSTITUTE_CODES = new Set<string | number>(["UNKNOWN", "INTERNAL", 2, 13]);
 const TRANSIENT_CODES = new Set<string | number>(["UNAVAILABLE", "DEADLINE_EXCEEDED", "RESOURCE_EXHAUSTED",
   "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", 4, 8, 14]);
@@ -662,8 +578,8 @@ export type SimulationTransportFailure =
 // simulation and the build-time simulation the SDK runs while resolving a
 // transaction share this rule. An explicit code decides as it always has. A
 // transport fact recorded for the same call is used only when no explicit
-// code competes with it: no code, or an UNKNOWN/INTERNAL code the transport
-// itself substituted for that fact. An UNKNOWN or INTERNAL status the node
+// code competes with it: no code, UNKNOWN/INTERNAL substituted for that
+// fact, or UNAVAILABLE from a fetch/body TypeError. A status the node
 // sent explicitly is a competing code, so this rule never ranks an HTTP
 // observation above a status the node sent. A call without a recorded fact
 // (one sent without its own abort signal) is judged by its code alone.
@@ -671,7 +587,10 @@ export type SimulationTransportFailure =
 // signal aborted, and its CANCELLED code is not transient.
 export function simulationCallFailedInTransport(failure: SimulationCallFailure): SimulationTransportFailure | undefined {
   const transport = failure.transport;
-  const substituted = failure.codeSource === "transport_substitute" && failure.code !== undefined && TRANSPORT_SUBSTITUTE_CODES.has(failure.code);
+  const substituted = failure.codeSource === "transport_substitute" && failure.code !== undefined &&
+    (TRANSPORT_SUBSTITUTE_CODES.has(failure.code) ||
+      (transport?.kind === "request_failed" || transport?.kind === "body_receive_interrupted") &&
+      (failure.code === "UNAVAILABLE" || failure.code === 14));
   if (failure.code !== undefined && !substituted) {
     if (!TRANSIENT_CODES.has(failure.code)) return undefined;
     // With an HTTP status and no node status recorded for this call, the

@@ -196,11 +196,9 @@ function assertFundingEpochCurrent(funding: TransactionFundingDescription, obser
   }
 }
 
-export function describeTransactionFunding(data: FundingTransaction, account: string, chainIdentifier: string): TransactionFundingDescription {
-  if (!data.sender || !data.gasData.owner || !Array.isArray(data.gasData.payment)) throw new Error("Missing sender, gas owner or gas payments");
-  const sender = normalizeSuiAddress(data.sender), gasOwner = normalizeSuiAddress(data.gasData.owner);
-  if (sender !== account || gasOwner !== account) throw new Error("Transaction funding must belong to the reviewed account");
-  const gasPayments = data.gasData.payment.map((item) => reference.parse(item));
+// Both fresh transactions and stored funding evidence must classify every
+// payment in order and bind reservations to the same account and chain.
+function describeGasPayments(gasPayments: TransactionFundingDescription["gasPayments"], account: string, chainIdentifier: string) {
   const gasObjectIds: string[] = [], reservations: TransactionFundingDescription["reservations"] = [];
   for (const payment of gasPayments) {
     const reserved = readCoinReservation(payment.digest);
@@ -210,6 +208,16 @@ export function describeTransactionFunding(data: FundingTransaction, account: st
     } else gasObjectIds.push(payment.objectId);
   }
   if (new Set(gasPayments.map((item) => item.objectId)).size !== gasPayments.length) throw new Error("Duplicate gas payment reference");
+  const gasMode = gasPayments.length === 0 ? "address_balance" : reservations.length ? "coin_reservation" : "coin_objects";
+  return { gasMode, gasObjectIds, reservations } as const;
+}
+
+export function describeTransactionFunding(data: FundingTransaction, account: string, chainIdentifier: string): TransactionFundingDescription {
+  if (!data.sender || !data.gasData.owner || !Array.isArray(data.gasData.payment)) throw new Error("Missing sender, gas owner or gas payments");
+  const sender = normalizeSuiAddress(data.sender), gasOwner = normalizeSuiAddress(data.gasData.owner);
+  if (sender !== account || gasOwner !== account) throw new Error("Transaction funding must belong to the reviewed account");
+  const gasPayments = data.gasData.payment.map((item) => reference.parse(item));
+  const { gasMode, gasObjectIds, reservations } = describeGasPayments(gasPayments, account, chainIdentifier);
   const withdrawals: TransactionFundingDescription["withdrawals"] = [];
   for (const [inputIndex, input] of data.inputs.entries()) {
     const item = record(input);
@@ -223,7 +231,6 @@ export function describeTransactionFunding(data: FundingTransaction, account: st
     }
   }
   const expiry = describeExpiration(data.expiration, chainIdentifier);
-  const gasMode = gasPayments.length === 0 ? "address_balance" : reservations.length ? "coin_reservation" : "coin_objects";
   // Address-balance gas has no gas object version for replay protection.
   if (gasMode === "address_balance" && !hasEpochWindow(expiry)) throw new TransactionFundingError("unsupported_expiration", UNSUPPORTED_EXPIRATION_MESSAGE);
   const description = transactionFundingDescriptionSchema.parse({ sender, gasOwner, chainIdentifier,
@@ -244,17 +251,8 @@ export function addressFundingRequirements(funding: TransactionFundingDescriptio
 
 function assertFundingEvidence(value: TransactionFundingEvidence): void {
   if (value.sender !== value.gasOwner) throw new Error("Funding account mismatch");
-  const objects: string[] = [], reservations: TransactionFundingDescription["reservations"] = [];
-  for (const payment of value.gasPayments) {
-    const reserved = readCoinReservation(payment.digest);
-    if (reserved) {
-      if (payment.objectId !== reservationId(value.sender, value.chainIdentifier) || reserved.amountRaw === "0") throw new Error("Invalid funding reservation");
-      reservations.push({ objectId: payment.objectId, ...reserved });
-    } else objects.push(payment.objectId);
-  }
-  const mode = value.gasPayments.length === 0 ? "address_balance" : reservations.length ? "coin_reservation" : "coin_objects";
-  if (value.gasMode !== mode || !isDeepStrictEqual(objects, value.gasObjectIds) || !isDeepStrictEqual(reservations, value.reservations) ||
-    new Set(value.gasPayments.map((item) => item.objectId)).size !== value.gasPayments.length ||
+  const { gasMode, gasObjectIds, reservations } = describeGasPayments(value.gasPayments, value.sender, value.chainIdentifier);
+  if (value.gasMode !== gasMode || !isDeepStrictEqual(gasObjectIds, value.gasObjectIds) || !isDeepStrictEqual(reservations, value.reservations) ||
     new Set(value.withdrawals.map((item) => item.inputIndex)).size !== value.withdrawals.length ||
     value.withdrawals.some((item) => item.owner !== value.sender || item.maxAmountRaw === "0") ||
     value.gasBudgetRaw === "0" || value.gasPriceRaw === "0") throw new Error("Inconsistent funding description");

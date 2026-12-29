@@ -10,7 +10,7 @@ import {
   type AdapterSourceOfTruth
 } from "./signableAdapterContract.js";
 import { makeRawU64StringSchema, parseRawU64 } from "../numeric/rawU64.js";
-import type { LocalTransactionMaterialHandle } from "../session/transactionMaterialStore.js";
+import { sameMaterialIdentity, type LocalTransactionMaterialHandle } from "../session/transactionMaterialStore.js";
 import { normalizedSuiAddressSchema } from "../suiAddress.js";
 import {
   DEEPBOOK_SCALAR_UNIT_SOURCE,
@@ -135,13 +135,7 @@ export function verifySwapQuotePolicyEvidence(input: {
     throw new Error("now must be a valid Date");
   }
 
-  if (
-    evidence.materialId !== input.transactionMaterial.materialId ||
-    evidence.reviewSessionId !== input.transactionMaterial.reviewSessionId ||
-    evidence.planId !== input.transactionMaterial.planId ||
-    evidence.account !== input.transactionMaterial.account ||
-    evidence.expiresAt !== input.transactionMaterial.expiresAt
-  ) {
+  if (!sameMaterialIdentity(input.transactionMaterial, evidence)) {
     throw new Error("swap quote policy evidence must match material identity");
   }
 

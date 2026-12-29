@@ -125,13 +125,13 @@ describe("DeepBook transaction material producer", () => {
     });
     expect(digestOutcome).toMatchObject({
       status: "completed",
-      evidence: {
+      evidence: { transactionMaterialDigest: {
         materialId: outcome.evidence.materialId,
         reviewSessionId: "review_1",
         planId: "plan_1",
         account,
         digestKind: "sui_transaction_digest"
-      },
+      } },
       checks: [
         {
           id: "deepbook_transaction_material_digest_commitment",
@@ -143,7 +143,7 @@ describe("DeepBook transaction material producer", () => {
     if (digestOutcome.status !== "completed") {
       throw new Error("digest producer did not complete");
     }
-    expect(digestOutcome.evidence.transactionDigest).toMatch(/^[1-9A-HJ-NP-Za-km-z]+$/);
+    expect(digestOutcome.evidence.transactionMaterialDigest.transactionDigest).toMatch(/^[1-9A-HJ-NP-Za-km-z]+$/);
   });
 
   it("fails closed on non-mainnet chain identity before building material", async () => {

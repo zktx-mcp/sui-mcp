@@ -261,11 +261,17 @@ payloads.
 
 ## PTB Renderer Status
 
-The pinned renderer dependency is `@zktx.io/ptb-model@0.5.0`. The review layer
-converts the stored local transaction material into a Mermaid `flowchart`
-artifact with `rawTransactionToIR` and `transactionIRToMermaid`, only after the
-stored bytes are recomputed to match the bound transaction material commitment;
-a mismatch declines the artifact. The graph is decoded from the stored transaction bytes with no AI or model input in the rendering path, so it reflects the decoded transaction the wallet will receive, not an AI description of it. The artifact passes
+The pinned renderer dependency is `@zktx.io/ptb-model@0.5.0`. Review and
+Receipt share `src/core/action/ptbGraph.ts`, which converts inputs and commands
+into a Mermaid `flowchart` with `rawTransactionToIR` and
+`transactionIRToMermaid`. Receipt uses the program read from the chain.
+A missing diagram leaves the recorded result intact.
+
+Review uses the decoded transaction bound to the commitment and checks
+that the stored bytes still match. A mismatch declines the artifact.
+When the backend saves or rechecks the review, the digest of the stored
+bytes is recomputed to match the bound transaction material commitment.
+No AI or model supplies the graph. The artifact passes
 `ptbVisualizationArtifactSchema` screening before exposure and accompanies the
 emitted wallet review contract as `reviewState.ptbVisualization`. PTB
 visualization stays visualization-only evidence: it is not a runtime
@@ -274,7 +280,7 @@ transaction builder, not wallet handoff, and not a signing-readiness surface.
 The producer emits the Mermaid flowchart as two parallel streams. `mermaid.text`
 keeps raw package addresses for audit and copy. `mermaid.namedText` is a second
 relabeled stream produced by `applyContractNamesToMermaid`
-(`src/core/action/ptbVisualizationProducer.ts`,
+(`src/core/action/ptbGraph.ts`,
 `src/core/action/contractNameRegistry.ts`): it labels registered packages
 (`@deepbook/core`; the Sui framework `std`/`sui`/`sui_system`) and well-known
 objects (`SuiSystemState`, `Clock`, `Random`, `DenyList`, `CoinRegistry`,

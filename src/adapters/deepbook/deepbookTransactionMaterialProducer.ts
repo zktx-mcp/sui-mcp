@@ -7,11 +7,12 @@ import type { DeepbookDisplayQuoteSummary } from "../../core/read/readServiceTyp
 import { parseDeepbookRawU64 } from "../../core/read/deepbookReadHelpers.js";
 import type { BlockedReason, RefreshReason, ReviewCheck } from "../../core/action/types.js";
 import {
-  type LocalTransactionMaterialDigestCommitment,
+  commitLocalTransactionMaterial, isStaleLocalTransactionMaterialError, LocalTransactionMaterialStoreError,
+  type VerifiedTransactionMaterial,
   type LocalTransactionMaterialHandle,
   type LocalTransactionMaterialStore
 } from "../../core/session/transactionMaterialStore.js";
-import { suiTransactionDigestSchema } from "../../core/suiAddress.js";
+import { ZodError } from "zod";
 import { simulationCallFailedInTransport, simulationCallFailure, simulationTransportFailureText } from "../../core/action/reviewTimeSimulationEvidence.js";
 import type { DeepbookSwapQuotePolicyOk } from "./deepbookQuotePolicy.js";
 import type {
@@ -69,7 +70,7 @@ export type DeepbookSwapTransactionMaterialDigestProducerInput = {
 export type DeepbookSwapTransactionMaterialDigestProducerOutcome =
   | {
       status: "completed";
-      evidence: LocalTransactionMaterialDigestCommitment;
+      evidence: VerifiedTransactionMaterial;
       checks: ReviewCheck[];
     }
   | {
@@ -365,70 +366,25 @@ export function createDeepbookSwapTransactionMaterialDigestProducer(
   options: DeepbookSwapTransactionMaterialDigestProducerOptions
 ): DeepbookSwapTransactionMaterialDigestProducer {
   return async (input) => {
-    const material = options.materialStore.getTransactionMaterial(input.materialHandle, input.now);
-    if (!material) {
-      return {
-        status: "refresh_required",
-        refreshReason: "quote_stale",
-        checks: [
-          failReviewCheck(
-            "deepbook_transaction_material_digest_unavailable",
-            "Transaction material digest",
-            "DeepBook transaction material digest was not computed because the stored local material was unavailable or expired; refresh the review evidence before continuing.",
-            "adapter"
-          )
-        ]
-      };
-    }
-
-    let transactionDigest: string;
+    let evidence: VerifiedTransactionMaterial;
     try {
-      transactionDigest = await Transaction.from(material.transactionBytes).getDigest();
-    } catch {
-      return {
-        status: "blocked",
-        blockedReason: "object_resolution_failed",
-        checks: [
-          failReviewCheck(
-            "deepbook_transaction_material_digest_failed",
-            "Transaction material digest",
-            "DeepBook transaction material digest could not be derived from the stored local transaction bytes.",
-            "adapter"
-          )
-        ]
-      };
+      evidence = await commitLocalTransactionMaterial(options.materialStore, input.materialHandle, input.now);
+    } catch (error) {
+      if (isStaleLocalTransactionMaterialError(error)) {
+        return { status: "refresh_required", refreshReason: "quote_stale", checks: [
+          failReviewCheck("deepbook_transaction_material_digest_unavailable", "Transaction material digest",
+            "DeepBook transaction material digest was not computed because the stored local material was unavailable or expired; refresh the review evidence before continuing.", "adapter")
+        ] };
+      }
+      if (!(error instanceof LocalTransactionMaterialStoreError || error instanceof ZodError)) throw error;
+      return { status: "blocked", blockedReason: "object_resolution_failed", checks: [
+        failReviewCheck(error instanceof ZodError ? "deepbook_transaction_material_digest_invalid" : "deepbook_transaction_material_digest_failed",
+          "Transaction material digest", "The stored transaction material could not establish a valid Sui transaction digest.", "adapter")
+      ] };
     }
-
-    const parsedDigest = suiTransactionDigestSchema.safeParse(transactionDigest);
-    if (!parsedDigest.success) {
-      return {
-        status: "blocked",
-        blockedReason: "object_resolution_failed",
-        checks: [
-          failReviewCheck(
-            "deepbook_transaction_material_digest_invalid",
-            "Transaction material digest",
-            "DeepBook transaction material digest did not match the pinned Sui SDK transaction digest format.",
-            "adapter"
-          )
-        ]
-      };
-    }
-
     return {
       status: "completed",
-      evidence: {
-        materialId: material.materialId,
-        reviewSessionId: material.reviewSessionId,
-        planId: material.planId,
-        account: material.account,
-        kind: material.kind,
-        source: material.source,
-        digestKind: "sui_transaction_digest",
-        transactionDigest: parsedDigest.data,
-        computedAt: input.now.toISOString(),
-        expiresAt: material.expiresAt
-      },
+      evidence,
       checks: [
         passReviewCheck(
           "deepbook_transaction_material_digest_commitment",
@@ -478,7 +434,7 @@ function buildFailureOutcome(error: unknown): Extract<DeepbookSwapTransactionMat
 // The error of the build-time simulation call itself. The pinned SDK wraps it
 // in `SimulationError` (as `cause`) only when it has message text; an error
 // without text (for example a request that failed with an empty error message,
-// which the transport reports as INTERNAL) is rethrown as is. Such an error still names its own call through the
+// which the transport reports as UNAVAILABLE for a fetch TypeError) is rethrown as is. Such an error still names its own call through the
 // transport's service and method fields, so it reaches the same judge. An
 // error from any other method is not that call and stays unclassified.
 const SIMULATE_TRANSACTION_SERVICE = "sui.rpc.v2.TransactionExecutionService";

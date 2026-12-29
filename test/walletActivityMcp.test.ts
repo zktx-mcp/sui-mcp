@@ -310,7 +310,10 @@ it("binds private receipt details to the exact completed attempt, including newl
   const snapshot = cardSnapshotSchema.parse(data(response));
   const display = cardReceiptDisplaySchema.parse(response._meta?.[CARD_DISPLAY_METADATA_KEY]);
   expect(display).toMatchObject({ cardId: snapshot.cardId, revision: snapshot.revision, transactionDigest: request.transactionDigest, attemptId: request.attemptId });
-  expect(display.ptbGraph?.mermaid.text).toContain("flowchart LR");
+  const reviewed = ready.session.reviewState?.ptbVisualization?.mermaid;
+  expect(reviewed?.text).toContain("flowchart LR");
+  expect(reviewed?.namedText).toContain("#64;deepbook/core");
+  expect(display.ptbGraph?.mermaid).toEqual({ text: reviewed?.text, namedText: reviewed?.namedText });
   expect((snapshot.data as any).receipt.receipt).not.toHaveProperty("ptbGraph");
   expect(receiptForCard(snapshot, display).ptbGraph).toEqual(display.ptbGraph);
   expect(() => receiptForCard(snapshot, { ...display, attemptId: "another-attempt" })).toThrow("different request");

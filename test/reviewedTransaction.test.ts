@@ -1,3 +1,4 @@
+import { createDeepbookSwapTransactionMaterialDigestProducer } from "../src/adapters/deepbook/deepbookTransactionMaterialProducer.js";
 import { fixtureObjectReference, isFixtureSharedObject } from "./fixtures/transactionMaterial.js";
 import { describe, expect, it } from "vitest";
 import { Transaction } from "@mysten/sui/transactions";
@@ -57,7 +58,6 @@ async function readyReviewSession() {
   await activityStore.seedReadAccount(walletAccount, computeNow);
   await store.recordWalletConnected(session.id, walletAccount, computeNow);
 
-  let materialDigest: Awaited<ReturnType<typeof recordTestTransactionMaterial>>["digest"] | undefined;
   const computed = await computeReviewStateWithPrivateArtifacts(
     {
       reviewSessionId: session.id,
@@ -83,7 +83,6 @@ async function readyReviewSession() {
             expiresAt: new Date("2026-05-15T00:00:30.000Z"),
             includeSharedObject: true
           });
-          materialDigest = material.digest;
           return {
             status: "completed",
             evidence: material.handle, ...(material.guardCommand !== undefined ? { guardCommand:material.guardCommand } : {}),
@@ -98,24 +97,7 @@ async function readyReviewSession() {
             ]
           };
         },
-        deepbookTransactionMaterialDigestProducer: async () => {
-          if (!materialDigest) {
-            throw new Error("test material digest was not produced");
-          }
-          return {
-            status: "completed",
-            evidence: materialDigest,
-            checks: [
-              {
-                id: "deepbook_transaction_material_digest_commitment",
-                label: "Transaction material digest",
-                status: "pass",
-                message: "Digest commitment was derived from the stored material.",
-                source: "adapter"
-              }
-            ]
-          };
-        },
+        deepbookTransactionMaterialDigestProducer: createDeepbookSwapTransactionMaterialDigestProducer({ materialStore }),
         transactionObjectOwnershipProducer: createTransactionObjectOwnershipProducer({
           materialStore,
           objectSource: {

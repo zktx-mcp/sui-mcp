@@ -12,9 +12,8 @@ import {
 import type { SwapQuotePolicyEvidence } from "./swapQuotePolicyEvidence.js";
 import type { TransactionObjectOwnershipEvidence } from "./transactionObjectOwnershipEvidence.js";
 import { parseSuiAddress } from "../suiAddress.js";
-import type {
-  LocalTransactionMaterialDigestCommitment,
-  LocalTransactionMaterialHandle
+import {
+  sameMaterialIdentity, type LocalTransactionMaterialDigestCommitment, type LocalTransactionMaterialHandle
 } from "../session/transactionMaterialStore.js";
 
 export function createSwapHumanReadableReviewEvidence(input: {
@@ -73,13 +72,7 @@ export function verifySwapHumanReadableReviewEvidence(input: {
   }
 
   for (const artifact of [input.swapQuotePolicy, input.transactionObjectOwnership]) {
-    if (
-      artifact.materialId !== input.transactionMaterial.materialId ||
-      artifact.reviewSessionId !== input.transactionMaterial.reviewSessionId ||
-      artifact.planId !== input.transactionMaterial.planId ||
-      artifact.account !== input.transactionMaterial.account ||
-      artifact.expiresAt !== input.transactionMaterial.expiresAt
-    ) {
+    if (!sameMaterialIdentity(input.transactionMaterial, artifact)) {
       throw new Error("swap human-readable review evidence requires quote policy and object ownership artifacts for the same material");
     }
   }

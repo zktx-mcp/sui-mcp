@@ -1,6 +1,6 @@
 import { DeepBookClient, mainnetPackageIds, mainnetPools } from "@mysten/deepbook-v3";
 import { bcs } from "@mysten/sui/bcs";
-import { parseTransactionEffectsBcs, type SuiClientTypes } from "@mysten/sui/client";
+import { parseTransactionBcs, parseTransactionEffectsBcs, type SuiClientTypes } from "@mysten/sui/client";
 import { appendGuardedSwap, type DeepbookSwapTransactionMaterialProducerInput } from "../../src/adapters/deepbook/deepbookTransactionMaterialProducer.js";
 import { deepbookMinimumAbort, verifyDeepbookSwapCommands } from "../../src/adapters/deepbook/deepbookSwapCommands.js";
 import { deriveDeepbookSwapQuotePolicy } from "../../src/adapters/deepbook/deepbookQuotePolicy.js";
@@ -16,7 +16,7 @@ export function isFixtureSharedObject(id: string) {
 // transactions, stated independently so an object source can answer with them.
 export const fixtureObjectReference = { version: "1", digest: "7".repeat(44) };
 
-type FixtureSwap = Pick<DeepbookSwapTransactionMaterialProducerInput, "account" | "poolResolution" | "quote" | "quotePolicy">;
+type FixtureSwap = Pick<DeepbookSwapTransactionMaterialProducerInput, "preparationId" | "account" | "poolResolution" | "quote" | "quotePolicy">;
 
 function fixtureLimits(input: FixtureSwap) {
   return { account: input.account, poolKey: input.poolResolution.poolKey, poolId: input.poolResolution.pool.address,
@@ -113,6 +113,7 @@ export async function recordTestTransactionMaterial(input: {
   });
   const handle = input.materialStore.recordTransactionMaterial(
     {
+      preparationId: input.swap?.preparationId,
       reviewSessionId: input.reviewSessionId,
       planId: input.planId,
       account: input.account,
@@ -152,7 +153,7 @@ export async function guardedSaleFixture(account: string) {
   const swap: FixtureSwap = { account, quote, poolResolution: resolveDeepbookPoolForSymbols({ sourceSymbol: "SUI", targetSymbol: "USDC" }),
     quotePolicy: { ...policy, feeBudgetRaw: "27500" } };
   const bytes = await buildTestTransactionBytes(account, { swap }), transaction = Transaction.from(bytes);
-  const data = transaction.getData(), digest = await transaction.getDigest();
+  const data = parseTransactionBcs(bytes), digest = await transaction.getDigest();
   const swapCommand = data.commands.findIndex(({ MoveCall: call }) => call?.package === mainnetPackageIds.DEEPBOOK_PACKAGE_ID);
   const outputSplit = data.commands.findIndex(({ SplitCoins: split }) => split?.coin.$kind === "NestedResult" && split.coin.NestedResult[0] === swapCommand);
   const fundingSplit = data.commands.findIndex(({ SplitCoins: split }) => split?.coin.$kind === "GasCoin");
@@ -167,18 +168,18 @@ export async function guardedSaleFixture(account: string) {
 // address and code belong to a Move abort; without them a coin split failed.
 export function failedSaleTransaction(sale: Awaited<ReturnType<typeof guardedSaleFixture>>, command: number,
   abort?: { packageId: string; module: string; code: string }) {
-  const sender = sale.data.sender!, gas = sale.data.gasData.payment![0]!, owner = { AddressOwner: sender };
+  const sender = sale.data.sender, gas = sale.data.gasData.payment[0]!, owner = { AddressOwner: sender };
   const effects = parseTransactionEffectsBcs(bcs.TransactionEffects.serialize({ V2: {
-    status: { Failure: { command, error: abort ? { MoveAbort: [
-      { module: { address: abort.packageId, name: abort.module }, function: 0, instruction: 0, functionName: null }, abort.code] }
+    status: { Failure: { command, error: abort ? { MoveAbort: {
+      location: { module: { address: abort.packageId, name: abort.module }, function: 0, instruction: 0, functionName: null }, abortCode: abort.code } }
       : { InsufficientCoinBalance: true } } },
     executedEpoch: 1, gasUsed: { computationCost: "100", storageCost: "50", storageRebate: "20", nonRefundableStorageFee: "0" },
     transactionDigest: sale.digest, gasObjectIndex: 0, eventsDigest: null, dependencies: [], lamportVersion: 2,
-    changedObjects: [[gas.objectId, { inputState: { Exist: [[gas.version, gas.digest], owner] },
-      outputState: { ObjectWrite: ["8".repeat(44), owner] }, idOperation: { None: true } }]],
+    changedObjects: [{ objectId: gas.objectId, inputState: { Exist: { version: gas.version, digest: gas.digest, owner } },
+      outputState: { ObjectWrite: { digest: "8".repeat(44), owner } }, idOperation: { None: true } }],
     unchangedConsensusObjects: [], auxDataDigest: null
   } }).toBytes());
-  return { digest: sale.digest, signatures: [], epoch: "1", timestampMs: null, checkpoint: null, status: effects.status, effects,
+  return { digest: sale.digest, sender, signatures: [], epoch: "1", timestampMs: null, checkpoint: null, status: effects.status, effects,
     transaction: sale.data, balanceChanges: [{ address: sender, coinType: "0x2::sui::SUI", amount: "-130" }],
     objectTypes: { [gas.objectId]: "0x2::coin::Coin<0x2::sui::SUI>" }, events: undefined, bcs: undefined };
 }

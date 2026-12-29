@@ -1,6 +1,7 @@
 import { TransactionError } from "@mysten/sui/client";
 import { bcs } from "@mysten/sui/bcs";
 import type { SuiClientTypes } from "@mysten/sui/client";
+import type { TransactionData } from "@mysten/sui/transactions";
 import { parseSuiAddress } from "../suiAddress.js";
 import { normalizeCoinType } from "../read/coinMetadata.js";
 import type { SuiChainReceiptAccountBalanceChange, SuiChainReceiptEffectsStatus, SuiChainReceiptEvidence, SuiChainReceiptIncludeField,
@@ -19,7 +20,7 @@ type ReceiptBalanceRow = { address?: string; change?: SuiChainReceiptAccountBala
 export type ReceiptResponseFacts = {
   effectsStatus: SuiChainReceiptObservedStatus;
   gasUsed: SuiClientTypes.GasCostSummary | undefined;
-  transactionData: SuiClientTypes.TransactionData | undefined;
+  transactionData: { gasData: SuiClientTypes.GasData; program: SuiClientTypes.ProgrammableTransaction | undefined } | undefined;
   events: readonly SuiClientTypes.Event[] | undefined;
   sender: string | undefined;
   packageCalls: SuiChainReceiptPackageCall[] | undefined;
@@ -38,14 +39,21 @@ export function readReceiptResponse(result: SuiClientTypes.TransactionResult<Rec
   }
   if (typeof effects.status?.success !== "boolean") throw new Error("Missing execution status.");
   if (result.$kind === "FailedTransaction" && effects.status.success) throw new Error("Transaction status disagrees with its effects.");
+  // For an unrecognized kind the SDK also supplies empty inputs and commands.
+  // Only the decoded programmable payload can establish these details.
+  const kind = transactionData?.kind;
+  const program = kind?.ProgrammableTransaction ?? kind?.ProgrammableSystemTransaction;
   return {
     effectsStatus: observedEffectsStatus(effects, digest),
     gasUsed: effects.gasUsed ?? undefined,
-    transactionData,
+    transactionData: transactionData && { gasData: transactionData.gasData, program },
     // Present only when the caller requested events.
     events: transaction.events as readonly SuiClientTypes.Event[] | undefined,
-    sender: readable(() => transactionData?.sender ? parseSuiAddress(transactionData.sender) : undefined),
-    packageCalls: readable(() => transactionData && packageCallsFromTransaction(transactionData)),
+    sender: readable(() => {
+      const sender = transactionData && parseSuiAddress(transactionData.sender);
+      return sender && sender === parseSuiAddress(transaction.sender) ? sender : undefined;
+    }),
+    packageCalls: readable(() => program && packageCallsFromTransaction(program)),
     balanceRows: readable(() => transaction.balanceChanges?.map(balanceRowFromSdk)),
     objectTypes: readable(() => transaction.objectTypes && objectTypesFromSdk(transaction.objectTypes))
   };
@@ -115,8 +123,8 @@ function failureFromEffectsBytes(bytes: Uint8Array | null | undefined, digest: s
     const failedCommand = failure.command == null ? undefined : Number(failure.command);
     if (failedCommand === undefined || !Number.isSafeInteger(failedCommand) || failedCommand < 0) return { errorKind };
     const abort = failure.error.MoveAbort;
-    const packageId = abort && parseSuiAddress(abort[0].module.address);
-    return { errorKind, failedCommand, ...(packageId ? { abort: { packageId, module: abort[0].module.name, code: abort[1] } } : {}) };
+    const packageId = abort && parseSuiAddress(abort.location.module.address);
+    return { errorKind, failedCommand, ...(packageId ? { abort: { packageId, module: abort.location.module.name, code: abort.abortCode } } : {}) };
   } catch { return undefined; }
 }
 
@@ -135,13 +143,11 @@ export function publicReceiptEvidence(receipt: SuiChainReceiptObservation, guard
 }
 
 export function packageCallsFromTransaction(
-  transaction: SuiClientTypes.TransactionData
+  transaction: Pick<TransactionData, "commands">
 ): SuiChainReceiptPackageCall[] {
   return transaction.commands.flatMap((command, commandIndex) => {
-    const moveCall = moveCallFromCommand(command);
-    if (!moveCall) {
-      return [];
-    }
+    if (command.$kind !== "MoveCall") return [];
+    const moveCall = command.MoveCall;
     const packageId = parseSuiAddress(moveCall.package);
     if (!packageId) {
       throw new Error("Sui mainnet receipt contains a Move call with an invalid package id.");
@@ -201,20 +207,4 @@ export function receiptErrorMessage(error: unknown, fallback: string): string {
     }
   }
   return fallback;
-}
-
-function moveCallFromCommand(
-  command: SuiClientTypes.TransactionData["commands"][number]
-): { package: string; module: string; function: string } | undefined {
-  const maybeCommand = command as {
-    $kind?: string;
-    MoveCall?: { package: string; module: string; function: string };
-  };
-  if (!maybeCommand.MoveCall) {
-    return undefined;
-  }
-  if (maybeCommand.$kind !== undefined && maybeCommand.$kind !== "MoveCall") {
-    return undefined;
-  }
-  return maybeCommand.MoveCall;
 }

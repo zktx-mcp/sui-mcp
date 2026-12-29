@@ -250,11 +250,12 @@ describe("documentation responsibility boundaries", () => {
     const walletIdentity = read("docs/WALLET_CONNECTION.md");
     expect(walletIdentity).toMatch(/account context/i);
     expect(walletIdentity).toMatch(/not login[\s\S]{0,100}custody[\s\S]{0,80}standing permission/i);
-    expect(unnegatedClaims(
-      walletIdentity,
-      "docs/WALLET_CONNECTION.md",
-      /login|authentication|signing authorization|custody|permission for transactions|private keys|executable transaction material/i
-    )).toEqual([]);
+    // The signature scheme zkLogin is a name. A claim that it grants login
+    // still crosses the wallet connection boundary.
+    const walletClaims = (text: string) => unnegatedClaims(text, "docs/WALLET_CONNECTION.md",
+      /\blogin|authentication|signing authorization|custody|permission for transactions|private keys|executable transaction material/i);
+    expect(walletClaims(walletIdentity)).toEqual([]);
+    expect(walletClaims("A zkLogin signature grants login.")).toHaveLength(1);
   });
 
   it("keeps golden answer allowed conclusions separate from forbidden conclusions", () => {

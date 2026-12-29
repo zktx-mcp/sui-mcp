@@ -2,7 +2,7 @@ import { readCoinReservation } from "./transactionFunding.js";
 import type { SuiClientTypes } from "@mysten/sui/client";
 import type { CoinUnit } from "../read/coinMetadata.js";
 import { suiTransactionDigestSchema } from "../suiAddress.js";
-import { receiptPtbMermaid } from "./receiptPtbGraph.js";
+import { ptbMermaid } from "./ptbGraph.js";
 import {
   publicEffectsStatus,
   readable,
@@ -175,6 +175,7 @@ export async function readPublicChainReceipt(
 export function publicChainReceipt(facts: ReceiptResponseFacts, digest: string, chainIdentifier: string, now: Date,
   guard?: ReviewedOutputGuard): FoundPublicChainReceipt {
   const { transactionData } = facts;
+  const program = transactionData?.program;
   const unavailableFields: string[] = [];
   function detail<T>(field: string, value: T | undefined): T | undefined {
     if (value === undefined) unavailableFields.push(field);
@@ -191,9 +192,9 @@ export function publicChainReceipt(facts: ReceiptResponseFacts, digest: string, 
     }) ?? [],
     objectTypes: detail("objectTypes", facts.objectTypes) ?? {},
     gas: detail("gas", readable(() => facts.gasUsed && gasFromSdk(facts.gasUsed, transactionData?.gasData))),
-    inputs: detail("inputs", readable(() => transactionData?.inputs && inputsFromSdk(transactionData.inputs))) ?? [],
+    inputs: detail("inputs", readable(() => program && inputsFromSdk(program.inputs))) ?? [],
     events: detail("events", readable(() => facts.events && eventsFromSdk(facts.events))) ?? [],
-    ptbGraph: detail("ptbGraph", readable(() => transactionData && ptbGraphFromTransaction(transactionData)))
+    ptbGraph: detail("ptbGraph", readable(() => program && ptbGraphFromTransaction(program)))
   };
   if (unavailableFields.length) receipt.unavailableFields = [...new Set(unavailableFields)];
   return { status: "found", receipt };
@@ -223,7 +224,7 @@ async function withCoinDecimals(
 
 function gasFromSdk(
   gasUsed: SuiClientTypes.GasCostSummary,
-  gasData: SuiClientTypes.TransactionData["gasData"] | undefined
+  gasData: SuiClientTypes.GasData | undefined
 ): PublicChainReceiptGas {
   const computation = BigInt(gasUsed.computationCost);
   const storage = BigInt(gasUsed.storageCost);
@@ -234,55 +235,37 @@ function gasFromSdk(
     storageMist: storage.toString(),
     storageRebateMist: rebate.toString(),
     nonRefundableStorageMist: BigInt(gasUsed.nonRefundableStorageFee).toString(),
-    budgetMist: gasData?.budget === null || gasData?.budget === undefined ? undefined : BigInt(gasData.budget).toString(),
-    priceMist: gasData?.price === null || gasData?.price === undefined ? undefined : BigInt(gasData.price).toString(),
+    budgetMist: gasData?.budget,
+    priceMist: gasData?.price,
     paymentObjectId: firstPaymentObjectId(gasData)
   };
 }
 
-function firstPaymentObjectId(gasData: SuiClientTypes.TransactionData["gasData"] | undefined): string | undefined {
-  const payment = gasData?.payment;
-  if (!Array.isArray(payment) || payment.length === 0) {
-    return undefined;
-  }
-  for (const item of payment) {
-    const ref = asRecord(item);
-    if (typeof ref?.objectId !== "string" || typeof ref.digest !== "string") continue;
+function firstPaymentObjectId(gasData: SuiClientTypes.GasData | undefined): string | undefined {
+  for (const ref of gasData?.payment ?? []) {
     try { if (!readCoinReservation(ref.digest)) return ref.objectId; } catch { /* Invalid refs do not establish gas object facts. */ }
   }
   return undefined;
 }
 
-// PTB inputs, simplified to a kind and (for object inputs) an object id. The exact
-// SDK enum shape is read defensively so a shape change degrades to `unknown`
-// rather than throwing.
-function inputsFromSdk(inputs: readonly unknown[]): PublicChainReceiptInput[] {
-  return inputs.map((raw, index) => {
-    const input = asRecord(raw);
-    if (input) {
-      if ("Object" in input) {
-        const object = asRecord(input.Object);
-        const variant =
-          asRecord(object?.ImmOrOwnedObject) ?? asRecord(object?.SharedObject) ?? asRecord(object?.Receiving) ?? object;
-        const objectId = typeof variant?.objectId === "string" ? variant.objectId : undefined;
-        const kind: PublicChainReceiptInput["kind"] =
-          object && "SharedObject" in object ? "shared_object" : object && "Receiving" in object ? "receiving" : "object";
-        return { index, kind, objectId };
+function inputsFromSdk(inputs: readonly SuiClientTypes.TransactionInput[]): PublicChainReceiptInput[] {
+  return inputs.map((input, index): PublicChainReceiptInput => {
+    switch (input.$kind) {
+      case "Object": {
+        const object = input.Object;
+        switch (object.$kind) {
+          case "ImmOrOwnedObject": return { index, kind: "object", objectId: object.ImmOrOwnedObject.objectId };
+          case "SharedObject": return { index, kind: "shared_object", objectId: object.SharedObject.objectId };
+          case "Receiving": return { index, kind: "receiving", objectId: object.Receiving.objectId };
+        }
+        break;
       }
-      if ("UnresolvedObject" in input) {
-        const object = asRecord(input.UnresolvedObject);
-        return { index, kind: "object", objectId: typeof object?.objectId === "string" ? object.objectId : undefined };
+      case "Pure": {
+        const bytes = input.Pure.bytes;
+        return { index, kind: "pure", objectId: undefined,
+          ...(bytes ? { bytes: `0x${Buffer.from(bytes, "base64").toString("hex")}` } : {}) };
       }
-      if ("Pure" in input || "UnresolvedPure" in input) {
-        const pure = asRecord(input.Pure) ?? asRecord(input.UnresolvedPure);
-        const bytes = pureBytesToHex(pure?.bytes);
-        return bytes === undefined
-          ? { index, kind: "pure", objectId: undefined }
-          : { index, kind: "pure", objectId: undefined, bytes };
-      }
-      if ("FundsWithdrawal" in input) {
-        return { index, kind: "withdrawal", objectId: undefined };
-      }
+      case "FundsWithdrawal": return { index, kind: "withdrawal", objectId: undefined };
     }
     return { index, kind: "unknown", objectId: undefined };
   });
@@ -298,25 +281,7 @@ function eventsFromSdk(events: readonly SuiClientTypes.Event[]): PublicChainRece
   }));
 }
 
-function ptbGraphFromTransaction(transactionData: SuiClientTypes.TransactionData): PublicChainReceiptPtbGraph | undefined {
-  const mermaid = receiptPtbMermaid({ inputs: transactionData.inputs, commands: transactionData.commands });
+function ptbGraphFromTransaction(transactionData: SuiClientTypes.ProgrammableTransaction): PublicChainReceiptPtbGraph | undefined {
+  const mermaid = ptbMermaid(transactionData);
   return mermaid === undefined ? undefined : { mermaid };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
-}
-
-// A pure input's bytes arrive base64-encoded; surface them as 0x-hex (the
-// convention used elsewhere in the UI). Returns undefined for an absent or
-// non-string value so the input simply carries no bytes.
-function pureBytesToHex(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length === 0) {
-    return undefined;
-  }
-  try {
-    return `0x${Buffer.from(value, "base64").toString("hex")}`;
-  } catch {
-    return undefined;
-  }
 }

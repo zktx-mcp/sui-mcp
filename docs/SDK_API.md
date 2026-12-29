@@ -10,8 +10,8 @@ in the card dependency notices described below.
 - `@modelcontextprotocol/ext-apps`: `2.0.3`
 - `@modelcontextprotocol/client`, `@modelcontextprotocol/core`, `@modelcontextprotocol/server`: `2.4.0`
 - `@modelcontextprotocol/node`: `2.1.2`
-- `@mysten/sui`: `2.39.1`
-- `@mysten/deepbook-v3`: `2.13.0`
+- `@mysten/sui`: `3.2.0`
+- `@mysten/deepbook-v3`: `3.5.0`
 - `@walletconnect/sign-client`, `@walletconnect/types`, `@walletconnect/utils`: `2.26.0`
 - `qrcode`: `1.5.4`
 - `@zktx.io/ptb-model`: `0.5.0`
@@ -109,6 +109,7 @@ Verified from `node_modules/@mysten/sui/src/grpc/index.ts`, `client.ts`, `core.t
 ```ts
 new SuiGrpcClient({
   baseUrl: "https://fullnode.mainnet.sui.io:443",
+  format: "text",
   network: "mainnet"
 });
 ```
@@ -125,7 +126,15 @@ Confirmed methods:
 
 `SimulateTransactionOptions.checksEnabled` defaults to enabled and can be set to `false` for debug/read inspection. Read-only DeepBook SDK methods use simulation internally and must not be presented as signing readiness.
 
-For review-time transaction simulation, use the public gRPC `client.transactionExecutionService.simulateTransaction` with validation checks enabled (`checks: ENABLED`), `doGasSelection: true`, and the complete stored BCS transaction. In the pinned core API, `doGasSelection: false` can let the node inject mock gas for an empty gas payment, changing the simulated digest. Require returned BCS to equal the submitted bytes and require the effects digest to match; selection must not change the reviewed material. Decode transaction facts from the identical returned BCS. Request effects, balance changes and object id/type facts, and require the normalized `effects`, `balanceChanges`, `objectTypes` and `transaction` evidence. Missing required fields must fail closed. Returned BCS is only a private equality check and must not enter public or stored review evidence; raw transaction bytes are not an MCP or review-app output. `commandResults` remains scoped to read-only DeepBook raw quote extraction using `client.core.simulateTransaction`, not swap review simulation evidence. Failed simulations are blocked pre-signing review facts, not wallet rejection, transaction submission failure, or automatic transient retry evidence. A thrown simulation call is refreshable only when it is classified as a transport, RPC, timeout, or endpoint availability failure; malformed transaction material, request-shape bugs, incomplete results, and adapter defects remain blocked. The classification uses the failed call's own structured code, read from the thrown error or from the error it wraps, whether or not status text is present. It also uses the transport facts recorded for that same call: an HTTP status without a valid non-OK `grpc-status` header, an interrupted response body, or a request that failed before a response. The response body is observed only as the pinned transport reads it; when the transport ends a call on a status in the response headers, including an HTTP 200 response, it does not read the body, and no body fact is recorded for that call. For an HTTP status without such a header, the pinned transport derives the code from the status: 400 `INVALID_ARGUMENT`, 401 `UNAUTHENTICATED`, 403 `PERMISSION_DENIED`, 404 `NOT_FOUND`, 409 `ABORTED`, 412 `FAILED_PRECONDITION`, 429 `RESOURCE_EXHAUSTED`, 499 `CANCELLED`, 500 `UNKNOWN`, 501 `UNIMPLEMENTED`, 503 `UNAVAILABLE`, 504 `DEADLINE_EXCEEDED`, and `UNKNOWN` for every other status, including 502; this mapping never yields `INTERNAL`. A malformed `grpc-status` header yields `INTERNAL`, and so does an interrupted body or a failed request. A transient code decides as before, whatever its origin: `UNAVAILABLE`, `DEADLINE_EXCEEDED` and `RESOURCE_EXHAUSTED` are refreshable, so HTTP 429, 503 and 504 without a node status are refreshable through their mapped code. The recorded fact decides only when the code is absent or is an `UNKNOWN`/`INTERNAL` value the transport substituted: HTTP 502, 503 or 504, an interrupted body or a failed request is then refreshable, and any other HTTP status (for example 429 with a malformed `grpc-status` header) stays blocked. Cancellation is not a transport fact: the pinned transport reports a fetch or body read that ends with `AbortError` as `CANCELLED`, nothing is recorded for a call whose own signal was aborted, and `CANCELLED` is blocked. This runtime never aborts the review simulation call. An explicit `UNKNOWN`/`INTERNAL` status from the server, sent in a header of a failed HTTP response (recorded as `grpcStatus`), in a header of an HTTP 200 response or in the response trailer, is kept as the call's own code (blocked), with or without status text. Review-time simulation and the SDK build-time simulation that runs while the transaction is resolved share this rule. The resulting `review_time_simulation_transient_failure` or `deepbook_transaction_material_build_failed` check names only what was observed: an interrupted request or response, the HTTP status (also when the transient code was mapped from that status), or the code. It does not describe an HTTP status or a code as a lost connection or a timeout. The build-time call carries no per-call transport fact, because the pinned SDK resolver sends it without an abort signal; its check names the code the SDK received, whose origin (node or HTTP layer) is not observed.
+For review-time transaction simulation, use the public gRPC `client.transactionExecutionService.simulateTransaction` with validation checks enabled (`checks: ENABLED`), `doGasSelection: true`, and the complete stored BCS transaction. In the pinned core API, `doGasSelection: false` can let the node inject mock gas for an empty gas payment, changing the simulated digest. Require returned BCS to equal the submitted bytes and require the effects digest to match. Selection must not change the reviewed material. Use the digest-verified builder snapshot only after this equality check. Request effects, balance changes and object id/type facts, and require the normalized `effects`, `balanceChanges`, `objectTypes` and `transaction` evidence. Missing required fields must fail closed. Returned BCS is only a private equality check and must not enter public or stored review evidence. The raw transaction bytes are not an MCP or review-app output. `commandResults` remains scoped to read-only DeepBook raw quote extraction using `client.core.simulateTransaction`, not swap review simulation evidence. Failed simulations are blocked pre-signing review facts, not wallet rejection, transaction submission failure, or automatic transient retry evidence.
+
+A thrown simulation call is refreshable only when it is classified as a transport, RPC, timeout, or endpoint availability failure. Malformed transaction material, request-shape bugs, incomplete evidence and adapter defects stay blocked. Build-time resolution and review-time simulation use the same classifier. It reads the failed call’s structured code, including a wrapped cause, independently of message text.
+
+- Sui MCP uses gRPC-web text framing. For review-time simulation, the call’s abort signal identifies its own fetch and response facts. A response body is observed only when read. A non-OK gRPC status in the headers ends the call before a body read, even for HTTP 200.
+- An explicit gRPC status from the headers or trailer takes precedence over the HTTP status. `UNKNOWN` and `INTERNAL` from the server stay blocked. `UNAVAILABLE`, `DEADLINE_EXCEEDED` and `RESOURCE_EXHAUSTED` allow a refresh. Cancellation (`CANCELLED`) stays blocked. Aborting the call’s own signal records no network failure.
+- A failed fetch or interrupted body read can produce `UNAVAILABLE` for a network `TypeError` or `INTERNAL` for another error. When that interruption was observed on the same call, report the interruption and allow a refresh. A code alone does not establish an interruption.
+- Without a gRPC failure status the transport maps HTTP 400 to `INVALID_ARGUMENT`, 401 to `UNAUTHENTICATED`, 403 to `PERMISSION_DENIED`, 404 to `NOT_FOUND`, 409 to `ABORTED`, 412 to `FAILED_PRECONDITION`, 429 to `RESOURCE_EXHAUSTED`, 499 to `CANCELLED`, 501 to `UNIMPLEMENTED`, 503 to `UNAVAILABLE`, 504 to `DEADLINE_EXCEEDED` and others, including 500 and 502, to `UNKNOWN`. A malformed `grpc-status` produces `INTERNAL`. If no code is available or the transport supplied `UNKNOWN` or `INTERNAL`, only an observed interruption or HTTP 502, 503 or 504 allows a refresh. For example, HTTP 429 with a malformed status stays blocked.
+- The `review_time_simulation_transient_failure` and `deepbook_transaction_material_build_failed` checks identify the observed interruption, HTTP status or code. The SDK’s build-time resolver uses no per-call abort signal. Its error can identify the code but cannot distinguish HTTP and node sources.
 
 Only an explicit `effects.status.success: false` reports simulation failure. A missing transaction, effects, status, or boolean success value means the response cannot establish an outcome. Incomplete or inconsistent evidence blocks the review with a fixed explanation; internal validation and JavaScript error messages are not public review facts. A `success: true` response still requires all material and evidence checks above.
 
@@ -140,13 +149,29 @@ When the build-time `SimulateTransaction` call itself fails, the pinned SDK
 resolver wraps the error in `SimulationError` (as `cause`) only if the error has
 message text. The pinned grpc-web transport gives a status error the code name
 as its text when `grpc-message` is absent, so such errors are wrapped. An error
-without text, for example a request that failed before any response with an
-empty error message (reported as `INTERNAL`), is rethrown as is. The
+without text, such as a fetch `TypeError` with an empty message (reported as
+`UNAVAILABLE`), is rethrown as is. The
 transport's `serviceName` (`sui.rpc.v2.TransactionExecutionService`) and
 `methodName` (`SimulateTransaction`) on that error still identify the call. Its
 structured code then reaches the same simulation failure rule as the wrapped
-form; `INTERNAL` alone, with no transport fact for that call, establishes no
-transport failure. An error from any other method is not that call.
+form. A simulation error with code `UNAVAILABLE` is refreshable.
+`INTERNAL` alone establishes no transport failure. An error from another
+method cannot establish a simulation failure.
+
+### Reading transaction results
+
+The gRPC client supplies the sender on both the result and its decoded
+transaction. The receipt reader requires agreement to report a sender or
+bind a receipt to a review. Programmable inputs and commands come from the
+decoded transaction kind. An unrecognized kind leaves those details and
+the diagram unavailable while independently verified effects remain readable.
+A decoded program with no inputs reports zero inputs. Receipt inputs and
+gas come from the SDK's resolved `TransactionInput` and `GasData` types.
+The payment object ID identifies the first actual gas coin, skipping
+address-balance reservations. If the renderer cannot represent the program,
+the receipt keeps its verified input and effects details.
+The common receipt mapper reads `MoveAbort.location` and `MoveAbort.abortCode`
+from the matching effects BCS for the reviewed minimum comparison.
 
 ## DeepBook Read Methods
 
@@ -210,7 +235,15 @@ type BaseQuantityOut = {
 };
 ```
 
-The pinned SDK accepts `number | bigint` quote inputs. Its high-level quote query objects include an input echo field (`baseQuantity` or `quoteQuantity`) produced with `Number(inputRaw)`, plus display quote fields (`baseOut`, `quoteOut`, and `deepRequired`) produced after scalar division and `Number(...)` conversion. Sui MCP does not use those high-level query objects as the canonical quote source for adapter preparation. It uses the pinned SDK transaction builder quote functions, requests `client.core.simulateTransaction` command results, and parses raw `u64` return values. The simulated public Move entrypoint is `pool::get_quote_quantity_out` for base-to-quote reads and `pool::get_base_quantity_out` for quote-to-base reads; both delegate to `pool::get_quantity_out`, whose official Move source defines the return order as `base_quantity_out`, `quote_quantity_out`, and `deep_quantity_required`. Public `quote` fields are exact decimal display strings derived from those raw values through pinned DeepBook scalars; `rawQuote` carries the raw evidence. `read_quote_deepbook_action` marks the input as raw `u64`, while `read_quote_deepbook_display_amount` marks the input as a source display amount converted to raw `u64`. Raw quote evidence is not an effective price, price-impact calculation, quote-vs-mid slippage calculation, venue comparison, best-route claim, fiat cash-out estimate, external market lookup, USDC/USD peg assumption, P&L, cost basis, final min-out, signing data, or signing readiness. The account-bound DeepBook review may derive a fresh raw quote policy from this evidence and use that derived policy for local unsigned transaction material build, while keeping bytes private to the backend until a scoped user selection admits a WalletConnect request for that reviewed revision. MCP and ordinary review-status outputs still do not contain transaction bytes, signing data, or signing readiness. When the digest commitment stage completes, it is derived from the locally stored transaction bytes through pinned SDK `Transaction.from(...).getDigest()` and remains an internal binding, not a public signing artifact.
+The pinned SDK accepts `number | bigint` quote inputs. Its high-level quote query objects include an input echo field (`baseQuantity` or `quoteQuantity`) produced with `Number(inputRaw)`, plus display quote fields (`baseOut`, `quoteOut`, and `deepRequired`) produced after scalar division and `Number(...)` conversion. Sui MCP does not use those high-level query objects as the canonical quote source for adapter preparation. It uses the pinned SDK transaction builder quote functions, requests `client.core.simulateTransaction` command results, and parses raw `u64` return values. The simulated public Move entrypoint is `pool::get_quote_quantity_out` for base-to-quote reads and `pool::get_base_quantity_out` for quote-to-base reads; both delegate to `pool::get_quantity_out`, whose official Move source defines the return order as `base_quantity_out`, `quote_quantity_out`, and `deep_quantity_required`. Public `quote` fields are exact decimal display strings derived from those raw values through pinned DeepBook scalars; `rawQuote` carries the raw evidence. `read_quote_deepbook_action` marks the input as raw `u64`, while `read_quote_deepbook_display_amount` marks the input as a source display amount converted to raw `u64`. Raw quote evidence is not an effective price, price-impact calculation, quote-vs-mid slippage calculation, venue comparison, best-route claim, fiat cash-out estimate, external market lookup, USDC/USD peg assumption, P&L, cost basis, final min-out, signing data, or signing readiness. The account-bound DeepBook review may derive a fresh raw quote policy from this evidence and use that derived policy for local unsigned transaction material build, while keeping bytes private to the backend until a scoped user selection admits a WalletConnect request for that reviewed revision. MCP and ordinary review-status outputs still do not contain transaction bytes, signing data, or signing readiness.
+
+The backend decodes the stored BCS with `Transaction.from` and requires
+`build()` with the SDK's restricted-call checks to reproduce the bytes exactly.
+It computes the commitment with `TransactionDataBuilder.getDigestFromBytes`
+on the original bytes. During preparation the graph, ownership, funding
+and simulation use that same decoded transaction. The backend checks that
+the stored bytes are still current after asynchronous reads. It verifies
+the commitment afresh when saving the review and before wallet admission.
 
 For input-inclusive fees, the two corresponding `InputFee` builders call the directional `_input_fee` getters. Their third tuple slot is zero. In both modes the input-side return is the unspent principal. Input-fee quotes subtract trading fees during matching and return no independent input-fee amount. Sui MCP decodes the three eight-byte quote values at the command that produced them and validates each bundled pool parameter result. [DeepBook v9 matching and return values](https://github.com/MystenLabs/deepbookv3/blob/v9.0.0/packages/deepbook/sources/book/book.move#L110-L231)
 
@@ -242,11 +275,21 @@ when the approved account set stays unchanged. Requests carry
 `{ transactionBytes: <BCS base64>, signature }`. No SDK source patch or automatic
 sign-and-execute fallback is used.
 
-The backend reconstructs the returned transaction with `Transaction.from`,
-recomputes its digest and calls pinned `verifyTransactionSignature` with the
-admitted address and verified Sui client (including schemes requiring online
-verification). Submission uses `client.core.executeTransaction` exactly once
-per admitted attempt. Each receipt observation calls `client.core.getTransaction` for that same digest.
+The backend applies the same exact-byte and digest checks to the wallet
+reply and checks the current attempt before signature verification.
+`parseSerializedSignature` identifies the scheme. Sui MCP rejects Secp384r1
+in the signature, multisig key map or partial signatures. For ordinary
+signatures it uses `verifyTransactionSignature` with `offline: true` and
+the admitted address. For zkLogin and multisig it uses the SDK's
+`publicKeyFromRawBytes` and `MultiSigPublicKey` respectively, checking
+`verifyAddress` and `verifyTransaction`. The zkLogin identifier supports
+the current and legacy derivations. Only a zkLogin signature check needs the
+configured client, including an individual member's check. The SDK uses
+`client.core.verifySignature` with `checkAddressAliases: false` for that
+identity. See [Wallet Connection](WALLET_CONNECTION.md) for disclosure.
+The backend calls `client.core.executeTransaction` only on admission to
+submission and at most once. Each receipt observation calls
+`client.core.getTransaction` for that same digest.
 A missing receipt or timeout leaves the chain outcome unconfirmed.
 
 SDK session storage persists only the pinned connection namespaces. History,
@@ -283,7 +326,7 @@ SDK path; testing it alone does not establish the runtime's gRPC behavior.
 
 The source of truth for address-balance withdrawal and gas reservation formats
 is Sui mainnet-v1.72.5 `sui-types/src/coin_reservation.rs` and
-`transaction.rs`, together with the installed Sui 2.39.1 BCS and transaction definitions. The derivation of the reservation decoder retains its original source attribution. The SDK’s
+`transaction.rs`, together with the installed Sui 3.2.0 BCS and transaction definitions. The derivation of the reservation decoder retains its original source attribution. The SDK’s
 `utils/coin-reservation.ts` helper is not publicly exported. The local read-only
 funding verifier uses the SDK's public BCS, base58 and dynamic-field primitives
 for the documented reservation format; it does not replace SDK coin selection

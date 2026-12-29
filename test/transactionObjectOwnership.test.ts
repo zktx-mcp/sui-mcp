@@ -10,6 +10,7 @@ import type { DeepbookSwapRequestedIntent } from "../src/adapters/deepbook/deepb
 import type { ActionPlan } from "../src/core/action/types.js";
 import {
   mapTransactionObjectOwnershipEvidenceToContractDraft,
+  readTransactionObjectUses,
   verifyTransactionObjectOwnershipEvidence,
   type TransactionObjectOwnershipEvidence
 } from "../src/core/action/transactionObjectOwnershipEvidence.js";
@@ -20,7 +21,7 @@ import {
 } from "../src/core/action/transactionObjectOwnershipProducer.js";
 import {
   InMemoryLocalTransactionMaterialStore,
-  type LocalTransactionMaterialDigestCommitment
+  commitLocalTransactionMaterial
 } from "../src/core/session/transactionMaterialStore.js";
 import { createDeepbookBuildClient } from "./fixtures/deepbookBuildClient.js";
 import { deepbookDisplayQuote } from "./fixtures/deepbookQuote.js";
@@ -71,6 +72,13 @@ const deepbookPlan: ActionPlan & {
 };
 
 describe("transaction object ownership producer", () => {
+  it("does not describe a non-exclusive shared write as an immutable borrow", () => {
+    const input = Inputs.SharedObjectRef({ objectId: sharedObjectId, mutable: false, initialSharedVersion: "1" });
+    if (!input.Object.SharedObject) throw new Error("Expected a shared input");
+    input.Object.SharedObject.mutability = "NonExclusiveWrite";
+    expect(() => readTransactionObjectUses([input], testObjectFunding(account))).toThrow(/shared object access/);
+  });
+
   it("verifies contract-mappable ownership from actual first adapter material bytes", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
     const materialProducer = createDeepbookSwapTransactionMaterialProducer({
@@ -130,8 +138,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: materialOutcome.evidence,
-      materialDigest: digestOutcome.evidence,
+      verifiedMaterial: digestOutcome.evidence,
       now: new Date("2026-05-15T00:00:29.750Z")
     });
 
@@ -188,8 +195,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -198,9 +204,9 @@ describe("transaction object ownership producer", () => {
       evidence: {
         evidenceVersion: "transaction-object-ownership-v3",
       funding: testObjectFunding(account),
-        materialId: material.handle.materialId,
+        materialId: material.transactionMaterial.materialId,
         account,
-        transactionDigest: material.digest.transactionDigest,
+        transactionDigest: material.transactionMaterialDigest.transactionDigest,
         objectCount: 2
       },
       checks: [
@@ -307,8 +313,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -339,7 +344,7 @@ describe("transaction object ownership producer", () => {
       network: "mainnet",
       chainIdentifier,
       expectedChainIdentifier: chainIdentifier
-    })({ materialHandle: material.handle, materialDigest: material.digest, now: new Date("2026-05-15T00:00:29.500Z") });
+    })({ verifiedMaterial: material, now: new Date("2026-05-15T00:00:29.500Z") });
 
     expect(await outcomeFor(mainnet)).toMatchObject({ status: "completed" });
     const outcome = await outcomeFor({ ...mainnet, [objectId]: { ...mainnet[objectId]!, ...returned } });
@@ -366,11 +371,10 @@ describe("transaction object ownership producer", () => {
       network: "mainnet",
       chainIdentifier,
       expectedChainIdentifier: chainIdentifier
-    })({ materialHandle: material.handle, materialDigest: material.digest, now: new Date("2026-05-15T00:00:29.500Z") });
+    })({ verifiedMaterial: material, now: new Date("2026-05-15T00:00:29.500Z") });
     if (outcome.status !== "completed") throw new Error("object ownership producer did not complete");
     const verify = (objects: TransactionObjectOwnershipEvidence["objects"]) => verifyTransactionObjectOwnershipEvidence({
-      transactionMaterial: material.handle, transactionMaterialDigest: material.digest,
-      transactionBytes: materialStore.getTransactionMaterial(material.handle, new Date("2026-05-15T00:00:29.500Z"))!.transactionBytes,
+      verifiedMaterial: material,
       evidence: { ...outcome.evidence, objects }, now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -400,8 +404,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -429,8 +432,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -459,8 +461,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -507,8 +508,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -519,36 +519,28 @@ describe("transaction object ownership producer", () => {
     });
   });
 
-  it("does not trust a digest that is not derived from the stored bytes", async () => {
+  it("requires a fresh review if the material disappears during object reads", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    const material = await recordTransactionMaterial({
-      materialStore,
-      transactionBytes: await buildTransactionBytes()
+    const verifiedMaterial = await recordTransactionMaterial({
+      materialStore, transactionBytes: await buildTransactionBytes({ includeSharedObject: true })
     });
+    const source = objectSource({
+      [gasObjectId]: { owner: { $kind: "AddressOwner", AddressOwner: account }, type: suiCoinObjectType },
+      [sharedObjectId]: { owner: { $kind: "Shared", Shared: { initialSharedVersion: "1" } }, type: sharedObjectType }
+    });
+    const read: string[] = [];
     const producer = createTransactionObjectOwnershipProducer({
-      materialStore,
-      objectSource: objectSource({
-        [gasObjectId]: { owner: { $kind: "AddressOwner", AddressOwner: account }, type: suiCoinObjectType }
-      }),
-      network: "mainnet",
-      chainIdentifier,
-      expectedChainIdentifier: chainIdentifier
+      materialStore, network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier,
+      objectSource: { async getObject(input) {
+        read.push(input.objectId);
+        materialStore.deleteTransactionMaterial(verifiedMaterial.transactionMaterial);
+        return source.getObject(input);
+      } }
     });
-
-    const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: {
-        ...material.digest,
-        transactionDigest: "1".repeat(32)
-      },
-      now: new Date("2026-05-15T00:00:29.500Z")
-    });
-
-    expect(outcome).toMatchObject({
-      status: "blocked",
-      blockedReason: "object_resolution_failed",
-      checks: [{ id: "transaction_object_ownership_material_unavailable", status: "fail" }]
-    });
+    const outcome = await producer({ verifiedMaterial, now: new Date("2026-05-15T00:00:29.500Z") });
+    expect(read).toEqual([gasObjectId]);
+    expect(outcome).toMatchObject({ status: "refresh_required", refreshReason: "quote_stale",
+      checks: [{ id: "transaction_object_ownership_material_unavailable", status: "fail" }] });
   });
 
   it("maps owned ImmOrOwnedObject coin refs to contract input coins", async () => {
@@ -569,8 +561,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -610,8 +601,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -649,8 +639,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -713,8 +702,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:29.500Z")
     });
 
@@ -743,8 +731,7 @@ describe("transaction object ownership producer", () => {
     });
 
     const outcome = await producer({
-      materialHandle: material.handle,
-      materialDigest: material.digest,
+      verifiedMaterial: material,
       now: new Date("2026-05-15T00:00:30.000Z")
     });
 
@@ -807,10 +794,7 @@ async function recordTransactionMaterial(input: {
   materialStore: InMemoryLocalTransactionMaterialStore;
   transactionBytes: Uint8Array;
   expiresAt?: Date | undefined;
-}): Promise<{
-  handle: ReturnType<InMemoryLocalTransactionMaterialStore["recordTransactionMaterial"]>;
-  digest: LocalTransactionMaterialDigestCommitment;
-}> {
+}) {
   const now = new Date("2026-05-15T00:00:29.000Z");
   const handle = input.materialStore.recordTransactionMaterial(
     {
@@ -824,21 +808,7 @@ async function recordTransactionMaterial(input: {
     },
     now
   );
-  return {
-    handle,
-    digest: {
-      materialId: handle.materialId,
-      reviewSessionId: handle.reviewSessionId,
-      planId: handle.planId,
-      account: handle.account,
-      kind: handle.kind,
-      source: handle.source,
-      digestKind: "sui_transaction_digest",
-      transactionDigest: await Transaction.from(input.transactionBytes).getDigest(),
-      computedAt: now.toISOString(),
-      expiresAt: handle.expiresAt
-    }
-  };
+  return commitLocalTransactionMaterial(input.materialStore, handle, now);
 }
 
 function objectSourceForStoredBytes(

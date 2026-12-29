@@ -1,4 +1,13 @@
+import { SuiGrpcClient } from "@mysten/sui/grpc";
+
 export const SUI_MAINNET_CHAIN_IDENTIFIER = "4btiuiMPvEENsttpZC7CZ53DruC3MAgfznDbASZ7DR6S";
+export const DEFAULT_SUI_GRPC_URL = "https://fullnode.mainnet.sui.io:443";
+
+// Keep gRPC-web text framing for configured endpoints, including text-only
+// proxies. The caller still has to check the endpoint's chain identifier.
+export function createMainnetGrpcClient(baseUrl: string, baseFetch?: typeof fetch): SuiGrpcClient {
+  return new SuiGrpcClient({ baseUrl, network: "mainnet", format: "text", fetch: transportObservingFetch(baseFetch) });
+}
 
 export type SuiEndpointErrorKind =
   | "invalid_url"
@@ -117,8 +126,8 @@ export async function withRpcDeadline<T>(ms: number, work: (signal: AbortSignal)
   }
 }
 
-// The pinned grpc-web transport maps HTTP 502 to UNKNOWN and wraps a body read
-// failure as INTERNAL, dropping the facts. This fetch records what the HTTP
+// The transport maps HTTP 502 to UNKNOWN and fetch/body TypeErrors to
+// UNAVAILABLE. Neither code explains its source. This fetch records what the HTTP
 // layer actually observed, keyed by the call's abort signal, so a caller can
 // distinguish a confirmed transport failure from an unknown server error.
 // When a failed HTTP response also carries an explicit, valid non-OK

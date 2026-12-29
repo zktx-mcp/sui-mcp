@@ -6,6 +6,7 @@ import {
 } from "../src/core/action/suiChainReceiptReader.js";
 import { SUI_METADATA_UNIT_SOURCE } from "../src/core/read/coinMetadata.js";
 import { failedSaleTransaction, guardedSaleFixture, sdkTransactionResult } from "./fixtures/transactionMaterial.js";
+import { programmableBody } from "./fixtures/chainReceipt.js";
 
 type ChainReceiptInclude = {
   transaction: true;
@@ -68,6 +69,7 @@ function transactionFixture(
 ): SuiClientTypes.Transaction<ChainReceiptInclude> {
   const base = {
     digest,
+    sender: account,
     signatures: ["wallet-signature-not-stored"],
     epoch: "42",
     timestampMs: null, checkpoint: null,
@@ -105,12 +107,10 @@ function transactionFixture(
       sender: account,
       expiration: null,
       gasData: { budget: "1000000", price: "1000", owner: account, payment: [] },
-      inputs: [],
-      commands: [
-        {
-          MoveCall: { package: packageId, module: "pool", function: "swap", typeArguments: [], arguments: [] }
-        }
-      ]
+      ...programmableBody({
+        inputs: [],
+        commands: [{ $kind: "MoveCall", MoveCall: { package: packageId, module: "pool", function: "swap", typeArguments: [], arguments: [] } }]
+      })
     },
     bcs: undefined
   } satisfies SuiClientTypes.Transaction<ChainReceiptInclude>;
@@ -162,6 +162,34 @@ describe("public chain receipt reader", () => {
 
     expect(result).toEqual({ status: "invalid_digest" });
     expect(client.calls).toHaveLength(0);
+  });
+
+  it("preserves effects without treating an unknown transaction kind as an empty program", async () => {
+    const tx = transactionFixture();
+    tx.transaction = { ...tx.transaction, kind: { $kind: "Unknown", Unknown: true }, inputs: [], commands: [] };
+    tx.status = tx.effects.status = { success: false, error: { $kind: "Unknown", Unknown: null, message: "Fixture failure" } };
+    const result = await readWith(createClient(tx));
+    expect(result).toMatchObject({ status: "found", receipt: {
+      txDigest: digest, sender: account, effectsStatus: { success: false },
+      unavailableFields: expect.arrayContaining(["inputs", "packageCalls", "ptbGraph"])
+    } });
+  });
+
+  it("keeps a programmable system input and effects when the renderer cannot express its access mode", async () => {
+    const tx = transactionFixture();
+    const body: SuiClientTypes.ProgrammableTransaction = {
+      inputs: [{ $kind: "Object", Object: { $kind: "SharedObject",
+        SharedObject: { objectId, initialSharedVersion: "7", mutable: false, mutability: "NonExclusiveWrite" } } }],
+      commands: tx.transaction.commands
+    };
+    tx.transaction = { ...tx.transaction, ...body, kind: {
+      $kind: "ProgrammableSystemTransaction", ProgrammableSystemTransaction: body
+    } };
+    const result = await readWith(createClient(tx));
+    expect(result).toMatchObject({ status: "found", receipt: {
+      effectsStatus: { success: true }, inputs: [{ index: 0, kind: "shared_object", objectId }],
+      unavailableFields: ["ptbGraph"]
+    } });
   });
 
   it("reports not_found when Sui mainnet has not indexed the digest", async () => {
@@ -223,10 +251,10 @@ describe("public chain receipt reader", () => {
       transactionFixture({
         transaction: {
           ...base.transaction,
-          commands: [
-            { MoveCall: { package: suiFramework, module: "coin", function: "zero", typeArguments: [], arguments: [] } },
-            { MoveCall: { package: packageId, module: "pool", function: "swap", typeArguments: [], arguments: [] } }
-          ]
+          ...programmableBody({ inputs: [], commands: [
+            { $kind: "MoveCall", MoveCall: { package: suiFramework, module: "coin", function: "zero", typeArguments: [], arguments: [] } },
+            ...base.transaction.commands
+          ] })
         }
       })
     );
@@ -255,7 +283,8 @@ describe("public chain receipt reader", () => {
       transactionFixture({
         transaction: {
           ...base.transaction,
-          inputs: [{ Pure: { bytes: "AA==" } }, { Pure: { bytes: "mMJ29jIAAAA=" } }]
+          ...programmableBody({ commands: base.transaction.commands,
+            inputs: [{ $kind: "Pure", Pure: { bytes: "AA==" } }, { $kind: "Pure", Pure: { bytes: "mMJ29jIAAAA=" } }] })
         }
       })
     );
@@ -358,6 +387,11 @@ it.each([
   expect(requested).toEqual([[sale.digest, account]]);
   const { packageId, module, function: name } = sale.guard.protocolAbort;
   expect(result.receipt.packageCalls).toEqual([{ commandIndex: sale.swapCommand, packageId, module, function: name, target: `${packageId}::${module}::${name}` }]);
+  expect(result.receipt.inputs).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "shared_object", objectId: "0x" + "6".padStart(64, "0") }),
+    expect.objectContaining({ kind: "pure" })
+  ]));
+  expect(result.receipt.ptbGraph?.mermaid.text).toContain(name);
   expect(result.receipt.effectsStatus).toEqual({ success: false, errorKind, failedCommand: sale[at],
     ...(matched ? { minimumReceiveFailure: true } : {}) });
 });

@@ -2,10 +2,9 @@ import { readSuiCoinMetadata } from "./coinMetadata.js";
 import { curatedChartCoinTypes, deepbookUnitForCoinType, PINNED_DEEPBOOK_COINS } from "./deepbookRegistry.js";
 import { bcs } from "@mysten/sui/bcs";
 import { DeepBookClient, mainnetPackageIds, mainnetPools } from "@mysten/deepbook-v3";
-import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { normalizeStructTag, parseStructTag } from "@mysten/sui/utils";
 import { z } from "zod";
-import { SUI_MAINNET_CHAIN_IDENTIFIER } from "../suiEndpoint.js";
+import { createMainnetGrpcClient, DEFAULT_SUI_GRPC_URL, SUI_MAINNET_CHAIN_IDENTIFIER } from "../suiEndpoint.js";
 import {
   candleQueryWindow,
   DEEPBOOK_CANDLE_CANONICAL_USDC_COIN_TYPE,
@@ -110,9 +109,9 @@ export class ChainCandleSource {
   private owner = new AbortController();
 
   constructor(
-    private readonly rpc = new SuiGrpcClient({ network: "mainnet", baseUrl: "https://fullnode.mainnet.sui.io:443" }),
+    private readonly rpc = createMainnetGrpcClient(DEFAULT_SUI_GRPC_URL),
     graphqlUrl = FOUNDATION_GRAPHQL,
-    private readonly grpcUrl = "https://fullnode.mainnet.sui.io:443",
+    private readonly grpcUrl = DEFAULT_SUI_GRPC_URL,
   ) {
     this.reader = new MarketGraphqlReader(fetch, graphqlUrl);
     // Operator-specific paths may contain access credentials. The assertion of

@@ -35,7 +35,7 @@ async function readVersions(name: string, origin: string, checkpoint?: number) {
   } while (cursor);
   return addresses;
 }
-// @mysten/deepbook-v3 2.13.0 targets DeepBook core v9 on mainnet.
+// The installed DeepBook SDK must target DeepBook core v9 on mainnet.
 const financialPackageVersion = 9;
 for (const [name, expected] of Object.entries(activityPackageFamilies)) {
   const origin = expected.versions[0]!;

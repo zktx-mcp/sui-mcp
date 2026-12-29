@@ -1,5 +1,6 @@
 import { vi } from "vitest";
-import { GrpcTypes, SuiGrpcClient } from "@mysten/sui/grpc";
+import { GrpcTypes } from "@mysten/sui/grpc";
+import { createMainnetGrpcClient } from "../../src/core/suiEndpoint.js";
 import { mainnetCoins, mainnetPools } from "@mysten/deepbook-v3";
 import { normalizeSuiAddress, normalizeStructTag, SUI_TYPE_ARG } from "@mysten/sui/utils";
 
@@ -25,7 +26,7 @@ export function createDeepbookBuildClient(input: {
   // with an empty gas payment. The SDK applies it only when none was set.
   expiration?: GrpcTypes.TransactionExpiration | undefined;
 }) {
-  const client = new SuiGrpcClient({ network: "mainnet", baseUrl: "https://unused.invalid" });
+  const client = createMainnetGrpcClient("https://unused.invalid");
   const balanceFor = (coinType: string) => ({
     coin: input.coinBalances?.[coinType] ?? "1000000000000",
     address: input.addressBalances?.[coinType] ?? "0"
@@ -49,13 +50,19 @@ export function createDeepbookBuildClient(input: {
     if (transaction.kind?.data.oneofKind !== "programmableTransaction") throw new Error("Expected fixture PTB");
     const ptb = transaction.kind.data.programmableTransaction;
     for (const item of ptb.inputs) {
-      if (!item.objectId || item.version !== undefined) continue;
-      if (!sharedIds.has(normalizeSuiAddress(item.objectId)) && !input.sharedObjectIds?.includes(normalizeSuiAddress(item.objectId))) {
-        throw new Error("Unknown fixture object");
+      if (!item.objectId) continue;
+      if (item.version === undefined) {
+        if (!sharedIds.has(normalizeSuiAddress(item.objectId)) && !input.sharedObjectIds?.includes(normalizeSuiAddress(item.objectId))) {
+          throw new Error("Unknown fixture object");
+        }
+        item.kind = GrpcTypes.Input_InputKind.SHARED;
+        item.version = 1n;
       }
-      item.kind = GrpcTypes.Input_InputKind.SHARED;
-      item.version = 1n;
+      // A gRPC request can supply a shared version and just the boolean.
+      // The resolved response also carries the enum, including for the clock.
+      if (item.kind !== GrpcTypes.Input_InputKind.SHARED) continue;
       item.mutable ??= normalizeSuiAddress(item.objectId) !== normalizeSuiAddress("0x6");
+      item.mutability ??= item.mutable ? GrpcTypes.Input_Mutability.MUTABLE : GrpcTypes.Input_Mutability.IMMUTABLE;
     }
     transaction.gasPayment = { owner: transaction.sender!, price: 1n, budget: transaction.gasPayment!.budget!,
       objects: input.gasPayments ?? [{ objectId: gasCoinId, version: 1n, digest: "7".repeat(44) }] };

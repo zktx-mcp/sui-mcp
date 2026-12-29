@@ -32,10 +32,8 @@ import type {
 import type {
   ActionPlan,
   BlockedReason,
-  HumanReadableReviewSummary,
   RefreshReason,
-  ReviewCheck,
-  SuccessfulTransactionSimulationSummary
+  ReviewCheck
 } from "../../core/action/types.js";
 import {
   createSwapQuotePolicyEvidence
@@ -67,13 +65,9 @@ import {
 import {
   assembleTransactionReviewData
 } from "../../core/action/walletReviewContractAssembler.js";
-import type { PtbVisualizationOutcome } from "../../core/action/ptbVisualizationProducer.js";
+import type { PtbVisualizationOutcome, PtbVisualizationProducerInput } from "../../core/action/ptbVisualizationProducer.js";
 import type { PtbVisualizationArtifact } from "../../core/action/signableAdapterContract.js";
 import type { PrivateReviewArtifacts } from "../../core/session/privateReviewArtifacts.js";
-import type {
-  LocalTransactionMaterialDigestCommitment,
-  LocalTransactionMaterialHandle
-} from "../../core/session/transactionMaterialStore.js";
 
 export type DeepbookSwapReviewQuoteSource = {
   quoteDeepbookDisplayAmount(input: {
@@ -105,13 +99,9 @@ export type DeepbookSwapReviewEvidenceInput = {
   ptbVisualizationProducer?: DeepbookPtbVisualizationProducer | undefined;
 };
 
-export type DeepbookPtbVisualizationProducer = (input: {
-  transactionMaterial: LocalTransactionMaterialHandle;
-  transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
-  adapterId: string;
-  planId: string;
-  now: Date;
-}) => Promise<PtbVisualizationOutcome>;
+export type DeepbookPtbVisualizationProducer = (
+  input: Omit<PtbVisualizationProducerInput, "materialStore">
+) => Promise<PtbVisualizationOutcome>;
 
 export type DeepbookSwapReviewEvidenceResult = {
   result: ReviewComputationResult;
@@ -239,10 +229,12 @@ async function prepareQuotedSwap(
     return { result: digestStage.result };
   }
 
+  const verifiedMaterial = digestStage.evidence;
+  const { transactionMaterial, transactionMaterialDigest } = verifiedMaterial;
   let swapQuotePolicy;
   try {
     swapQuotePolicy = createSwapQuotePolicyEvidence({
-      materialHandle: materialStage.evidence.handle,
+      materialHandle: transactionMaterial,
       adapterId: input.plan.adapterId,
       protocol: input.plan.protocol,
       actionKind: input.plan.actionKind,
@@ -265,7 +257,7 @@ async function prepareQuotedSwap(
       ...(materialStage.evidence.guardCommand !== undefined ? { enforcement: {
         protocolAbort: deepbookMinimumAbort(materialStage.evidence.guardCommand, quotePolicy.direction),
         method: "split_and_rejoin_swap_output" as const, commandFailure: "InsufficientCoinBalance" as const, commandIndex: materialStage.evidence.guardCommand,
-        transactionDigest: digestStage.evidence.transactionDigest, recipient: input.account,
+        transactionDigest: transactionMaterialDigest.transactionDigest, recipient: input.account,
         coinType: quote.rawQuote.directionalOutput.coinType, raw: quotePolicy.minOutRaw
       } } : {}),
       inputFlow: quote.inputFlow,
@@ -288,8 +280,8 @@ async function prepareQuotedSwap(
   }
 
   const privateArtifacts: PrivateReviewArtifacts = {
-    transactionMaterial: materialStage.evidence.handle,
-    transactionMaterialDigest: digestStage.evidence,
+    transactionMaterial,
+    transactionMaterialDigest,
     swapQuotePolicy
   };
 
@@ -300,10 +292,8 @@ async function prepareQuotedSwap(
   let ptbVisualization: PtbVisualizationArtifact | undefined;
   if (input.ptbVisualizationProducer) {
     const rendered = await input.ptbVisualizationProducer({
-      transactionMaterial: materialStage.evidence.handle,
-      transactionMaterialDigest: digestStage.evidence,
+      verifiedMaterial,
       adapterId: input.plan.adapterId,
-      planId: input.plan.id,
       now: clock()
     });
     if (rendered.status === "rendered") {
@@ -313,14 +303,24 @@ async function prepareQuotedSwap(
       checks.push(ptbVisualizationUnavailableCheck(rendered.reason));
     }
   }
-  const withPtb = (result: ReviewComputationResult): ReviewComputationResult =>
-    ptbVisualization ? { ...result, ptbVisualization } : result;
-
-  if (!input.transactionObjectOwnershipProducer) {
+  // A stale transaction has no current projections. All other incomplete
+  // reviews retain only the views backed by the evidence collected so far.
+  function incompleteReview(result: ReviewComputationResult): DeepbookSwapReviewEvidenceResult {
+    if (result.status === "refresh_required" && result.refreshReason === "quote_stale") return { result };
+    const { humanReadableReview, reviewTimeSimulation } = privateArtifacts;
     return {
-      result: withPtb(missingProducerStageBlockedResult(lifecycle.snapshot(), checks)),
+      result: {
+        ...result,
+        ...(ptbVisualization && { ptbVisualization }),
+        ...(humanReadableReview && { humanReadableReview: publicHumanReadableReviewFromEvidence(humanReadableReview) }),
+        ...(reviewTimeSimulation && { simulation: publicTransactionSimulationSummaryFromEvidence(reviewTimeSimulation) })
+      },
       privateArtifacts
     };
+  }
+
+  if (!input.transactionObjectOwnershipProducer) {
+    return incompleteReview(missingProducerStageBlockedResult(lifecycle.snapshot(), checks));
   }
 
   const ownershipStage = await runDeepbookReviewStage({
@@ -328,24 +328,15 @@ async function prepareQuotedSwap(
     checks,
     stage: "object_ownership",
     run: () => input.transactionObjectOwnershipProducer!({
-      materialHandle: materialStage.evidence.handle,
-      materialDigest: digestStage.evidence,
+      verifiedMaterial, clock,
       now: clock()
     })
   });
-  if (!ownershipStage.ok) {
-    return {
-      result: withPtb(ownershipStage.result),
-      ...(ownershipStage.result.status === "refresh_required" ? {} : { privateArtifacts })
-    };
-  }
+  if (!ownershipStage.ok) return incompleteReview(ownershipStage.result);
   privateArtifacts.transactionObjectOwnership = ownershipStage.evidence;
 
   if (!input.humanReadableReviewProducer) {
-    return {
-      result: withPtb(missingProducerStageBlockedResult(lifecycle.snapshot(), checks)),
-      privateArtifacts
-    };
+    return incompleteReview(missingProducerStageBlockedResult(lifecycle.snapshot(), checks));
   }
 
   const humanReviewStage = await runDeepbookReviewStage({
@@ -358,30 +349,18 @@ async function prepareQuotedSwap(
       requestedIntent,
       poolResolution,
       quotePolicy,
-      transactionMaterial: materialStage.evidence.handle,
-      transactionMaterialDigest: digestStage.evidence,
+      transactionMaterial,
+      transactionMaterialDigest,
       swapQuotePolicy,
       transactionObjectOwnership: ownershipStage.evidence,
       now: clock()
     })
   });
-  if (!humanReviewStage.ok) {
-    return {
-      result: withPtb(humanReviewStage.result),
-      privateArtifacts
-    };
-  }
+  if (!humanReviewStage.ok) return incompleteReview(humanReviewStage.result);
   privateArtifacts.humanReadableReview = humanReviewStage.evidence;
 
   if (!input.reviewTimeSimulationProducer) {
-    return {
-      result: withPtb(
-        missingProducerStageBlockedResult(lifecycle.snapshot(), checks, {
-          humanReadableReview: publicHumanReadableReviewFromEvidence(humanReviewStage.evidence)
-        })
-      ),
-      privateArtifacts
-    };
+    return incompleteReview(missingProducerStageBlockedResult(lifecycle.snapshot(), checks));
   }
 
   const simulationStage = await runDeepbookReviewStage({
@@ -390,37 +369,22 @@ async function prepareQuotedSwap(
     stage: "review_time_simulation",
     run: () => input.reviewTimeSimulationProducer!({
       minimumOutputGuard: swapQuotePolicy.enforcement, clock,
-      transactionMaterial: materialStage.evidence.handle,
-      transactionMaterialDigest: digestStage.evidence,
+      verifiedMaterial,
       now: clock()
     })
   });
-  if (!simulationStage.ok) {
-    return {
-      // Keep the public projection paired with the stored private evidence:
-      // the human-readable review stays visible while simulation asks for a
-      // refresh, and the store's projection binding stays satisfied.
-      result: withPtb({
-        ...simulationStage.result,
-        humanReadableReview: publicHumanReadableReviewFromEvidence(humanReviewStage.evidence)
-      }),
-      privateArtifacts
-    };
-  }
+  if (!simulationStage.ok) return incompleteReview(simulationStage.result);
   if (swapQuotePolicy.enforcement && !simulationWithinSwapLimits(simulationStage.evidence, swapQuotePolicy)) {
     checks.push(failReviewCheck("deepbook_simulation_limits", "Simulated swap amounts",
       "The account balance changes do not establish the reviewed spending limits and minimum receipt.", "simulation"));
-    return { result: withPtb({ ...blockedAdapterLifecycleReviewResult("amount_mismatch", checks, lifecycle.snapshot()),
-      humanReadableReview: publicHumanReadableReviewFromEvidence(humanReviewStage.evidence) }), privateArtifacts };
+    return incompleteReview(blockedAdapterLifecycleReviewResult("amount_mismatch", checks, lifecycle.snapshot()));
   }
   privateArtifacts.reviewTimeSimulation = simulationStage.evidence;
 
   if (!swapQuotePolicy.enforcement) {
     checks.push(failReviewCheck("swap_output_guard_missing", "Minimum receive enforcement",
       "The final transaction has no verified output guard.", "adapter"));
-    return { result: withPtb({ ...blockedAdapterLifecycleReviewResult("amount_mismatch", checks, lifecycle.snapshot()),
-      humanReadableReview: publicHumanReadableReviewFromEvidence(humanReviewStage.evidence),
-      simulation: publicTransactionSimulationSummaryFromEvidence(simulationStage.evidence) }), privateArtifacts };
+    return incompleteReview(blockedAdapterLifecycleReviewResult("amount_mismatch", checks, lifecycle.snapshot()));
   }
 
   const assembly = assembleTransactionReviewData({
@@ -436,7 +400,7 @@ async function prepareQuotedSwap(
     objectOwnership: ownershipStage.evidence,
     humanReadableReview: humanReviewStage.evidence,
     reviewTimeSimulation: simulationStage.evidence,
-    reviewedTransactionDigest: digestStage.evidence.transactionDigest,
+    reviewedTransactionDigest: transactionMaterialDigest.transactionDigest,
     now: clock()
   });
 
@@ -470,10 +434,6 @@ async function prepareQuotedSwap(
 
 type DeepbookReviewLifecycleController = ReturnType<typeof newDeepbookSwapReviewLifecycle>;
 type NonEmptyReviewChecks = [ReviewCheck, ...ReviewCheck[]];
-type DeepbookReviewPublicEvidenceFields = {
-  humanReadableReview?: HumanReadableReviewSummary;
-  simulation?: SuccessfulTransactionSimulationSummary;
-};
 type DeepbookStageOutcome<TEvidence> =
   | { status: "completed"; evidence: TEvidence; checks: ReviewCheck[] }
   | { status: "blocked"; blockedReason: BlockedReason; checks: NonEmptyReviewChecks }
@@ -869,28 +829,9 @@ function missingProducerStageCheck(adapterLifecycle: DeepbookSwapReviewLifecycle
 
 function missingProducerStageBlockedResult(
   adapterLifecycle: DeepbookSwapReviewLifecycle,
-  checks: ReviewCheck[],
-  fields: DeepbookReviewPublicEvidenceFields = {}
+  checks: ReviewCheck[]
 ): ReviewComputationResult {
-  const nextMissing = adapterLifecycle.missingStages[0];
-  if (nextMissing === undefined) {
-    if (!fields.humanReadableReview || !fields.simulation) {
-      throw new Error(
-        "wallet_review_contract_emit_missing requires human-readable review and simulation public evidence"
-      );
-    }
-    return walletReviewContractEmitMissingResult(
-      [...checks, contractEmitMissingCheck()],
-      adapterLifecycle,
-      fields.humanReadableReview,
-      fields.simulation
-    );
-  }
-  return producerStageMissingReviewResult(
-    [...checks, missingProducerStageCheck(adapterLifecycle)],
-    adapterLifecycle,
-    fields.humanReadableReview ? { humanReadableReview: fields.humanReadableReview } : {}
-  );
+  return producerStageMissingReviewResult([...checks, missingProducerStageCheck(adapterLifecycle)], adapterLifecycle);
 }
 
 function ptbVisualizationRenderedCheck(): ReviewCheck {

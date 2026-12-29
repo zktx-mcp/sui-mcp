@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import type { verifyLocalTransactionMaterialArtifacts } from "../session/transactionMaterialStore.js";
-import { Transaction, type TransactionData } from "@mysten/sui/transactions";
+import { assertTransactionEvidenceBinding, type VerifiedTransactionMaterial } from "../session/transactionMaterialStore.js";
+import type { TransactionData } from "@mysten/sui/transactions";
 import { transactionFundingEvidenceSchema, describeTransactionFunding, assertTransactionFundingMatches, type TransactionFundingDescription } from "./transactionFunding.js";
 import { makeCanonicalRawU64StringSchema } from "../numeric/rawU64.js";
 import { z } from "zod";
@@ -21,10 +21,6 @@ import {
   parseSuiAddress,
   suiTransactionDigestSchema
 } from "../suiAddress.js";
-import type {
-  LocalTransactionMaterialDigestCommitment,
-  LocalTransactionMaterialHandle
-} from "../session/transactionMaterialStore.js";
 
 export const TRANSACTION_OBJECT_OWNERSHIP_EVIDENCE_VERSION =
   "transaction-object-ownership-v3";
@@ -201,8 +197,13 @@ export function readTransactionObjectUses(
     switch (object.$kind) {
       case "ImmOrOwnedObject": add(object.ImmOrOwnedObject.objectId, "imm_or_owned_object", exactVersion(object.ImmOrOwnedObject)); break;
       case "Receiving": add(object.Receiving.objectId, "receiving_object", exactVersion(object.Receiving)); break;
-      case "SharedObject": add(object.SharedObject.objectId, "shared_object", { kind: "shared",
-        initialSharedVersion: String(object.SharedObject.initialSharedVersion), mutable: object.SharedObject.mutable }); break;
+      case "SharedObject":
+        // Non-exclusive writes are system access. The SDK also sets mutable
+        // to false for them, which alone would describe an immutable borrow.
+        if (object.SharedObject.mutability !== undefined) throw new Error("Unsupported shared object access in wallet review");
+        add(object.SharedObject.objectId, "shared_object", { kind: "shared",
+          initialSharedVersion: String(object.SharedObject.initialSharedVersion), mutable: object.SharedObject.mutable });
+        break;
       default: throw new Error("unknown transaction object input kind");
     }
   }
@@ -210,55 +211,19 @@ export function readTransactionObjectUses(
 }
 
 export function verifyTransactionObjectOwnershipEvidence(input: {
-  transactionMaterial: LocalTransactionMaterialHandle;
-  transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
+  verifiedMaterial: VerifiedTransactionMaterial;
   evidence: TransactionObjectOwnershipEvidence;
   now?: Date | undefined;
-} & ({ transactionBytes: Uint8Array } | { verifiedMaterial: Awaited<ReturnType<typeof verifyLocalTransactionMaterialArtifacts>> })): TransactionObjectOwnershipEvidence {
+}): TransactionObjectOwnershipEvidence {
   const evidence = parseTransactionObjectOwnershipEvidence(input.evidence);
-  const transactionData = "verifiedMaterial" in input ? input.verifiedMaterial.transactionData : Transaction.from(input.transactionBytes).getData();
-  const funding = describeTransactionFunding(transactionData, input.transactionMaterial.account, evidence.funding.chainIdentifier);
+  const { transactionMaterial, transactionData } = input.verifiedMaterial;
+  const funding = describeTransactionFunding(transactionData, transactionMaterial.account, evidence.funding.chainIdentifier);
   assertTransactionFundingMatches(funding, evidence.funding);
   if (!isDeepStrictEqual(evidence.objects.map(({ objectId, roles, reference }) => ({ objectId, roles, reference })),
       readTransactionObjectUses(transactionData.inputs, funding))) {
     throw new Error("transaction object ownership evidence must cover exactly the object references in the stored transaction");
   }
-  const now = input.now ?? new Date();
-  const nowMs = now.getTime();
-  if (!Number.isFinite(nowMs)) {
-    throw new Error("now must be a valid Date");
-  }
-
-  if (
-    evidence.materialId !== input.transactionMaterial.materialId ||
-    evidence.reviewSessionId !== input.transactionMaterial.reviewSessionId ||
-    evidence.planId !== input.transactionMaterial.planId ||
-    evidence.account !== input.transactionMaterial.account ||
-    evidence.expiresAt !== input.transactionMaterial.expiresAt ||
-    evidence.transactionDigest !== input.transactionMaterialDigest.transactionDigest
-  ) {
-    throw new Error("transaction object ownership evidence must match material and digest identity");
-  }
-
-  if (
-    input.transactionMaterialDigest.materialId !== input.transactionMaterial.materialId ||
-    input.transactionMaterialDigest.reviewSessionId !== input.transactionMaterial.reviewSessionId ||
-    input.transactionMaterialDigest.planId !== input.transactionMaterial.planId ||
-    input.transactionMaterialDigest.account !== input.transactionMaterial.account ||
-    input.transactionMaterialDigest.expiresAt !== input.transactionMaterial.expiresAt
-  ) {
-    throw new Error("transaction material digest must match material identity before ownership evidence is accepted");
-  }
-
-  const materialCreatedAtMs = Date.parse(input.transactionMaterial.createdAt);
-  const verifiedAtMs = Date.parse(evidence.verifiedAt);
-  const expiresAtMs = Date.parse(evidence.expiresAt);
-  if (verifiedAtMs < materialCreatedAtMs || verifiedAtMs > nowMs || verifiedAtMs >= expiresAtMs) {
-    throw new Error("transaction object ownership verifiedAt must be between material creation, now, and material expiry");
-  }
-  if (expiresAtMs <= nowMs) {
-    throw new Error("transaction object ownership evidence must not be expired");
-  }
+  assertTransactionEvidenceBinding(input.verifiedMaterial, evidence, evidence.verifiedAt, input.now ?? new Date(), "transaction object ownership");
   const contractMapping = mapTransactionObjectOwnershipEvidenceToContractDraft(evidence);
   if (contractMapping.status === "unsupported") {
     throw new Error(`transaction object ownership evidence is not contract-mappable: ${contractMapping.reason}`);

@@ -58,6 +58,7 @@ describe("Sui endpoint guard", () => {
     expect(suiGrpcMocks.SuiGrpcClient).toHaveBeenCalledWith({
       baseUrl: "https://fullnode.mainnet.sui.io:443",
       network: "mainnet",
+      format: "text",
       fetch: expect.any(Function)
     });
   });

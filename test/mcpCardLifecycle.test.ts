@@ -16,7 +16,7 @@ import { receiptRenderer } from "../src/mcp-ui/view/receipt.js";
 import { chainReceiptDetails } from "../review-app/src/ui/chainReceiptView.js";
 import { readPublicChainReceipt } from "../src/core/action/suiChainReceiptReader.js";
 import { cardReceiptTransaction } from "./fixtures/cardReceiptTransaction.js";
-import { chainReceiptDigest } from "./fixtures/chainReceipt.js";
+import { chainReceiptDigest, programmableBody } from "./fixtures/chainReceipt.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { type CallToolResult } from "@modelcontextprotocol/client";
@@ -980,6 +980,26 @@ it("summarizes the real receipt without removing the full Review receipt display
   expect(full.textContent).toContain("Inputs"); expect(full.textContent).toContain("Computation");
   expect(full.textContent).toContain(response.receipt.balanceChanges[0]!.coinType);
   expect(receiptRenderer.controls().querySelectorAll("input")).toHaveLength(0);
+});
+
+it.each(["empty", "unknown"] as const)("distinguishes an %s program in receipt details", async kind => {
+  const transaction = { ...cardReceiptTransaction.transaction, ...(kind === "empty"
+    ? programmableBody({ inputs: [], commands: [] })
+    : { kind: { $kind: "Unknown" as const, Unknown: true as const }, inputs: [], commands: [] }) };
+  const response = await readPublicChainReceipt({ network: "mainnet", expectedChainIdentifier: "mainnet-chain", client: { core: {
+    getChainIdentifier: async () => ({ chainIdentifier: "mainnet-chain" }),
+    getTransaction: async () => ({ $kind: "Transaction", Transaction: { ...cardReceiptTransaction, transaction } })
+  } } }, { digest: chainReceiptDigest, now: new Date("2026-09-27T00:00:00.000Z") });
+  const snapshot = state("receipt", { state: "closed", reason: "completed",
+    data: projectReadCardResult("receipt", { digest: chainReceiptDigest }, response).data });
+  const details = chainReceiptDetails(receiptForCard(snapshot));
+  expect(receiptRenderer.result(snapshot, undefined).node.textContent).toContain("Transaction succeeded on Sui");
+  if (kind === "empty") {
+    expect(details.textContent).toContain("Inputs (0)");
+  } else {
+    expect(details.textContent).not.toContain("Inputs (0)");
+    expect(factValues(details as unknown as Element, "Unavailable receipt fields").join()).toContain("inputs");
+  }
 });
 
 it("shows a failed receipt's kind and command and not the source's error text", async () => {

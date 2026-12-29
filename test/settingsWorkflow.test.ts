@@ -386,9 +386,9 @@ it.each([["output split", "sell"], ["protocol abort", "sell"], ["protocol abort"
       if (response.$kind !== "FailedTransaction") throw new Error("Expected the failed fixture transaction");
       const { digest, effects } = response.FailedTransaction;
       effects.bcs = bcs.TransactionEffects.serialize({ V2: {
-        status: { Failure: { command, error: kind === "output split" ? { InsufficientCoinBalance: true } : { MoveAbort: [
-          { module: { address: abort.moduleOrigin, name: abort.module }, function: 0, instruction: 0, functionName: null },
-          kind === "protocol abort" ? abort.code : (BigInt(abort.code) + 1n).toString()] } } },
+        status: { Failure: { command, error: kind === "output split" ? { InsufficientCoinBalance: true } : { MoveAbort: {
+          location: { module: { address: abort.moduleOrigin, name: abort.module }, function: 0, instruction: 0, functionName: null },
+          abortCode: kind === "protocol abort" ? abort.code : (BigInt(abort.code) + 1n).toString() } } } },
         executedEpoch: 1, gasUsed: effects.gasUsed, transactionDigest: digest, gasObjectIndex: null, eventsDigest: null,
         dependencies: [], lamportVersion: 1, changedObjects: [], unchangedConsensusObjects: [], auxDataDigest: null
       } }).toBytes();

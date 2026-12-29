@@ -252,6 +252,15 @@ or automatic retry is used. A wallet lacking that method cannot sign through
 this path. Actual compatibility requires that wallet's successful normal flow;
 namespace advertising alone does not prove it.
 
+The signer must match the admitted address. Sui MCP does not accept an
+alternative address through a Sui address alias. Local signature verification
+cannot tell whether the chain still accepts the address's original key.
+Before submission, ordinary signatures are checked locally. For zkLogin the
+configured Sui node receives the transaction bytes, the zkLogin signature and
+the corresponding address for verification. In a multisig, this applies
+individually to each signing zkLogin member. Secp384r1 is unsupported both as
+a standalone signer and in a multisig.
+
 The backend verifies the stored material and rechecks its exact identity,
 review revision, bytes and expiry in the admission transaction. A displayed
 signature choice cannot extend the quote's validity. If the material expires

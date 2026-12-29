@@ -2,9 +2,11 @@ import { SUI_DECIMALS, SUI_TYPE_ARG } from "@mysten/sui/utils";
 import { randomUUID } from "node:crypto";
 import { attemptWorkFacts, fixedReviewTarget, workflowConnectionEligibility, walletActionDecision, type ConnectionContext, type EvaluatedWorkflowState, type LookupWork, type ReviewReadTarget } from "./workflowState.js";
 import { SessionStoreError } from "./sessionErrors.js";
-import { Transaction } from "@mysten/sui/transactions";
+import { readWalletTransaction } from "./transactionMaterialStore.js";
 import type { ClientWithCoreApi } from "@mysten/sui/client";
-import { verifyTransactionSignature } from "@mysten/sui/verify";
+import { parseSerializedSignature } from "@mysten/sui/cryptography";
+import { MultiSigPublicKey } from "@mysten/sui/multisig";
+import { publicKeyFromRawBytes, verifyTransactionSignature } from "@mysten/sui/verify";
 import type { ReviewComputationDeps } from "../review/reviewComputation.js";
 import { computeReviewStateWithPrivateArtifacts } from "../review/reviewComputation.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
@@ -38,6 +40,29 @@ type UnacceptedConnectionResponse = ConnectionResponseOwner & { kind: "connectio
 type PendingWalletWrite = CompletedCallback | { kind: "runtime_failure"; runId: string; observedAt: string } |
   { kind: "runtime_exit"; runId: string; observedAt: string; parentProcessing: string[] } | UnacceptedConnectionResponse;
 type SettingsRecovery = { synchronize(): void; runtimeEvent(event: WalletRuntimeEvent): void; readyPublished(runId: string): void };
+
+// The admitted address itself must have signed. Passing a client to the
+// general SDK verifier would send every signature to the node and accept
+// aliases. SDK public keys only call the node for zkLogin, per member.
+export async function verifyWalletSignature(bytes: Uint8Array, signature: string, address: string, client?: ClientWithCoreApi): Promise<void> {
+  const parsed = parseSerializedSignature(signature);
+  if (parsed.signatureScheme === "Secp384r1" || (parsed.signatureScheme === "MultiSig" &&
+      (parsed.multisig.multisigPk.pkMap.some(({ pubKey }) => "Secp384r1" in pubKey) ||
+       parsed.multisig.sigs.some(member => "Secp384r1" in member)))) {
+    throw new Error("Unsupported wallet signature scheme.");
+  }
+  if (parsed.signatureScheme !== "ZkLogin" && parsed.signatureScheme !== "MultiSig") {
+    await verifyTransactionSignature(bytes, signature, { offline: true, address });
+    return;
+  }
+  const options = client ? { client } : {};
+  const key = parsed.signatureScheme === "MultiSig"
+    ? new MultiSigPublicKey(parsed.multisig.multisigPk, options)
+    : publicKeyFromRawBytes(parsed.signatureScheme, parsed.publicKey, { ...options, address });
+  if (!key.verifyAddress(address) || !await key.verifyTransaction(bytes, signature)) {
+    throw new Error("Wallet signature verification failed.");
+  }
+}
 
 // The stage and saved reason of a signing attempt that ended before its
 // signature was verified. Each statement is limited to what this parent knows:
@@ -1118,7 +1143,7 @@ export class WalletWorkflow {
     try {
       this.assertCurrent();
       bytes = Buffer.from(response.transactionBytes, "base64");
-      if (await Transaction.from(bytes).getDigest() !== request.transactionDigest) {
+      if ((await readWalletTransaction(bytes)).transactionDigest !== request.transactionDigest) {
         throw new WorkflowConflict("The returned transaction does not match the reviewed transaction. Nothing was submitted.");
       }
       // Digest processing awaited, and the signature verifier may read a remote
@@ -1128,8 +1153,7 @@ export class WalletWorkflow {
       // run whose rows could not be changed ends here too (its retained
       // interruption stays the recorded cause).
       this.assertWalletAvailable(run);
-      await verifyTransactionSignature(bytes, response.signature, { address: request.account,
-        ...(this.options.signatureClient ? { client: this.options.signatureClient } : {}) });
+      await verifyWalletSignature(bytes, response.signature, request.account, this.options.signatureClient);
       // The verified fact is stored now, before the network and session
       // checks, so their outcome cannot remove it. An attempt that already
       // ended, or reached its deadline during verification, records nothing.

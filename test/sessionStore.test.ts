@@ -28,7 +28,7 @@ import {
   SessionStoreError,
   type InMemorySessionStoreOptions
 } from "../src/core/session/sessionStore.js";
-import { InMemoryLocalTransactionMaterialStore } from "../src/core/session/transactionMaterialStore.js";
+import { InMemoryLocalTransactionMaterialStore, verifyLocalTransactionMaterialArtifacts } from "../src/core/session/transactionMaterialStore.js";
 import Database from "better-sqlite3";
 import {
   configureDatabase,
@@ -284,8 +284,9 @@ async function testReviewTimeSimulationEvidence(input: {
     expectedChainIdentifier: "mainnet-chain"
   });
   const outcome = await producer({
-    transactionMaterial: input.materialHandle,
-    transactionMaterialDigest: input.digest,
+    verifiedMaterial: await verifyLocalTransactionMaterialArtifacts({
+      materialStore: input.materialStore, transactionMaterial: input.materialHandle, transactionMaterialDigest: input.digest, now: input.simulatedAt
+    }),
     now: input.simulatedAt
   });
   if (outcome.status !== "completed") {

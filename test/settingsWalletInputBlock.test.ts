@@ -76,7 +76,7 @@ it.each(["connect", "disconnect_connected", "disconnect_failed", "prepare_review
             const bytes = w.run(() => w.activity.createTransactionMaterialStore().getTransactionMaterial(material.transactionMaterial, w.now())!.transactionBytes);
             const signed = await w.accountKey.signTransaction(bytes);
             expect(await Transaction.from(bytes).getDigest()).toBe(admitted.request.transactionDigest);
-            await verifyTransactionSignature(bytes, signed.signature, { address: w.account });
+            await verifyTransactionSignature(bytes, signed.signature, { offline: true, address: w.account });
             // The proof carries the revisions the current run actually observed;
             // admission looks the session up again itself.
             const topic = w.run(() => w.records.connection(connection.connectionId)!.topic!);

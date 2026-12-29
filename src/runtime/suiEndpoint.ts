@@ -1,11 +1,11 @@
-import { SuiGrpcClient } from "@mysten/sui/grpc";
+import type { SuiGrpcClient } from "@mysten/sui/grpc";
 import { SuiGraphQLClient } from "@mysten/sui/graphql";
 import {
   SUI_MAINNET_CHAIN_IDENTIFIER,
   MAX_SUI_GRAPHQL_URL_LENGTH,
   MAX_SUI_GRPC_URL_LENGTH,
   SuiEndpointError,
-  withRpcDeadline, isEndpointAccessDenied, transportObservingFetch,
+  withRpcDeadline, isEndpointAccessDenied, createMainnetGrpcClient,
   parseGraphqlUrl,
   parseGrpcUrl
 } from "../core/suiEndpoint.js";
@@ -13,7 +13,7 @@ export { MAX_SUI_GRAPHQL_URL_LENGTH, MAX_SUI_GRPC_URL_LENGTH, SuiEndpointError, 
 export type { SuiEndpointErrorKind } from "../core/suiEndpoint.js";
 
 export { SUI_MAINNET_CHAIN_IDENTIFIER };
-export const DEFAULT_SUI_GRPC_URL = "https://fullnode.mainnet.sui.io:443";
+export { DEFAULT_SUI_GRPC_URL } from "../core/suiEndpoint.js";
 export const DEFAULT_SUI_GRAPHQL_URL = "https://graphql.mainnet.sui.io/graphql";
 export const DEFAULT_SUI_GRPC_ENDPOINT_VERIFY_TIMEOUT_MS = 10_000;
 export const DEFAULT_SUI_GRAPHQL_ENDPOINT_VERIFY_TIMEOUT_MS = 10_000;
@@ -49,12 +49,7 @@ export async function verifyMainnetGrpcEndpoint(
   const url = parseGrpcUrl(input.url);
   const expectedChainIdentifier = input.expectedChainIdentifier ?? SUI_MAINNET_CHAIN_IDENTIFIER;
   const timeoutMs = input.timeoutMs ?? DEFAULT_SUI_GRPC_ENDPOINT_VERIFY_TIMEOUT_MS;
-  const client = new SuiGrpcClient({
-    baseUrl: url,
-    network: "mainnet",
-    // Records confirmed HTTP status and body-receive interruptions per call signal.
-    fetch: transportObservingFetch()
-  });
+  const client = createMainnetGrpcClient(url);
 
   try {
     const chainIdentifier = await withRpcDeadline(timeoutMs, async signal => {

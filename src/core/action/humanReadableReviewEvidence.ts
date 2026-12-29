@@ -13,9 +13,8 @@ import {
   parseSuiAddress,
   suiTransactionDigestSchema
 } from "../suiAddress.js";
-import type {
-  LocalTransactionMaterialDigestCommitment,
-  LocalTransactionMaterialHandle
+import {
+  sameMaterialIdentity, assertTransactionEvidenceBinding, type LocalTransactionMaterialDigestCommitment, type LocalTransactionMaterialHandle
 } from "../session/transactionMaterialStore.js";
 
 export const HUMAN_READABLE_REVIEW_EVIDENCE_VERSION =
@@ -133,45 +132,12 @@ export function verifyHumanReadableReviewEvidence(input: {
   now?: Date | undefined;
 }): HumanReadableReviewEvidence {
   const evidence = parseHumanReadableReviewEvidence(input.evidence);
-  const now = input.now ?? new Date();
-  const nowMs = now.getTime();
-  if (!Number.isFinite(nowMs)) {
-    throw new Error("now must be a valid Date");
-  }
-
-  if (
-    evidence.materialId !== input.transactionMaterial.materialId ||
-    evidence.reviewSessionId !== input.transactionMaterial.reviewSessionId ||
-    evidence.planId !== input.transactionMaterial.planId ||
-    evidence.account !== input.transactionMaterial.account ||
-    evidence.expiresAt !== input.transactionMaterial.expiresAt ||
-    evidence.transactionDigest !== input.transactionMaterialDigest.transactionDigest
-  ) {
-    throw new Error("human-readable review evidence must match material and digest identity");
-  }
-
-  if (
-    input.transactionMaterialDigest.materialId !== input.transactionMaterial.materialId ||
-    input.transactionMaterialDigest.reviewSessionId !== input.transactionMaterial.reviewSessionId ||
-    input.transactionMaterialDigest.planId !== input.transactionMaterial.planId ||
-    input.transactionMaterialDigest.account !== input.transactionMaterial.account ||
-    input.transactionMaterialDigest.expiresAt !== input.transactionMaterial.expiresAt
-  ) {
+  if (!sameMaterialIdentity(input.transactionMaterial, input.transactionMaterialDigest)) {
     throw new Error("transaction material digest must match material identity before human review evidence is accepted");
   }
-
+  assertTransactionEvidenceBinding(input, evidence, evidence.derivedAt, input.now ?? new Date(), "human-readable review");
   assertHumanReadableReviewConnectedAccount(evidence);
   assertHumanReadableReviewEvidenceSources(evidence);
-
-  const materialCreatedAtMs = Date.parse(input.transactionMaterial.createdAt);
-  const derivedAtMs = Date.parse(evidence.derivedAt);
-  const expiresAtMs = Date.parse(evidence.expiresAt);
-  if (derivedAtMs < materialCreatedAtMs || derivedAtMs > nowMs || derivedAtMs >= expiresAtMs) {
-    throw new Error("human-readable review derivedAt must be between material creation, now, and material expiry");
-  }
-  if (expiresAtMs <= nowMs) {
-    throw new Error("human-readable review evidence must not be expired");
-  }
 
   adapterHumanReadableReviewSchema.parse({
     fields: evidence.fields,

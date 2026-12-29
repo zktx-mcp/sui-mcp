@@ -1,4 +1,5 @@
-import { GrpcTypes, SuiGrpcClient } from "@mysten/sui/grpc";
+import { GrpcTypes } from "@mysten/sui/grpc";
+import { createMainnetGrpcClient } from "../src/core/suiEndpoint.js";
 import { describe, expect, it } from "vitest";
 import { mainnetCoins, mainnetPools } from "@mysten/deepbook-v3";
 import { SUI_TYPE_ARG, normalizeSuiAddress, normalizeStructTag } from "@mysten/sui/utils";
@@ -22,7 +23,7 @@ const sharedIds = [normalizeSuiAddress("0x6"), ...Object.values(mainnetPools).ma
 // HTTP response is controlled here. The build-time resolver sends no per-call
 // abort signal, so no transport fact is recorded for it.
 async function transportError(response: () => Response): Promise<unknown> {
-  const source = new SuiGrpcClient({ network: "mainnet", baseUrl: "https://node.example.invalid", fetch: async () => response() });
+  const source = createMainnetGrpcClient("https://node.example.invalid", async () => response());
   return source.transactionExecutionService.simulateTransaction(GrpcTypes.SimulateTransactionRequest.create({}))
     .then(() => { throw new Error("Expected a transport failure"); }, (error: unknown) => error);
 }
@@ -34,7 +35,7 @@ const failedWithoutText = (): Response => { throw new TypeError(""); };
 
 // The same failure for a different real method of the pinned client.
 async function otherMethodError(response: () => Response): Promise<unknown> {
-  const source = new SuiGrpcClient({ network: "mainnet", baseUrl: "https://node.example.invalid", fetch: async () => response() });
+  const source = createMainnetGrpcClient("https://node.example.invalid", async () => response());
   return source.ledgerService.getServiceInfo({})
     .then(() => { throw new Error("Expected a transport failure"); }, (error: unknown) => error);
 }
@@ -49,9 +50,9 @@ describe("supported adapter builds use real SDK intents and gRPC resolution", ()
   it("produces transport errors without text that keep their own call identity", async () => {
     // Preconditions of the unwrapped case below: the SDK wraps only errors with
     // text, so this one reaches the build outcome as thrown, naming its call.
-    expect(await transportError(failedWithoutText)).toMatchObject({ message: "", code: "INTERNAL",
+    expect(await transportError(failedWithoutText)).toMatchObject({ message: "", code: "UNAVAILABLE",
       serviceName: "sui.rpc.v2.TransactionExecutionService", methodName: "SimulateTransaction" });
-    expect(await otherMethodError(failedWithoutText)).toMatchObject({ message: "", code: "INTERNAL",
+    expect(await otherMethodError(failedWithoutText)).toMatchObject({ message: "", code: "UNAVAILABLE",
       serviceName: "sui.rpc.v2.LedgerService", methodName: "GetServiceInfo" });
     // A status without grpc-message still has text (its code name), so the SDK wraps it.
     const statusOnly = await transportError(() => new Response("", { status: 200,
@@ -90,7 +91,7 @@ describe("supported adapter builds use real SDK intents and gRPC resolution", ()
     // The same transport failure on a different method (a balance read the
     // resolver may also make) is not the simulation call and is not classified.
     { label: "balance read unavailable", buildError: () => (async () => {
-        const source = new SuiGrpcClient({ network: "mainnet", baseUrl: "https://node.example.invalid", fetch: async () => { throw new TypeError(""); } });
+        const source = createMainnetGrpcClient("https://node.example.invalid", async () => failedWithoutText());
         return source.stateService.getBalance({}).then(() => { throw new Error("Expected a transport failure"); }, (error: unknown) => error);
       })(),
       status: "blocked", reason: "object_resolution_failed", message: unclassified },
@@ -99,10 +100,11 @@ describe("supported adapter builds use real SDK intents and gRPC resolution", ()
       status: "blocked", reason: "object_resolution_failed", message: unclassified },
     // Without text the SDK rethrows the call's own error unwrapped. Its service
     // and method identify the build-time simulation call, so its code reaches
-    // the shared rule; INTERNAL alone, with no transport fact for this call,
-    // establishes no transport failure.
+    // the shared rule. With no transport fact for this call, only the SDK
+    // code is available.
     { label: "build simulation error without text", buildError: () => transportError(failedWithoutText),
-      status: "blocked", reason: "object_resolution_failed", message: unclassified }
+      status: "refresh_required", reason: "simulation_transient_failure",
+      message: "The build-time Sui simulation did not return a result. The call ended with the code UNAVAILABLE. This may clear on a later attempt. Nothing was signed or submitted." }
   ] satisfies BuildCase[]) as BuildCase[])("handles $label without inferring the cause from error text", async ({ kind, command, details, buildError, status, reason, message }) => {
     const client = createDeepbookBuildClient({ expectedChainIdentifier: BUILD_CHAIN,
       ...(buildError ? { buildError: await buildError() as Error } : {}),
@@ -140,10 +142,10 @@ describe("supported adapter builds use real SDK intents and gRPC resolution", ()
       objectSource: { getObject: async ({ objectId }) => {
         if (!sharedIds.includes(objectId)) throw new Error("Unexpected object from adapter build");
         return { object: { objectId, type: "0x2::clock::Clock", owner: { $kind: "Shared", Shared: { initialSharedVersion: "1" } }, version: "900", digest: "5".repeat(44) } };
-      } } })({ materialHandle: built.evidence, materialDigest: digest.evidence, now });
+      } } })({ verifiedMaterial: digest.evidence, now });
     expect(owned.status).toBe("completed");
     const simulation = await createReviewTimeSimulationProducer({ ...options, client: createSuccessfulReviewTimeSimulationClient(account) })({
-      transactionMaterial: built.evidence, transactionMaterialDigest: digest.evidence, now });
+      verifiedMaterial: digest.evidence, now });
     expect(simulation.status).toBe("completed");
   });
 });

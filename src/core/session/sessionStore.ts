@@ -3,7 +3,7 @@ import { safeErrorDiagnostic } from "../errorDiagnostic.js";
 import { canTransitionReview, reviewStatusAfterBinding } from "./reviewTransitions.js";
 import type { FirstReviewCard } from "../activity/activityStore.js";
 import { ZodError } from "zod";
-import { decideReviewEvaluation, needsReviewMaterial, type ReviewEvaluationCandidate, type ValidatedReviewMaterial } from "./reviewValidity.js";
+import { decideReviewEvaluation, hasMaterialDerivedFields, needsReviewMaterial, type ReviewEvaluationCandidate, type ValidatedReviewMaterial } from "./reviewValidity.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type {
@@ -695,7 +695,7 @@ export class LocalSessionStore implements SessionStore {
     now: Date
   ): Promise<{ artifacts: PrivateReviewArtifacts; transactionBytes: Uint8Array } | undefined> {
     if (!privateArtifacts) {
-      if (state.humanReadableReview || state.simulation) {
+      if (hasMaterialDerivedFields(state)) {
         throw new SessionStoreError(
           "session_mismatch",
           `Review private-derived state requires matching private evidence: ${reviewSessionId}`
@@ -744,8 +744,6 @@ export class LocalSessionStore implements SessionStore {
     try {
     const transactionObjectOwnership = privateArtifacts.transactionObjectOwnership
       ? verifyTransactionObjectOwnershipEvidence({
-          transactionMaterial: parsed.transactionMaterial,
-          transactionMaterialDigest: parsed.transactionMaterialDigest,
           evidence: privateArtifacts.transactionObjectOwnership,
           verifiedMaterial: parsed,
           now
@@ -781,8 +779,6 @@ export class LocalSessionStore implements SessionStore {
       : undefined;
     const reviewTimeSimulation = privateArtifacts.reviewTimeSimulation
       ? verifyReviewTimeSimulationEvidence({
-          transactionMaterial: parsed.transactionMaterial,
-          transactionMaterialDigest: parsed.transactionMaterialDigest,
           evidence: privateArtifacts.reviewTimeSimulation,
           verifiedMaterial: parsed,
           now

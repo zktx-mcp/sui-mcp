@@ -1,6 +1,6 @@
 import { bcs } from "@mysten/sui/bcs";
 import { GrpcTypes } from "@mysten/sui/grpc";
-import type { SuiClientTypes } from "@mysten/sui/client";
+import { parseTransactionBcs, type SuiClientTypes } from "@mysten/sui/client";
 import { Transaction } from "@mysten/sui/transactions";
 import type {
   ReviewTimeSimulationClient
@@ -33,10 +33,9 @@ export function createSuccessfulReviewTimeSimulationClient(
         }
         const transaction = Transaction.from(transactionBytes);
         const digest = await transaction.getDigest();
-        const transactionData = transaction.getData() as SuiClientTypes.TransactionData;
-        const gasObjectId = sourceEffects.gasObjectId === undefined ? transactionData.gasData.payment?.[0]?.objectId : sourceEffects.gasObjectId;
+        const data = parseTransactionBcs(transactionBytes);
+        const gasObjectId = sourceEffects.gasObjectId === undefined ? data.gasData.payment[0]?.objectId : sourceEffects.gasObjectId;
         const gasObjectType = "0x2::coin::Coin<0x2::sui::SUI>";
-        const data = transaction.getData();
         const swap = data.commands.map((c) => c.MoveCall).find((c) => c && ["swap_exact_quote_for_base","swap_exact_base_for_quote"].includes(c.function));
         const mockChanges = [{ address: account, coinType: "0x2::sui::SUI", amount: swap ? "-130" : "-1000" }];
         const minArg = swap?.arguments[3];
@@ -49,6 +48,7 @@ export function createSuccessfulReviewTimeSimulationClient(
           $kind: "Transaction",
           Transaction: {
             digest,
+            sender: data.sender,
             signatures: [],
             epoch: "1",
             timestampMs: null, checkpoint: null,
@@ -88,7 +88,7 @@ export function createSuccessfulReviewTimeSimulationClient(
             },
             events: undefined,
             objectTypes: gasObjectId ? { [gasObjectId]: gasObjectType } : {},
-            transaction: transactionData,
+            transaction: data,
             bcs: undefined
           },
           commandResults: undefined,
@@ -114,11 +114,12 @@ export function createFailedReviewTimeSimulationClient(
         }
         const transaction = Transaction.from(transactionBytes);
         const digest = await transaction.getDigest();
-        const transactionData = transaction.getData() as SuiClientTypes.TransactionData;
+        const transactionData = parseTransactionBcs(transactionBytes);
         return {
           $kind: "FailedTransaction",
           FailedTransaction: {
             digest,
+            sender: transactionData.sender,
             signatures: [],
             epoch: "1",
             timestampMs: null, checkpoint: null,

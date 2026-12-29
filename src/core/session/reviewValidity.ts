@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { REVIEW_MATERIAL_DERIVED_FIELDS, type ReviewSession } from "../action/types.js";
+import { REVIEW_MATERIAL_DERIVED_FIELDS, type ReviewSession, type ReviewState } from "../action/types.js";
 import type { EventLogRecord } from "../eventlog/sink.js";
 import type { PrivateReviewArtifacts } from "./privateReviewArtifacts.js";
 import { sameHandle, type LocalTransactionMaterialHandle, type LocalTransactionMaterialDigestCommitment,
@@ -22,9 +22,13 @@ export type ReviewEvaluationCandidate = {
 };
 export type ReviewEvaluation = { session: ReviewSession; events: EventLogRecord[] };
 
+export function hasMaterialDerivedFields(state: ReviewState): boolean {
+  return REVIEW_MATERIAL_DERIVED_FIELDS.some(field => state[field] !== undefined);
+}
+
 export function needsReviewMaterial(session: ReviewSession, admitted: boolean): boolean {
   return !admitted && !session.preparationId && session.status !== "expired" &&
-    !!session.reviewState && REVIEW_MATERIAL_DERIVED_FIELDS.some((field) => session.reviewState![field] !== undefined);
+    !!session.reviewState && hasMaterialDerivedFields(session.reviewState);
 }
 
 export function invalidateReviewEvidence(session: ReviewSession, now: Date): ReviewSession {

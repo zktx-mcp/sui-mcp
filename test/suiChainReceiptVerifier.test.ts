@@ -9,6 +9,7 @@ import {
 import { SUI_CHAIN_RECEIPT_REQUIRED_INCLUDE } from "../src/core/action/suiChainReceiptEvidence.js";
 import { publicReceiptEvidence } from "../src/core/action/suiChainReceiptMapping.js";
 import { failedSaleTransaction, guardedSaleFixture, sdkTransactionResult } from "./fixtures/transactionMaterial.js";
+import { programmableBody } from "./fixtures/chainReceipt.js";
 
 type ChainReceiptInclude = {
   transaction: true;
@@ -76,6 +77,7 @@ function createThrowingClient(error: unknown): FixtureClient {
 function transactionFixture(overrides: Partial<SuiClientTypes.Transaction<ChainReceiptInclude>> = {}) {
   const base = {
     digest,
+    sender: account,
     signatures: ["wallet-signature-not-stored"],
     epoch: "42",
     timestampMs: null, checkpoint: null,
@@ -130,24 +132,13 @@ function transactionFixture(overrides: Partial<SuiClientTypes.Transaction<ChainR
         owner: account,
         payment: []
       },
-      inputs: [],
-      commands: [
-        {
-          MoveCall: {
-            package: packageId,
-            module: "pool",
-            function: "swap",
-            typeArguments: [],
-            arguments: []
-          }
-        },
-        {
-          TransferObjects: {
-            objects: [],
-            address: { Input: 0 }
-          }
-        }
-      ]
+      ...programmableBody({
+        inputs: [],
+        commands: [
+          { $kind: "MoveCall", MoveCall: { package: packageId, module: "pool", function: "swap", typeArguments: [], arguments: [] } },
+          { $kind: "TransferObjects", TransferObjects: { objects: [], address: { $kind: "Input", Input: 0 } } }
+        ]
+      })
     },
     bcs: undefined
   } satisfies SuiClientTypes.Transaction<ChainReceiptInclude>;
@@ -445,11 +436,12 @@ describe("Sui chain receipt verifier", () => {
     expect(result.message).toMatch(/reviewed transaction digest/i);
   });
 
-  it("fails verification when the sender does not match the reviewed account", async () => {
+  it.each(["different signer", "conflicting senders"])("fails receipt verification for %s", async variant => {
     const client = createClient(transactionFixture({
+      sender: otherAccount,
       transaction: {
         ...transactionFixture().transaction,
-        sender: otherAccount
+        sender: variant === "different signer" ? otherAccount : account
       }
     }));
 

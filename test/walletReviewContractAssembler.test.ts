@@ -11,7 +11,7 @@ import type { ActionPlan } from "../src/core/action/types.js";
 import {
   assembleTransactionReviewData
 } from "../src/core/action/walletReviewContractAssembler.js";
-import { InMemoryLocalTransactionMaterialStore } from "../src/core/session/transactionMaterialStore.js";
+import { InMemoryLocalTransactionMaterialStore, verifyLocalTransactionMaterialArtifacts } from "../src/core/session/transactionMaterialStore.js";
 import { deepbookDisplayQuote } from "./fixtures/deepbookQuote.js";
 import { createTestSwapHumanReadableReviewEvidence } from "./fixtures/humanReadableReview.js";
 import { createSuccessfulReviewTimeSimulationClient } from "./fixtures/reviewTimeSimulation.js";
@@ -164,8 +164,9 @@ async function buildAssemblyArtifacts(options: { gasObjectType?: string | undefi
     expectedChainIdentifier: "mainnet-chain"
   });
   const outcome = await producer({
-    transactionMaterial: handle,
-    transactionMaterialDigest: digest,
+    verifiedMaterial: await verifyLocalTransactionMaterialArtifacts({
+      materialStore, transactionMaterial: handle, transactionMaterialDigest: digest, now: simulatedAt
+    }),
     now: simulatedAt
   });
   if (outcome.status !== "completed") {

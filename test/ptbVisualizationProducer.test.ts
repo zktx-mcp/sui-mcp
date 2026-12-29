@@ -1,7 +1,7 @@
 import { mainnetPackageIds } from "@mysten/deepbook-v3";
 import { describe, expect, it } from "vitest";
 import { producePtbVisualizationArtifact } from "../src/core/action/ptbVisualizationProducer.js";
-import { InMemoryLocalTransactionMaterialStore } from "../src/core/session/transactionMaterialStore.js";
+import { InMemoryLocalTransactionMaterialStore, verifyLocalTransactionMaterialArtifacts } from "../src/core/session/transactionMaterialStore.js";
 import { recordTestTransactionMaterial } from "./fixtures/transactionMaterial.js";
 
 const walletAccount = `0x${"a".repeat(64)}`;
@@ -19,24 +19,24 @@ async function recordMaterial(includeSharedObject: boolean) {
     expiresAt: new Date("2026-06-06T00:30:00.000Z"),
     includeSharedObject
   });
-  return { materialStore, handle, digest };
+  const verifiedMaterial = await verifyLocalTransactionMaterialArtifacts({ materialStore, transactionMaterial: handle, transactionMaterialDigest: digest, now: renderedAt });
+  return { materialStore, verifiedMaterial };
 }
 
 describe("producePtbVisualizationArtifact", () => {
   it("renders a commitment-bound Mermaid flowchart artifact without executable material", async () => {
-    const { materialStore, handle, digest } = await recordMaterial(true);
+    const { materialStore, verifiedMaterial } = await recordMaterial(true);
     const outcome = await producePtbVisualizationArtifact({
       materialStore,
-      transactionMaterial: handle,
-      transactionMaterialDigest: digest,
+      verifiedMaterial,
       adapterId: "deepbook-swap",
-      planId: "plan_1",
       now: renderedAt
     });
 
     if (outcome.status !== "rendered") {
       throw new Error(`expected rendered artifact, got: ${JSON.stringify(outcome)}`);
     }
+    expect(outcome.artifact.source.planId).toBe("plan_1");
     expect(outcome.artifact.mermaid.diagramType).toBe("flowchart");
     expect(outcome.artifact.mermaid.text).toContain("flowchart");
     expect(outcome.artifact.source.renderer?.packageName).toBe("@zktx.io/ptb-model");
@@ -46,7 +46,7 @@ describe("producePtbVisualizationArtifact", () => {
     const serialized = JSON.stringify(outcome.artifact);
     expect(serialized).not.toContain("transactionBytes");
     expect(serialized).not.toContain("txmat_");
-    expect(serialized).not.toContain(digest.transactionDigest);
+    expect(serialized).not.toContain(verifiedMaterial.transactionMaterialDigest.transactionDigest);
   });
 
   it("emits a named graph and keeps the raw-address graph for a registered package", async () => {
@@ -62,12 +62,10 @@ describe("producePtbVisualizationArtifact", () => {
       moveCallTarget: `${deepbookPackage}::pool::swap_exact_base_for_quote`
     });
 
+    const verifiedMaterial = await verifyLocalTransactionMaterialArtifacts({ materialStore, transactionMaterial: handle, transactionMaterialDigest: digest, now: renderedAt });
     const outcome = await producePtbVisualizationArtifact({
-      materialStore,
-      transactionMaterial: handle,
-      transactionMaterialDigest: digest,
+      materialStore, verifiedMaterial,
       adapterId: "deepbook-swap",
-      planId: "plan_named",
       now: renderedAt
     });
 
@@ -85,29 +83,29 @@ describe("producePtbVisualizationArtifact", () => {
   });
 
   it("declines when the stored bytes do not match the bound commitment", async () => {
-    const { materialStore, handle } = await recordMaterial(true);
+    const { verifiedMaterial } = await recordMaterial(true);
     const foreign = await recordMaterial(false);
     const outcome = await producePtbVisualizationArtifact({
-      materialStore,
-      transactionMaterial: handle,
-      transactionMaterialDigest: foreign.digest,
+      materialStore: { getTransactionMaterial: () => ({
+        ...verifiedMaterial.transactionMaterial, transactionBytes: foreign.verifiedMaterial.transactionBytes
+      }) },
+      verifiedMaterial,
       adapterId: "deepbook-swap",
       now: renderedAt
     });
 
     expect(outcome.status).toBe("declined");
     if (outcome.status === "declined") {
-      expect(outcome.reason).toContain("do not match the bound transaction material commitment");
+      expect(outcome.reason).toContain("unavailable");
     }
   });
 
   it("declines when the material handle is unknown to the store", async () => {
-    const { handle, digest } = await recordMaterial(true);
+    const { verifiedMaterial } = await recordMaterial(true);
     const emptyStore = new InMemoryLocalTransactionMaterialStore();
     const outcome = await producePtbVisualizationArtifact({
       materialStore: emptyStore,
-      transactionMaterial: handle,
-      transactionMaterialDigest: digest,
+      verifiedMaterial,
       adapterId: "deepbook-swap",
       now: renderedAt
     });

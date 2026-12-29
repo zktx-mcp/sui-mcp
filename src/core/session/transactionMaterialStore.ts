@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Transaction } from "@mysten/sui/transactions";
+import { Transaction, TransactionDataBuilder, type TransactionData } from "@mysten/sui/transactions";
 import { z } from "zod";
 import type { UnknownRecord } from "../action/types.js";
 import {
@@ -132,61 +132,106 @@ function parseLocalTransactionMaterialArtifacts(
     throw new LocalTransactionMaterialStoreError("transaction material digest must be computed before material expiry");
   }
   if (
-    transactionMaterialDigest.materialId !== transactionMaterial.materialId ||
-    transactionMaterialDigest.reviewSessionId !== transactionMaterial.reviewSessionId ||
-    transactionMaterialDigest.planId !== transactionMaterial.planId ||
-    transactionMaterialDigest.account !== transactionMaterial.account ||
+    !sameMaterialIdentity(transactionMaterial, transactionMaterialDigest) ||
     transactionMaterialDigest.kind !== transactionMaterial.kind ||
-    transactionMaterialDigest.source !== transactionMaterial.source ||
-    transactionMaterialDigest.expiresAt !== transactionMaterial.expiresAt
+    transactionMaterialDigest.source !== transactionMaterial.source
   ) {
     throw new LocalTransactionMaterialStoreError("transaction material digest must match the material handle");
   }
   return { transactionMaterial, transactionMaterialDigest };
 }
 
-export async function verifyLocalTransactionMaterialArtifacts(
-  value: {
-    materialStore: Pick<LocalTransactionMaterialStore, "getTransactionMaterial">;
-    transactionMaterial: LocalTransactionMaterialHandle;
-    transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
-    now?: Date | undefined;
-  }
-): Promise<{
+// A single preparation or a fresh inspection of stored evidence. Only the
+// handle and commitment belong in PrivateReviewArtifacts.
+export type VerifiedTransactionMaterial = {
   transactionMaterial: LocalTransactionMaterialHandle;
   transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
   transactionBytes: Uint8Array;
-  transactionData: ReturnType<Transaction["getData"]>;
-}> {
-  const now = value.now ?? new Date();
-  const parsed = parseLocalTransactionMaterialArtifacts(
-    {
-      transactionMaterial: value.transactionMaterial,
-      transactionMaterialDigest: value.transactionMaterialDigest
-    },
-    now
-  );
-  const material = value.materialStore.getTransactionMaterial(parsed.transactionMaterial, now);
-  if (!material) {
-    throw new LocalTransactionMaterialStoreError("transaction material is unavailable", "unavailable");
-  }
+  transactionData: TransactionData;
+};
 
-  let transactionDigest: string, transaction: Transaction;
+// Transaction.getDigest() hashes a rebuild. Check that the SDK accepts this
+// wallet PTB (including restricted calls) and that nothing changes or is lost
+// before computing the digest of the actual bytes.
+export async function readWalletTransaction(bytes: Uint8Array) {
+  const transaction = Transaction.from(bytes);
+  const rebuilt = await transaction.build();
+  if (!Buffer.from(rebuilt).equals(bytes)) throw new Error("Wallet transaction bytes differ from the decoded transaction");
+  return { transactionDigest: TransactionDataBuilder.getDigestFromBytes(bytes), transactionData: transaction.getData() };
+}
+
+type MaterialReader = Pick<LocalTransactionMaterialStore, "getTransactionMaterial">;
+
+async function readStoredTransaction(store: MaterialReader, handle: LocalTransactionMaterialHandle, now: Date) {
+  const material = store.getTransactionMaterial(handle, now);
+  if (!material) throw new LocalTransactionMaterialStoreError("transaction material is unavailable", "unavailable");
+  const { transactionBytes } = material;
   try {
-    transaction = Transaction.from(material.transactionBytes);
-    transactionDigest = await transaction.getDigest();
+    return { transactionBytes, ...await readWalletTransaction(transactionBytes) };
   } catch {
     throw new LocalTransactionMaterialStoreError("transaction material bytes cannot produce a Sui transaction digest");
   }
-  const parsedDigest = suiTransactionDigestSchema.safeParse(transactionDigest);
-  if (!parsedDigest.success) {
-    throw new LocalTransactionMaterialStoreError("computed transaction digest is invalid");
-  }
-  if (parsedDigest.data !== parsed.transactionMaterialDigest.transactionDigest) {
+}
+
+export async function commitLocalTransactionMaterial(
+  store: MaterialReader, handle: LocalTransactionMaterialHandle, now: Date
+): Promise<VerifiedTransactionMaterial> {
+  const { transactionDigest, ...reading } = await readStoredTransaction(store, handle, now);
+  const { materialId, reviewSessionId, planId, account, kind, source, expiresAt } = handle;
+  const parsed = parseLocalTransactionMaterialArtifacts({
+    transactionMaterial: handle,
+    transactionMaterialDigest: {
+      materialId, reviewSessionId, planId, account, kind, source, expiresAt,
+      digestKind: "sui_transaction_digest", transactionDigest, computedAt: now.toISOString()
+    }
+  }, now);
+  return { ...parsed, ...reading };
+}
+
+export async function verifyLocalTransactionMaterialArtifacts(value: {
+  materialStore: MaterialReader;
+  transactionMaterial: LocalTransactionMaterialHandle;
+  transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
+  now?: Date | undefined;
+}): Promise<VerifiedTransactionMaterial> {
+  const now = value.now ?? new Date();
+  const parsed = parseLocalTransactionMaterialArtifacts(value, now);
+  const { transactionDigest, ...reading } = await readStoredTransaction(value.materialStore, parsed.transactionMaterial, now);
+  if (transactionDigest !== parsed.transactionMaterialDigest.transactionDigest) {
     throw new LocalTransactionMaterialStoreError("transaction material digest does not match stored transaction bytes");
   }
+  return { ...parsed, ...reading };
+}
 
-  return { ...parsed, transactionData: transaction.getData(), transactionBytes: new Uint8Array(material.transactionBytes) };
+// The store checks handle identity and expiration. A changed BLOB under
+// the same handle also invalidates this preparation, without another decode.
+export function isCurrentTransactionMaterial(store: MaterialReader, verified: VerifiedTransactionMaterial, now: Date): boolean {
+  const stored = store.getTransactionMaterial(verified.transactionMaterial, now);
+  return !!stored && Buffer.from(verified.transactionBytes).equals(stored.transactionBytes);
+}
+
+// Quote and review evidence share these fields. Only evidence derived from
+// the committed transaction also has to match its digest and creation time.
+type MaterialIdentity = Pick<LocalTransactionMaterialHandle, "materialId" | "reviewSessionId" | "planId" | "account" | "expiresAt">;
+
+export function sameMaterialIdentity(handle: LocalTransactionMaterialHandle, other: MaterialIdentity): boolean {
+  return handle.materialId === other.materialId && handle.reviewSessionId === other.reviewSessionId &&
+    handle.planId === other.planId && handle.account === other.account && handle.expiresAt === other.expiresAt;
+}
+
+export function assertTransactionEvidenceBinding(
+  { transactionMaterial, transactionMaterialDigest }: Pick<VerifiedTransactionMaterial, "transactionMaterial" | "transactionMaterialDigest">,
+  evidence: MaterialIdentity & { transactionDigest: string }, observedAt: string, now: Date, subject: string
+): void {
+  if (!sameMaterialIdentity(transactionMaterial, evidence) || evidence.transactionDigest !== transactionMaterialDigest.transactionDigest) {
+    throw new Error(`${subject} evidence must match material and digest identity`);
+  }
+  const nowMs = now.getTime(), observed = Date.parse(observedAt), expires = Date.parse(transactionMaterial.expiresAt);
+  if (!Number.isFinite(nowMs)) throw new Error("now must be a valid Date");
+  if (observed < Date.parse(transactionMaterial.createdAt) || observed > nowMs || observed >= expires) {
+    throw new Error(`${subject} observation must be between material creation, now, and material expiry`);
+  }
+  if (expires <= nowMs) throw new Error(`${subject} evidence must not be expired`);
 }
 
 export type StoreLocalTransactionMaterialInput = {
@@ -347,14 +392,8 @@ export function sameHandle(
   record: LocalTransactionMaterialHandle,
   handle: LocalTransactionMaterialHandle
 ): boolean {
-  return record.materialId === handle.materialId &&
-    record.reviewSessionId === handle.reviewSessionId &&
-    record.planId === handle.planId &&
-    record.account === handle.account &&
-    record.kind === handle.kind &&
-    record.source === handle.source &&
-    record.createdAt === handle.createdAt &&
-    record.expiresAt === handle.expiresAt;
+  return sameMaterialIdentity(handle, record) && record.kind === handle.kind &&
+    record.source === handle.source && record.createdAt === handle.createdAt;
 }
 
 function cloneBytes(bytes: Uint8Array): Uint8Array {

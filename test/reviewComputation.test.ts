@@ -1,3 +1,4 @@
+import { createDeepbookSwapTransactionMaterialDigestProducer } from "../src/adapters/deepbook/deepbookTransactionMaterialProducer.js";
 import { fixtureObjectReference, isFixtureSharedObject } from "./fixtures/transactionMaterial.js";
 import { describe, expect, it } from "vitest";
 import type { ActionPlan } from "../src/core/action/types.js";
@@ -329,24 +330,7 @@ describe("review computation", () => {
             ]
           };
         },
-        deepbookTransactionMaterialDigestProducer: async () => {
-          if (!materialDigest) {
-            throw new Error("test material digest was not produced");
-          }
-          return {
-            status: "completed",
-            evidence: materialDigest,
-            checks: [
-              {
-                id: "deepbook_transaction_material_digest_commitment",
-                label: "Transaction material digest",
-                status: "pass",
-                message: "Digest commitment was derived from the stored material.",
-                source: "adapter"
-              }
-            ]
-          };
-        }
+        deepbookTransactionMaterialDigestProducer: createDeepbookSwapTransactionMaterialDigestProducer({ materialStore })
       })
     );
     if (!materialDigest) {
@@ -389,7 +373,6 @@ describe("review computation", () => {
 
   it("advances object ownership only through verified stored material and object reads", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    let materialDigest: Awaited<ReturnType<typeof recordTestTransactionMaterial>>["digest"] | undefined;
     const computed = await computeReviewStateWithPrivateArtifacts(
       {
         reviewSessionId: "review_1",
@@ -411,7 +394,6 @@ describe("review computation", () => {
             expiresAt: new Date("2026-05-15T00:00:30.000Z"),
             includeSharedObject: true
           });
-          materialDigest = material.digest;
           return {
             status: "completed",
             evidence: material.handle,
@@ -426,24 +408,7 @@ describe("review computation", () => {
             ]
           };
         },
-        deepbookTransactionMaterialDigestProducer: async () => {
-          if (!materialDigest) {
-            throw new Error("test material digest was not produced");
-          }
-          return {
-            status: "completed",
-            evidence: materialDigest,
-            checks: [
-              {
-                id: "deepbook_transaction_material_digest_commitment",
-                label: "Transaction material digest",
-                status: "pass",
-                message: "Digest commitment was derived from the stored material.",
-                source: "adapter"
-              }
-            ]
-          };
-        },
+        deepbookTransactionMaterialDigestProducer: createDeepbookSwapTransactionMaterialDigestProducer({ materialStore }),
         transactionObjectOwnershipProducer: createTransactionObjectOwnershipProducer({
           materialStore,
           objectSource: {
@@ -534,7 +499,6 @@ describe("review computation", () => {
 
   it("advances human-readable review through digest-bound private evidence and remains blocked on simulation", async () => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    let materialDigest: Awaited<ReturnType<typeof recordTestTransactionMaterial>>["digest"] | undefined;
     const computed = await computeReviewStateWithPrivateArtifacts(
       {
         reviewSessionId: "review_1",
@@ -556,7 +520,6 @@ describe("review computation", () => {
             expiresAt: new Date("2026-05-15T00:00:30.000Z"),
             includeSharedObject: true
           });
-          materialDigest = material.digest;
           return {
             status: "completed",
             evidence: material.handle,
@@ -571,24 +534,7 @@ describe("review computation", () => {
             ]
           };
         },
-        deepbookTransactionMaterialDigestProducer: async () => {
-          if (!materialDigest) {
-            throw new Error("test material digest was not produced");
-          }
-          return {
-            status: "completed",
-            evidence: materialDigest,
-            checks: [
-              {
-                id: "deepbook_transaction_material_digest_commitment",
-                label: "Transaction material digest",
-                status: "pass",
-                message: "Digest commitment was derived from the stored material.",
-                source: "adapter"
-              }
-            ]
-          };
-        },
+        deepbookTransactionMaterialDigestProducer: createDeepbookSwapTransactionMaterialDigestProducer({ materialStore }),
         transactionObjectOwnershipProducer: createTransactionObjectOwnershipProducer({
           materialStore,
           objectSource: {
@@ -683,7 +629,6 @@ describe("review computation", () => {
 
   it.each(["complete", "missing_success"] as const)("maps %s simulation evidence into the review lifecycle and wallet contract", async (responseKind) => {
     const materialStore = new InMemoryLocalTransactionMaterialStore();
-    let materialDigest: Awaited<ReturnType<typeof recordTestTransactionMaterial>>["digest"] | undefined;
     const simulationClient = createSuccessfulReviewTimeSimulationClient(
       "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
@@ -717,7 +662,6 @@ describe("review computation", () => {
             expiresAt: new Date("2026-05-15T00:00:30.000Z"),
             includeSharedObject: true
           });
-          materialDigest = material.digest;
           return {
             status: "completed",
             evidence: material.handle, ...(material.guardCommand !== undefined ? { guardCommand:material.guardCommand } : {}),
@@ -732,24 +676,7 @@ describe("review computation", () => {
             ]
           };
         },
-        deepbookTransactionMaterialDigestProducer: async () => {
-          if (!materialDigest) {
-            throw new Error("test material digest was not produced");
-          }
-          return {
-            status: "completed",
-            evidence: materialDigest,
-            checks: [
-              {
-                id: "deepbook_transaction_material_digest_commitment",
-                label: "Transaction material digest",
-                status: "pass",
-                message: "Digest commitment was derived from the stored material.",
-                source: "adapter"
-              }
-            ]
-          };
-        },
+        deepbookTransactionMaterialDigestProducer: createDeepbookSwapTransactionMaterialDigestProducer({ materialStore }),
         transactionObjectOwnershipProducer: createTransactionObjectOwnershipProducer({
           materialStore,
           objectSource: {

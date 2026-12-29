@@ -220,6 +220,7 @@ export async function walletWorkflowFixture(options: {
   };
   return { directory, access, run, activity, localData, cards, cardRecords, records, sessions, workflow, runtime, submissionChecks, transport, accountKey, account, sign, connect, submit, chainRead, quote, simulate,
     approval, createConnection, createDisconnection, reviewInput, connectionInput, act, read, approve, connectSession, prepare, now, plan, logger, verifyNetwork, computation, verifyReceipt,
+    objectSource: review.objectSource,
     seedConnection(session: WalletSession) { return seedApprovedConnection(join(directory, "activity.sqlite"), session, { ownerId, runId: runtime.runId, at: now() }); },
     setChainOutcome(status: "success" | "failure") { chainFailure = status === "failure"; },
     // Explicit synthetic object/simulation ownership, independent of the selected

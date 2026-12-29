@@ -1,5 +1,4 @@
 import { describeTransactionFunding, readTransactionFunding, TransactionFundingError, type TransactionFundingSource, type TransactionFundingEvidence } from "./transactionFunding.js";
-import { Transaction } from "@mysten/sui/transactions";
 import type { BlockedReason, RefreshReason, ReviewCheck } from "./types.js";
 import {
   mapTransactionObjectOwnershipEvidenceToContractDraft,
@@ -14,20 +13,19 @@ import {
 } from "./transactionObjectOwnershipEvidence.js";
 import {
   failReviewCheck,
-  passReviewCheck
+  passReviewCheck,
+  staleTransactionMaterial
 } from "./reviewCheckResults.js";
 import { parseSuiAddress } from "../suiAddress.js";
 import {
-  isStaleLocalTransactionMaterialError,
-  verifyLocalTransactionMaterialArtifacts,
-  type LocalTransactionMaterialDigestCommitment,
-  type LocalTransactionMaterialHandle,
+  isCurrentTransactionMaterial,
+  type VerifiedTransactionMaterial,
   type LocalTransactionMaterialStore
 } from "../session/transactionMaterialStore.js";
 
 export type TransactionObjectOwnershipProducerInput = {
-  materialHandle: LocalTransactionMaterialHandle;
-  materialDigest: LocalTransactionMaterialDigestCommitment;
+  verifiedMaterial: VerifiedTransactionMaterial;
+  clock?: () => Date;
   now: Date;
 };
 
@@ -103,63 +101,20 @@ export function createTransactionObjectOwnershipProducer(
       };
     }
 
-    let materialHandle: LocalTransactionMaterialHandle;
-    let materialDigest: LocalTransactionMaterialDigestCommitment;
-    try {
-      const verified = await verifyLocalTransactionMaterialArtifacts({
-        materialStore: options.materialStore,
-        transactionMaterial: input.materialHandle,
-        transactionMaterialDigest: input.materialDigest,
-        now: input.now
-      });
-      materialHandle = verified.transactionMaterial;
-      materialDigest = verified.transactionMaterialDigest;
-    } catch (error) {
-      const check = failReviewCheck(
-        "transaction_object_ownership_material_unavailable",
-        "Object ownership material",
-        "Object ownership evidence was not produced because the stored local transaction material was unavailable, stale, or not bound to its internal digest.",
-        "adapter"
-      );
-      // The material store's structured failure decides refresh versus block.
-      if (isStaleLocalTransactionMaterialError(error)) {
-        return {
-          status: "refresh_required",
-          refreshReason: "quote_stale",
-          checks: [check]
-        };
-      }
-      return {
-        status: "blocked",
-        blockedReason: "object_resolution_failed",
-        checks: [check]
-      };
-    }
-
-    const material = options.materialStore.getTransactionMaterial(materialHandle, input.now);
-    if (!material) {
-      return {
-        status: "refresh_required",
-        refreshReason: "quote_stale",
-        checks: [
-          failReviewCheck(
-            "transaction_object_ownership_material_unavailable",
-            "Object ownership material",
-            "Object ownership evidence was not produced because the stored local transaction material was unavailable or expired; refresh the review evidence before continuing.",
-            "adapter"
-          )
-        ]
-      };
-    }
+    const { verifiedMaterial } = input;
+    const { transactionMaterial: materialHandle, transactionMaterialDigest: materialDigest, transactionData } = verifiedMaterial;
+    const current = () => isCurrentTransactionMaterial(options.materialStore, verifiedMaterial, input.clock?.() ?? input.now);
+    if (!current()) return staleTransactionMaterial("object_ownership");
 
     let objectUses: TransactionObjectUse[];
     let funding: TransactionFundingEvidence;
     try {
-      const transactionData = Transaction.from(material.transactionBytes).getData();
       const description = describeTransactionFunding(transactionData, materialHandle.account, options.chainIdentifier);
       funding = await readTransactionFunding(description, options.fundingSource);
+      if (!current()) return staleTransactionMaterial("object_ownership");
       objectUses = readTransactionObjectUses(transactionData.inputs, description);
     } catch (error) {
+      if (!current()) return staleTransactionMaterial("object_ownership");
       if (error instanceof TransactionFundingError) return fundingBlocked(error);
       return {
         status: "blocked",
@@ -196,8 +151,9 @@ export function createTransactionObjectOwnershipProducer(
       try {
         object = (await options.objectSource.getObject({ objectId: use.objectId })).object;
       } catch {
-        return objectReadBlocked();
+        return current() ? objectReadBlocked() : staleTransactionMaterial("object_ownership");
       }
+      if (!current()) return staleTransactionMaterial("object_ownership");
       if (parseSuiAddress(object.objectId) !== use.objectId) {
         return objectReadBlocked();
       }

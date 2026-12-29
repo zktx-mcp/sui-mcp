@@ -60,8 +60,7 @@ async function builtMaterial(mode: FundingMode, balance = "1000000000", expirati
     expiresAt: new Date(now.getTime() + 30000) }, now);
   const result = await createDeepbookSwapTransactionMaterialDigestProducer({ materialStore: store })({ materialHandle: handle, now });
   if (result.status !== "completed") throw new Error("Material digest missing");
-  const digest = result.evidence;
-  return { client, bytes, store, handle, digest };
+  return { client, bytes, store, handle, digest: result.evidence.transactionMaterialDigest, verifiedMaterial: result.evidence };
 }
 
 function fundingErrorKind(run: () => unknown): string | undefined {
@@ -77,7 +76,7 @@ const objects = { getObject: vi.fn(async ({ objectId }: { objectId: string }) =>
 async function ownership(m: Awaited<ReturnType<typeof builtMaterial>>) {
   return createTransactionObjectOwnershipProducer({ materialStore: m.store, objectSource: objects,
     fundingSource: m.client.core, network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({
-    materialHandle: m.handle, materialDigest: m.digest, now });
+    verifiedMaterial: m.verifiedMaterial, now });
 }
 
 describe("transaction funding across the real SDK build and stored evidence", () => {
@@ -97,7 +96,7 @@ describe("transaction funding across the real SDK build and stored evidence", ()
     const result = await createTransactionObjectOwnershipProducer({
       materialStore: m.store, objectSource, fundingSource,
       network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN
-    })({ materialHandle: m.handle, materialDigest: m.digest, now });
+    })({ verifiedMaterial: m.verifiedMaterial, now });
 
     expect(fundingSource.getCurrentSystemState).toHaveBeenCalledTimes(1);
     expect(fundingSource.getBalance).not.toHaveBeenCalled();
@@ -112,8 +111,7 @@ describe("transaction funding across the real SDK build and stored evidence", ()
     expect(result.evidence.funding).toMatchObject({ expiration: { kind: "epoch", epoch: canonicalEpoch }, observedEpoch });
     expect(objectSource.getObject.mock.calls.map(([input]) => input.objectId).sort()).toEqual([clock, gasObject].sort());
     expect(verifyTransactionObjectOwnershipEvidence({
-      transactionMaterial: m.handle, transactionMaterialDigest: m.digest,
-      transactionBytes: m.bytes, evidence: result.evidence, now
+      verifiedMaterial: m.verifiedMaterial, evidence: result.evidence, now
     })).toEqual(result.evidence);
   });
 
@@ -151,7 +149,7 @@ describe("transaction funding across the real SDK build and stored evidence", ()
     const simulationClient = createSuccessfulReviewTimeSimulationClient(account, { gasObjectId: addressGas ? null : gasObject });
     const simulation = await createReviewTimeSimulationProducer({ client: simulationClient,
       materialStore: m.store, network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({
-      transactionMaterial: m.handle, transactionMaterialDigest: m.digest, now });
+      verifiedMaterial: m.verifiedMaterial, now });
     expect(simulation.status).toBe("completed");
     if (simulation.status !== "completed") throw new Error(JSON.stringify(simulation));
     expect(simulation.evidence.transaction.gasPaymentCount).toBe(addressGas ? 0 : mode === "mixed" ? 2 : 1);
@@ -161,8 +159,7 @@ describe("transaction funding across the real SDK build and stored evidence", ()
     const clone = clonePrivateReviewArtifacts({ transactionObjectOwnership: owned.evidence });
     clone.transactionObjectOwnership!.funding.gasObjectIds.push(normalizeSuiAddress("0xff"));
     expect(owned.evidence.funding.gasObjectIds).not.toContain(normalizeSuiAddress("0xff"));
-    expect(verifyTransactionObjectOwnershipEvidence({ transactionMaterial: m.handle, transactionMaterialDigest: m.digest,
-      transactionBytes: m.bytes, evidence: owned.evidence, now })).toEqual(owned.evidence);
+    expect(verifyTransactionObjectOwnershipEvidence({ verifiedMaterial: m.verifiedMaterial, evidence: owned.evidence, now })).toEqual(owned.evidence);
 
     const chainResponse = await simulationClient.core.simulateTransaction({ transaction: m.bytes,
       checksEnabled: true, include: { transaction: true, effects: true, balanceChanges: true, objectTypes: true } });
@@ -188,7 +185,7 @@ describe("transaction funding across the real SDK build and stored evidence", ()
       return result;
     };
     const result = await createReviewTimeSimulationProducer({ client, materialStore: m.store, network: "mainnet",
-      chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ transactionMaterial: m.handle, transactionMaterialDigest: m.digest, now });
+      chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ verifiedMaterial: m.verifiedMaterial, now });
     expect(result).toMatchObject({ status: "blocked", blockedReason: "object_resolution_failed" });
     expect(JSON.stringify(result)).not.toContain("private node detail");
     expect(JSON.stringify(result)).not.toContain(Buffer.from(m.bytes).toString("base64"));
@@ -210,7 +207,7 @@ describe("transaction funding across the real SDK build and stored evidence", ()
       return result;
     };
     const result = await createReviewTimeSimulationProducer({ client, materialStore: m.store, network: "mainnet",
-      chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ transactionMaterial: m.handle, transactionMaterialDigest: m.digest, now });
+      chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ verifiedMaterial: m.verifiedMaterial, now });
     expect(result).toMatchObject({ status: "blocked", checks: [expect.objectContaining({ id: "review_time_simulation_result_invalid" })] });
     expect(client.rpcCalls[0]).toMatchObject({ checks: 0, doGasSelection: true });
   });
@@ -226,7 +223,7 @@ describe("transaction funding across the real SDK build and stored evidence", ()
       return response;
     };
     const result = await createReviewTimeSimulationProducer({ client, materialStore: m.store, network: "mainnet",
-      chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ transactionMaterial: m.handle, transactionMaterialDigest: m.digest, now });
+      chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ verifiedMaterial: m.verifiedMaterial, now });
     expect(result).toMatchObject({ status: "blocked", checks: [expect.objectContaining({ id: "review_time_simulation_result_invalid" })] });
   });
 
@@ -265,7 +262,7 @@ describe("transaction funding across the real SDK build and stored evidence", ()
     expect(() => describeTransactionFunding(data, account, BUILD_CHAIN)).toThrow(/reservation/);
   });
 
-  it("rejects missing payments, foreign payers, sponsor withdrawals and altered evidence", async () => {
+  it("rejects missing payments, foreign payers, non-sender withdrawals and altered evidence", async () => {
     const m = await material("address");
     const data = Transaction.from(m.bytes).getData();
     const noPayment = structuredClone(data); noPayment.gasData.payment = null;
@@ -275,6 +272,8 @@ describe("transaction funding across the real SDK build and stored evidence", ()
     const input = data.inputs.find((item) => item.$kind === "FundsWithdrawal")!;
     if (input.$kind !== "FundsWithdrawal") throw new Error("Missing real SDK withdrawal");
     input.FundsWithdrawal.withdrawFrom = { $kind: "Sponsor", Sponsor: true };
+    expect(() => describeTransactionFunding(data, account, BUILD_CHAIN)).toThrow(/withdrawal/);
+    input.FundsWithdrawal.withdrawFrom = { $kind: "FrozenAddress", FrozenAddress: { seizedFrom: account, seizeAuth: normalizeSuiAddress("0xb") } };
     expect(() => describeTransactionFunding(data, account, BUILD_CHAIN)).toThrow(/withdrawal/);
     const evidence = await readTransactionFunding(m.description, m.client.core);
     expect(transactionFundingEvidenceSchema.safeParse({ ...evidence, gasMode: "coin_objects" }).success).toBe(false);
@@ -292,7 +291,7 @@ describe("node-resolved Validity expiration", () => {
   const simulate = (m: Awaited<ReturnType<typeof builtMaterial>>, addressGas: boolean) => {
     const client = createSuccessfulReviewTimeSimulationClient(account, { gasObjectId: addressGas ? null : gasObject });
     return { client, run: createReviewTimeSimulationProducer({ client, materialStore: m.store, network: "mainnet",
-      chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ transactionMaterial: m.handle, transactionMaterialDigest: m.digest, now }) };
+      chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ verifiedMaterial: m.verifiedMaterial, now }) };
   };
 
   it.each([
@@ -327,8 +326,7 @@ describe("node-resolved Validity expiration", () => {
     // Stored JSON re-parses unchanged and still matches the stored bytes.
     const reread = clonePrivateReviewArtifacts(JSON.parse(JSON.stringify({ transactionObjectOwnership: owned.evidence })));
     expect(reread.transactionObjectOwnership).toEqual(owned.evidence);
-    expect(verifyTransactionObjectOwnershipEvidence({ transactionMaterial: m.handle, transactionMaterialDigest: m.digest,
-      transactionBytes: m.bytes, evidence: reread.transactionObjectOwnership!, now })).toEqual(owned.evidence);
+    expect(verifyTransactionObjectOwnershipEvidence({ verifiedMaterial: m.verifiedMaterial, evidence: reread.transactionObjectOwnership!, now })).toEqual(owned.evidence);
     expect(m.client.transactionExecutionService.simulateTransaction).toHaveBeenCalledTimes(1);
   });
 
@@ -343,8 +341,8 @@ describe("node-resolved Validity expiration", () => {
     expect(restrictedOwned.evidence.objects).toEqual(plainOwned.evidence.objects);
     // Contract assembly, ownership re-check and simulation re-check share this comparison.
     expect(() => assertTransactionFundingMatches(plain.description, restrictedOwned.evidence.funding)).toThrow(/does not match/);
-    expect(() => verifyTransactionObjectOwnershipEvidence({ transactionMaterial: restricted.handle, transactionMaterialDigest: restricted.digest,
-      transactionBytes: plain.bytes, evidence: restrictedOwned.evidence, now })).toThrow(/does not match stored transaction material/);
+    expect(() => verifyTransactionObjectOwnershipEvidence({ verifiedMaterial: restricted.verifiedMaterial,
+      evidence: { ...restrictedOwned.evidence, funding: plainOwned.evidence.funding }, now })).toThrow(/does not match stored transaction material/);
   });
 
   it.each([
@@ -360,7 +358,7 @@ describe("node-resolved Validity expiration", () => {
       getBalance: vi.fn(async () => ({ balance: { coinType: SUI_TYPE_ARG, addressBalance: "1000000000" } })) };
     const objectSource = { getObject: vi.fn((input: { objectId: string }) => objects.getObject(input)) };
     const result = await createTransactionObjectOwnershipProducer({ materialStore: m.store, objectSource, fundingSource,
-      network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ materialHandle: m.handle, materialDigest: m.digest, now });
+      network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ verifiedMaterial: m.verifiedMaterial, now });
     expect(result).toMatchObject({ status: "blocked", blockedReason, checks: [expect.objectContaining({ id: `transaction_funding_${kind}` })] });
     expect(result).not.toHaveProperty("evidence");
     expect(objectSource.getObject).not.toHaveBeenCalled(); expect(fundingSource.getBalance).not.toHaveBeenCalled();
@@ -375,7 +373,7 @@ describe("node-resolved Validity expiration", () => {
     expect(fundingSource.getBalance).not.toHaveBeenCalled();
     const objectSource = { getObject: vi.fn((input: { objectId: string }) => objects.getObject(input)) };
     const result = await createTransactionObjectOwnershipProducer({ materialStore: m.store, objectSource, fundingSource,
-      network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ materialHandle: m.handle, materialDigest: m.digest, now });
+      network: "mainnet", chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN })({ verifiedMaterial: m.verifiedMaterial, now });
     expect(result).toMatchObject({ status: "blocked", blockedReason: "object_resolution_failed", checks: [expect.objectContaining({ id: "transaction_funding_expired" })] });
     expect(objectSource.getObject).not.toHaveBeenCalled();
     // Control: inside the window, the same empty balance is an insufficient-balance result.

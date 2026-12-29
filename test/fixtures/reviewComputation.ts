@@ -1,9 +1,10 @@
+import { createDeepbookSwapTransactionMaterialDigestProducer } from "../../src/adapters/deepbook/deepbookTransactionMaterialProducer.js";
 import type { GrpcTypes } from "@mysten/sui/grpc";
 import type { DeepbookSwapReviewQuoteSource } from "../../src/adapters/deepbook/deepbookReviewEvidence.js";
 import { validateSupportedAdapterLifecycle } from "../../src/adapters/adapterLifecycleValidators.js";
 import { buildSupportedReviewAdapters } from "../../src/adapters/reviewAdapters.js";
 import { createDeepbookSwapHumanReadableReviewProducer } from "../../src/adapters/deepbook/deepbookHumanReviewProducer.js";
-import { createTransactionObjectOwnershipProducer } from "../../src/core/action/transactionObjectOwnershipProducer.js";
+import { createTransactionObjectOwnershipProducer, type TransactionObjectOwnershipObjectSource } from "../../src/core/action/transactionObjectOwnershipProducer.js";
 import { createReviewTimeSimulationProducer, type ReviewTimeSimulationClient } from "../../src/core/action/reviewTimeSimulationEvidence.js";
 import { producePtbVisualizationArtifact } from "../../src/core/action/ptbVisualizationProducer.js";
 import type { LocalTransactionMaterialStore } from "../../src/core/session/transactionMaterialStore.js";
@@ -25,8 +26,16 @@ export function createFixtureReviewComputation(options: {
   nodeExpiration?: GrpcTypes.TransactionExpiration | undefined;
 }) {
   const { materialStore, chainIdentifier } = options;
-  const digests = new Map<string, Awaited<ReturnType<typeof recordTestTransactionMaterial>>["digest"]>();
   let lastBytes: Uint8Array | undefined;
+  const objectSource: TransactionObjectOwnershipObjectSource = {
+    async getObject({ objectId }) {
+      const shared = isFixtureSharedObject(objectId);
+      return { object: { objectId, ...fixtureObjectReference,
+        owner: shared ? { $kind: "Shared", Shared: { initialSharedVersion: "1" } }
+          : { $kind: "AddressOwner", AddressOwner: options.sourceAccount() },
+        type: shared ? "0x2::clock::Clock" : "0x2::coin::Coin<0x2::sui::SUI>" } };
+    }
+  };
   const computation = { validateAdapterLifecycle: validateSupportedAdapterLifecycle,
     adapters: buildSupportedReviewAdapters({ deepbook: {
       deepbookQuoteSource: options.quoteSource,
@@ -36,22 +45,19 @@ export function createFixtureReviewComputation(options: {
         const material = await recordTestTransactionMaterial({ swap: input, materialStore, reviewSessionId: input.reviewSessionId,
           planId: input.plan.id, account: input.account, now: input.now, expiresAt: new Date(input.quotePolicy.expiresAt), includeSharedObject: true,
           addressBalance: options.addressBalance, nodeExpiration: options.nodeExpiration });
-        digests.set(input.reviewSessionId, material.digest);
         lastBytes = materialStore.getTransactionMaterial(material.handle, input.now)!.transactionBytes;
         return { status: "completed" as const, evidence: material.handle, ...(material.guardCommand !== undefined ? { guardCommand: material.guardCommand } : {}), checks: [] };
       },
-      deepbookTransactionMaterialDigestProducer: async (input) => ({ status: "completed" as const, evidence: digests.get(input.materialHandle.reviewSessionId)!, checks: [] }),
+      deepbookTransactionMaterialDigestProducer: createDeepbookSwapTransactionMaterialDigestProducer({ materialStore }),
       transactionObjectOwnershipProducer: createTransactionObjectOwnershipProducer({ materialStore,
         fundingSource: { getCurrentSystemState: async () => ({ systemState: { epoch: "1" } }),
           getBalance: async ({ coinType }) => ({ balance: { coinType, addressBalance: "2000000000" } }) },
-        objectSource: { getObject: async ({ objectId }) => ({ object: { objectId, ...fixtureObjectReference,
-          owner: isFixtureSharedObject(objectId) ? { $kind: "Shared" as const, Shared: { initialSharedVersion: "1" } } : { $kind: "AddressOwner" as const, AddressOwner: options.sourceAccount() },
-          type: isFixtureSharedObject(objectId) ? "0x2::clock::Clock" : "0x2::coin::Coin<0x2::sui::SUI>" } }) },
+        objectSource,
         network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier }),
       deepbookHumanReadableReviewProducer: createDeepbookSwapHumanReadableReviewProducer(),
       reviewTimeSimulationProducer: createReviewTimeSimulationProducer({ client: options.simulation, materialStore,
         network: "mainnet", chainIdentifier, expectedChainIdentifier: chainIdentifier }),
       ptbVisualizationProducer: (input) => producePtbVisualizationArtifact({ materialStore, ...input })
     } }) };
-  return { computation, lastBytes: () => lastBytes };
+  return { computation, objectSource, lastBytes: () => lastBytes };
 }
