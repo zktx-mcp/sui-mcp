@@ -56,8 +56,9 @@ describe("npm release metadata", () => {
 });
 
 // Archive requirements come from the deployed surfaces, independently of the
-// checker: seven internal cards and the adapted backend; no external Settings page.
+// checker: seven internal cards, Predict and the adapted backend.
 const archive = ["package.json", "README.md", "LICENSE", "dist/runtime/start.js",
+  "dist/predict/index.html", "dist/predict/index.notices.txt",
   "dist/runtime/walletSdkChild.js", "dist/runtime/walletSdkChildRuntime.js", "dist/runtime/walletSdkProcess.js", "dist/runtime/walletSdkIpc.js", "docs/UTILITY_INDEX.md",
   "LICENSES/@mysten-sui-2.17.0-Apache-2.0.txt", "LICENSES/@mysten-bcs-2.1.4-Apache-2.0.txt", "LICENSES/@mysten-utils-0.4.2-Apache-2.0.txt", ...MCP_RESOURCES.map((resource) => resource.path),
   "docs/LOCAL_DB_ARCHITECTURE.md", "docs/SDK_API.md", "docs/SIGNABLE_ADAPTER_CONTRACT.md", "docs/TRANSACTION_ACTIVITY_LOG.md",
@@ -66,7 +67,8 @@ const pack = (paths: string[]) => ({ filename: "fixture.tgz", files: paths.map((
 
 it("accepts the complete current archive and rejects missing notices, backend license or the Settings card", () => {
   expect(() => assertPackContents(pack(archive))).not.toThrow();
-  for (const missing of ["dist/runtime/walletSdkChild.js", "dist/runtime/walletSdkChildRuntime.js", "dist/runtime/walletSdkIpc.js", "dist/mcp-app/review.notices.txt", "LICENSES/@mysten-sui-2.17.0-Apache-2.0.txt", "LICENSES/@mysten-bcs-2.1.4-Apache-2.0.txt", "LICENSES/@mysten-utils-0.4.2-Apache-2.0.txt", "dist/mcp-app/settings.html"]) {
+  for (const missing of ["dist/predict/index.html", "dist/predict/index.notices.txt",
+    "dist/runtime/walletSdkChild.js", "dist/runtime/walletSdkChildRuntime.js", "dist/runtime/walletSdkIpc.js", "dist/mcp-app/review.notices.txt", "LICENSES/@mysten-sui-2.17.0-Apache-2.0.txt", "LICENSES/@mysten-bcs-2.1.4-Apache-2.0.txt", "LICENSES/@mysten-utils-0.4.2-Apache-2.0.txt", "dist/mcp-app/settings.html"]) {
     expect(() => assertPackContents(pack(archive.filter((path) => path !== missing)))).toThrow(missing);
   }
 });

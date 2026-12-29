@@ -678,11 +678,28 @@ Native push notifications are out of scope. A frontend may use low-authority bro
 
 Each card has its own scoped input; live review and session state is shared in SQLite (see LOCAL_DB_ARCHITECTURE.md). Views never share mutable business state directly.
 
+## DeepBook Predict observation
+
+The explicitly requested BTC one-minute view runs in the Host's right-hand
+built-in browser. It is separate from the seven cards. Only GET `/predict`
+and GET `/api/predict` serve this view and its public evidence. Use the
+exact loopback Host, matching Origin when present, a custom data header,
+no CORS and credential-free data requests. Keep script and style bundled
+under a nonce-based CSP. No wallet, card, private record, signing or order
+operation is available here. The optional amount is for comparison alone.
+
+Plot only this round's verified spot samples against a labelled USD scale.
+Separate the reference, spot difference and recorded settlement. Mark retained
+facts stale after interruption until a newer observation arrives. Show gaps
+across missing reads. Provide keyboard access, text for direction
+and state, visible-only serial refresh, pause and explicit retry. Local
+countdowns estimate elapsed time. Backend observations decide market state.
+
 ## Out Of Scope
 
 The frontend must not add:
 
-- additional live trading/chart dashboards beyond the read-only Chart card
+- trading dashboards or charts beyond the read-only Chart card and the specific BTC observation above
 - portfolio dashboards
 - AI chat
 - trading recommendations

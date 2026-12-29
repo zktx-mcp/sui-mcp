@@ -666,11 +666,13 @@ describe("MCP schemas", () => {
     expect(SUPPORTED_PROTOCOLS.every((protocol) => protocol.status === "mainnet")).toBe(true);
     expect(SUPPORTED_PROTOCOLS.map((protocol) => protocol.id)).toEqual([
       "deepbook-v3",
+      "deepbook-predict",
       "deepbook-margin"
     ]);
     expect(
       SUPPORTED_PROTOCOLS.find((protocol) => protocol.id === "deepbook-v3")?.support
     ).toBe("read_and_local_review");
+    expect(SUPPORTED_PROTOCOLS.find(protocol => protocol.id === "deepbook-predict")?.support).toBe("read_only");
   });
 });
 

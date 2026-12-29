@@ -24,6 +24,7 @@ import { registerSessionTools } from "./tools/session/index.js";
 export type McpServerDeps = {
   assertCurrent?: () => void;
   marketReadLifetime?: () => AbortSignal;
+  predictUrl?: string;
   cards?: { store: CardStore } | undefined;
   workflow?: WalletWorkflow | undefined;
   promptSurfaces?: readonly AdapterPromptSurface[];

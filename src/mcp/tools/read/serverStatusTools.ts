@@ -20,6 +20,7 @@ import { TOOL_NAMES } from "../../toolNames.js";
 // Executable swap adapters precede protocol-notes-only entries.
 export const SUPPORTED_PROTOCOLS = [
   { id: "deepbook-v3", status: "mainnet", support: "read_and_local_review" },
+  { id: "deepbook-predict", status: "mainnet", support: "read_only" },
   { id: "deepbook-margin", status: "mainnet", support: "protocol_notes_only" }
 ] as const;
 

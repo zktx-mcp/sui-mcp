@@ -49,6 +49,20 @@ If it is `false`, say the current MCP server build cannot support the answer and
 
 If the user asks "What is 1 SUI worth?", answer with the current read context available to the tools. Do not ask for a wallet or create a Review card unless the user asks to prepare an action.
 
+For DeepBook Predict, use `read_get_deepbook_predict` for a single BTC
+observation. Give the UTC observation time and relevant verified results.
+Distinguish Pyth spot and its source time from the market reference and
+recorded settlement. Use the entry status and pricing preview for cutoff
+questions. Never infer a winner from spot. Compare only the user's stated
+USDC budget and describe conditional payouts separately from costs.
+Do not suggest a side or claim admission, payment, personal history or odds.
+
+Only on an explicit Predict screen request, use `read_get_predict_url`.
+Open its URL in the Host's right-hand built-in browser and inspect the
+rendered BTC view. A URL alone does not establish display or placement.
+If unsupported or unconfirmed, say so and provide verified status results.
+Do not substitute a chat link, card, external browser or running chat feed.
+
 For SUI price questions:
 
 - Call `read_get_deepbook_mid_price` with `poolKey: "SUI_USDC"` as the Sui MCP product source for supported SUI/DeepBook price context.

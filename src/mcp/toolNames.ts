@@ -13,6 +13,8 @@ export const TOOL_NAMES = {
   readListDeepbookTokens: "read_list_deepbook_tokens",
   readInspectDeepbookOrderbook: "read_inspect_deepbook_orderbook",
   readGetDeepbookMidPrice: "read_get_deepbook_mid_price",
+  readGetDeepbookPredict: "read_get_deepbook_predict",
+  readGetPredictUrl: "read_get_predict_url",
   readGetDeepbookUsdcPriceHistory: "read_get_deepbook_usdc_price_history",
   readGetDeepbookUsdcPriceAtTime: "read_get_deepbook_usdc_price_at_time",
   readQuoteDeepbookAction: "read_quote_deepbook_action",

@@ -1411,6 +1411,7 @@ export type SuiReadServiceOptions = {
   coinMetadataTtlMs?: number;
   deepbookCoins?: DeepBookCoinRegistry;
   deepbookCandleSource?: DeepbookCandleSourceClient | undefined;
+  predictSource?: import("./deepbookPredict.js").PredictSource;
 };
 
 export class ReadServiceInputError extends Error {

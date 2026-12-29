@@ -16,6 +16,8 @@ import { validateSupportedAdapterLifecycle } from "../adapters/adapterLifecycleV
 import { ADAPTER_PROMPT_SURFACES } from "../adapters/adapterPromptSurfaces.js";
 import { TransactionActivityService } from "../core/activity/transactionActivityService.js";
 import { createSuiReadService } from "../core/read/readService.js";
+import { mainnetPredictSource } from "../core/read/deepbookPredict.js";
+import { PREDICT_PAGE } from "../core/read/predictObservation.js";
 import { verifySuiChainReceipt } from "../core/action/suiChainReceiptVerifier.js";
 import { readPublicChainReceipt } from "../core/action/suiChainReceiptReader.js";
 import { createMcpServer } from "../mcp/server.js";
@@ -119,6 +121,7 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       network: config.network,
       chainIdentifier,
       coinMetadataCache: store.createCoinMetadataCache(),
+      predictSource: mainnetPredictSource(config.grpcUrl),
       deepbookCandleSource: marketSource
     });
     const readChainIdentifier = async (signal?: AbortSignal) => {
@@ -151,7 +154,20 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       );
     const { sessions, computation: reviewComputationDeps } = createRuntimeReviewComposition({ store, logger, ownerId,
       client: suiClient, chainIdentifier, expectedChainIdentifier: config.expectedChainIdentifier, readService });
-    const httpHandler = createReviewRequestHandler({ logger });
+    const predictUrl = new URL(PREDICT_PAGE, `http://${config.reviewHost}:${config.reviewPort}`).href;
+    const marketReadLifetime = () => AbortSignal.any([owner.signal, marketSource!.signal]);
+    const httpHandler = createReviewRequestHandler({
+      logger,
+      predict: {
+        url: predictUrl,
+        async read(input, signal) {
+          access.assertCurrent();
+          const result = await readService.readDeepbookPredict(input, AbortSignal.any([marketReadLifetime(), signal]));
+          access.assertCurrent();
+          return result;
+        }
+      }
+    });
     const cardRecords = store.createCardRecordStore();
     let metadata: { description: string; homepage: string } | undefined;
     try {
@@ -198,7 +214,8 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
         })
       });
     const mcp = createInternalMcpHandler(() => createMcpServer({
-      marketReadLifetime: () => marketSource!.signal,
+      marketReadLifetime,
+      predictUrl,
       assertCurrent: access.assertCurrent,
       cards: { store: cards! },
       workflow,

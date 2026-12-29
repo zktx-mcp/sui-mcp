@@ -17,6 +17,12 @@ DeepBook orderbook, raw-quantity quote, and display-amount quote reads use an in
 
 Signable swap review for the account-bound DeepBook swap route is part of current runtime support; `read_list_supported_protocols` and the concrete MCP tool responses are the authoritative status. The internal Review card displays account-bound evidence after the backend validates the pinned registry, refreshes the live quote, resolves objects, and simulates the exact stored material with validation checks enabled. `ready_for_wallet_review` describes that evidence, not signing authority.
 
+Predict expiry markets use a separate reference and settlement price.
+For a binary range at the reference, UP requires a higher settlement.
+Equality or a lower settlement gives DOWN. An observed spot price cannot
+establish the result. A delayed order's pricing time can differ from the
+time of observation. Its order fee is separate from the mint budget.
+
 Out of scope:
 
 - Limit or market order review.

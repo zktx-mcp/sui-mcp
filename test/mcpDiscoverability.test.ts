@@ -1,4 +1,9 @@
 import { activityEndpoint, activityIndexGenesis } from "./fixtures/sqliteActivity.js";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { createReviewRequestHandler } from "../src/review-server/server.js";
+import type { PredictSource } from "../src/core/read/deepbookPredict.js";
+import { predictFixture } from "./fixtures/predict.js";
 import { z } from "zod";
 import { LocalSessionStore } from "../src/core/session/sessionStore.js";
 import { seedReadAddressCleared, seedCurrentReadAccount } from "./fixtures/readAccount.js";
@@ -140,6 +145,7 @@ const reviewPlan: ActionPlan = {
 
 async function connectTestClient(
   options: {
+    predictUrl?: string;
     activityStore?: ActivityStore;
     workflow?: WalletWorkflow;
     localSettings?: LocalSettingsService;
@@ -163,6 +169,7 @@ async function connectTestClient(
     : new InMemorySessionStore(sessionOptions));
   let scanCounter = 0;
   const server = createMcpServer({
+    ...(options.predictUrl ? { predictUrl: options.predictUrl } : {}),
     promptSurfaces: ADAPTER_PROMPT_SURFACES,
     sessions,
     activityStore,
@@ -248,6 +255,7 @@ function createTestTransactionActivitySource(): SuiTransactionActivitySource {
 
 function createTestReadService(
   options: {
+    predictSource?: PredictSource;
     now?: () => Date;
     deepbook?: Partial<DeepBookReadClient>;
     deepbookCoins?: DeepBookCoinRegistry;
@@ -306,6 +314,7 @@ function createTestReadService(
   };
 
   return new SuiReadService({
+    ...(options.predictSource ? { predictSource: options.predictSource } : {}),
     network: "mainnet",
     chainIdentifier: "4c78adac",
     coinMetadataCache: new MemoryCoinMetadataCache(),
@@ -433,6 +442,88 @@ function textPayload(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
 }
 
 describe("MCP discoverability", () => {
+  it("shares one wallet-free Predict observation with the fixed local read route", async () => {
+    const { sample, market, gates, latest } = predictFixture();
+    let now = 61_001n;
+    const readService = createTestReadService({ predictSource: () => ({
+      clock: async () => ({ time: now, checkpoint: 20n }), sample: async () => sample
+    }) });
+    const http = createServer();
+    await new Promise<void>(resolve => http.listen(0, "127.0.0.1", resolve));
+    const origin = "http://127.0.0.1:" + (http.address() as AddressInfo).port;
+    const predictUrl = origin + "/predict";
+    http.on("request", createReviewRequestHandler({
+      logger: { info() {}, warn() {}, error() {} },
+      predict: { url: predictUrl, read: readService.readDeepbookPredict.bind(readService) }
+    }));
+    const { client, server } = await connectTestClient({ readService, predictUrl });
+    try {
+      expect(client.getInstructions()).toContain("Explicit screen request only: read_get_predict_url");
+      const locator = await client.callTool({ name: "read_get_predict_url", arguments: {} });
+      expect(locator.structuredContent).toMatchObject({ data: { url: predictUrl, display: expect.stringContaining("inspect the rendered BTC view") } });
+      const name = "read_get_deepbook_predict";
+      const read = async () => (await client.callTool({ name, arguments: { amount: "5" } })).structuredContent;
+      expect((await client.callTool({ name, arguments: { amount: "18446744073709.551616" } })).isError).toBe(true);
+      const api = origin + "/api/predict?amount=5";
+      const headers = { "x-sui-mcp-predict": "1" };
+      expect((await fetch(api)).status).toBe(403);
+      expect((await fetch(api, { headers: { ...headers, origin: "https://evil.example" } })).status).toBe(403);
+      expect((await fetch(api + "&amount=1", { headers })).status).toBe(400);
+      expect((await fetch(api, { headers, method: "POST" })).status).toBe(404);
+      const response = await fetch(api, { headers });
+      const data = await response.json();
+      const busy = await fetch(api, { headers });
+      expect(busy.status).toBe(429);
+      expect(Number(busy.headers.get("retry-after"))).toBeGreaterThan(0);
+      const mcp = await read();
+      expect(mcp).toEqual({ ok: true, data: { ...data, userAnswerUse: expect.any(Object) } });
+      // 9.13 contracts × (0.50 premium + 0.05 fee − 0.005 subsidy) + 0.02 order fee.
+      expect(data).toMatchObject({ entry: { status: "within_window" }, previous: { outcome: "DOWN" },
+        spot: { freshness: "fresh", sourceTime: "1970-01-01T00:01:01.001Z", differenceFromReferenceUsd: { display: "10" } },
+        comparison: { up: { estimatedCostUsdc: { raw: "4995850" },
+          winningPayoutUsdc: { display: "9.13" } } } });
+      latest.source_timestamp_ms = "61000";
+      expect(await read()).toMatchObject({ data: { spot: null } });
+      latest.value.feed_update_timestamp_us = "61000000";
+      latest.value.price_magnitude = "44999999";
+      sample.protocolPaused = true;
+      expect(await read()).toMatchObject({ data: { entry: { status: "unavailable" },
+        notices: [expect.stringContaining("pause changed")], comparison: { up: { status: "unavailable" } },
+        spot: { differenceFromReferenceUsd: { display: "-0.001" } } } });
+      sample.protocolPaused = false;
+      sample.noTrade = 20_000n;
+      expect(await read()).toMatchObject({ data: { entry: { status: "unavailable", pricingCutoff: null },
+        notices: expect.arrayContaining([expect.stringContaining("no-trade window changed")]),
+        comparison: { down: { status: "unavailable" } }, previous: { outcome: "DOWN" } } });
+      sample.noTrade = gates.noTrade;
+      sample.prices = { up: 0.4, down: 0.6 };
+      sample.feeBands = [400_000_000n, 600_000_000n, 1_200_000_000n];
+      expect(await read()).toMatchObject({ data: { comparison: {
+        up: { status: "unavailable", reason: expect.stringContaining("multiplier") }, down: { status: "estimated" }
+      } } });
+      sample.feeBands = null;
+      expect(await read()).toMatchObject({ data: { comparison: { down: { status: "unavailable" } } } });
+      sample.current = { ...market, reference: null };
+      expect(await read()).toMatchObject({ data: { entry: { status: "reference_pending" } } });
+      sample.current = { ...market, paused: true };
+      gates.mintPaused = true;
+      expect(await read()).toMatchObject({ data: { entry: { status: "paused" } } });
+      gates.mintPaused = false;
+      sample.current = market;
+      now = 104_200n;
+      expect(await read()).toMatchObject({ data: { entry: { status: "closed", previewPricingTime: "1970-01-01T00:01:45.000Z" },
+        current: { settlement: "unsettled" }, spot: { freshness: "stale" } } });
+      sample.current = "longer";
+      sample.previous = { ...market, opens: 0n, expires: 60_000n };
+      expect(await read()).toMatchObject({ data: { current: null, entry: { status: "no_market" },
+        previous: { settlement: "pending", outcome: null } } });
+    } finally {
+      http.closeAllConnections();
+      await new Promise<void>(resolve => http.close(() => resolve()));
+      await server.close();
+    }
+  });
+
   it("exposes server instructions through initialize", async () => {
     const { client, server } = await connectTestClient();
     try {

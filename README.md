@@ -13,6 +13,7 @@ Replace the bracketed text with a public address or transaction ID.
 | “Which coins does [Sui address] hold?” | Current coin balances for that address. |
 | “Could the stablecoins at [Sui address] cover a $100 payment?” | Which supported tokens count toward the target and any shortfall. No payment is sent. |
 | “Show me the SUI/USDC chart on DeepBook for the last week.” | Price and volume over time, in apps with card support. |
+| “Check DeepBook Predict.” | A wallet-free snapshot of the one-minute BTC market. Ask to [open Predict](docs/MCP_SETUP.md#deepbook-predict) for an updating view in supported apps. |
 | “Did [transaction ID] succeed? What did it cost?” | The outcome, balance changes and network fee reported by Sui. |
 | “How much USDC might I get for 10 SUI on DeepBook?” | An estimate for that amount. A quote does not start a trade. |
 

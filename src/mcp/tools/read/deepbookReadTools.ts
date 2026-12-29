@@ -1,5 +1,7 @@
 import { MarketReadRequests, resumableReadInput, resumableReadOutput } from "./marketReadRequests.js";
 import { swapQuoteInputFlowSchema } from "../../../core/action/swapQuoteAmounts.js";
+import { predictInputSchema } from "../../../core/read/deepbookPredict.js";
+import { predictObservationSchema } from "../../../core/read/predictObservation.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { mainnetPools } from "@mysten/deepbook-v3";
 import { z } from "zod";
@@ -487,6 +489,57 @@ const deepbookTokenRegistryEntrySchema = z.object({
 });
 
 export function registerDeepbookReadTools(server: McpServer, deps: McpServerDeps, reads: MarketReadRequests): void {
+  server.registerTool(
+    TOOL_NAMES.readGetDeepbookPredict,
+    {
+      title: "Read DeepBook Predict",
+      description: "Observe the BTC/USD one-minute market and previous result. Optional amount is a total USDC budget including the order fee.",
+      inputSchema: predictInputSchema,
+      outputSchema: successOutputSchema({ ...predictObservationSchema.shape, userAnswerUse: userAnswerUseSchema }),
+      annotations: { readOnlyHint: true, openWorldHint: true }
+    },
+    async (input, ctx) => {
+      deps.assertCurrent?.();
+      const lifetime = deps.marketReadLifetime?.();
+      const result = await deps.readService.readDeepbookPredict(input,
+        lifetime ? AbortSignal.any([ctx.mcpReq.signal, lifetime]) : ctx.mcpReq.signal);
+      deps.assertCurrent?.();
+      return okToolResult({
+        ...result,
+        userAnswerUse: {
+          canAnswer: result.status === "observed" ? [
+            "Verified BTC one-minute facts at observation.observedAt. Check spot.freshness at that time.",
+            "Only a recorded settlement above reference means UP. Equality or lower means DOWN.",
+            "Only estimated sides show USDC costs and conditional gross winning payouts."
+          ] : ["Observation unavailable. Retry this read for market facts."],
+          cannotAnswer: ["Win likelihood", "Admission, fill or payment", "Personal activity", "Advice or order placement"],
+          preconditionFields: ["status", "observation", "notices"],
+          answerFields: ["current", "previous", "spot", "entry", "comparison"],
+          conclusionRuleFields: ["spot.freshness", "entry.status", "previous.outcome", "source.estimateMethod"]
+        }
+      });
+    }
+  );
+
+  server.registerTool(
+    TOOL_NAMES.readGetPredictUrl,
+    {
+      title: "Locate the DeepBook Predict view",
+      description: "Locate the read-only BTC observation for an explicit request to open the right-hand built-in browser.",
+      inputSchema: z.strictObject({}),
+      outputSchema: successOutputSchema({ url: z.url(), display: z.string() }),
+      annotations: { readOnlyHint: true, openWorldHint: false }
+    },
+    async () => {
+      deps.assertCurrent?.();
+      if (!deps.predictUrl) throw new Error("Predict view unavailable.");
+      return okToolResult({
+        url: deps.predictUrl,
+        display: "Location only. For an explicit Predict screen request, open this local URL in the Host's right-hand built-in browser and inspect the rendered BTC view. If unsupported or unconfirmed, report that and give verified read_get_deepbook_predict results. Never substitute a chat link, live card or external browser."
+      });
+    }
+  );
+
   server.registerTool(
     TOOL_NAMES.readListDeepbookPools,
     {

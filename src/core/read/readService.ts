@@ -1,4 +1,5 @@
 import { AccountInventoryReader } from "./accountInventoryReader.js";
+import { observePredict, type PredictSource } from "./deepbookPredict.js";
 import { DeepbookUsdcPriceService } from "./deepbookUsdcPriceService.js";
 import type { SuiClientTypes } from "@mysten/sui/client";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
@@ -149,6 +150,7 @@ export class SuiReadService {
   readonly #coinMetadataTtlMs: number;
   readonly #deepbookCoins: DeepBookCoinRegistry;
   readonly prices: DeepbookUsdcPriceService;
+  readonly #predictSource: PredictSource | undefined;
   readonly #accounts: AccountInventoryReader;
 
   constructor(options: SuiReadServiceOptions) {
@@ -171,8 +173,13 @@ export class SuiReadService {
             : { balanceManagers: factoryOptions.balanceManagers })
         }));
     this.prices = new DeepbookUsdcPriceService(options.deepbookCandleSource, () => this.#fetchedAt());
+    this.#predictSource = options.predictSource;
     this.#accounts = new AccountInventoryReader(options.client, () => this.#fetchedAt(),
       coinType => this.resolveCoinUnit(coinType));
+  }
+
+  readDeepbookPredict(input: { amount?: string | undefined }, signal?: AbortSignal) {
+    return observePredict(this.#predictSource, input, signal);
   }
 
   async summarizeWalletAssets(input: WalletBalanceInput): Promise<WalletBalanceSummary> {

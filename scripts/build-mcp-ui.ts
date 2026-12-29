@@ -57,9 +57,10 @@ async function notices(moduleIds: string[]): Promise<string> {
   }
   return sections.join("\n---\n\n");
 }
-const outDir = resolve(root, "dist/mcp-app");
-await mkdir(outDir, { recursive: true });
-for (const kind of ["account", "receipt", "chart", "connect", "disconnect", "review", "settings"]) {
+for (const kind of ["account", "receipt", "chart", "connect", "disconnect", "review", "settings", "predict"]) {
+  const predict = kind === "predict";
+  const outDir = resolve(root, predict ? "dist/predict" : "dist/mcp-app");
+  await mkdir(outDir, { recursive: true });
   // Assemble only after Vite has finalized CSS and dynamic-import helpers.
   // Moving chunks into HTML in generateBundle prevents later plugins from
   // processing them, even when the user plugin has enforce: "post".
@@ -72,7 +73,7 @@ for (const kind of ["account", "receipt", "chart", "connect", "disconnect", "rev
     build: {
       outDir, write: false, emptyOutDir: false,
       cssCodeSplit: false, assetsInlineLimit: Number.MAX_SAFE_INTEGER,
-      rollupOptions: { input: join(root, `src/mcp-ui/view/${kind}-entry.ts`), output: { codeSplitting: false, format: "es" } }
+      rollupOptions: { input: join(root, predict ? "src/predict/view.ts" : `src/mcp-ui/view/${kind}-entry.ts`), output: { codeSplitting: false, format: "es" } }
     }
   });
   if (Array.isArray(built) || !("output" in built)) throw new Error(`${kind} card requires one completed build output.`);
@@ -93,7 +94,9 @@ for (const kind of ["account", "receipt", "chart", "connect", "disconnect", "rev
   }
   const licenseText = await notices(Object.keys(script.modules));
   const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(PRODUCT_DISPLAY_NAME)}</title><style>${css.replaceAll("</style", "<\\/style")}</style></head><body><main id="app" aria-live="polite"></main><template id="dependency-notices">${escape(licenseText)}</template><script type="module">${script.code.replaceAll("</script", "<\\/script")}</script></body></html>`;
-  await writeFile(join(outDir, `${kind}.html`), html);
-  await writeFile(join(outDir, `${kind}.notices.txt`), licenseText);
+  const title = predict ? "BTC/USD · DeepBook Predict" : PRODUCT_DISPLAY_NAME;
+  const name = predict ? "index" : kind;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)}</title><style>${css.replaceAll("</style", "<\\/style")}</style></head><body><main id="app"${predict ? "" : ' aria-live="polite"'}></main><template id="dependency-notices">${escape(licenseText)}</template><script type="module">${script.code.replaceAll("</script", "<\\/script")}</script></body></html>`;
+  await writeFile(join(outDir, `${name}.html`), html);
+  await writeFile(join(outDir, `${name}.notices.txt`), licenseText);
 }

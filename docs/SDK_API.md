@@ -5,6 +5,24 @@ API facts come from the installed SDK source in `node_modules`. Browser
 libraries are embedded during the build; their packaged versions are recorded
 in the card dependency notices described below.
 
+## DeepBook Predict observations
+
+The pinned `@mysten/deepbook-v3/predict` mainnet configuration supplies
+the BTC deployment and units. Sui gRPC ServiceInfo brackets registry
+simulation and object reads. The SDK decodes expiry markets and supplies
+`read.queue`, `read.price` and `read.feePolicy`. Queue timing uses
+`queue.previewTiming` at the closing ledger time. The SDK's wall-clock
+cutoff is ignored. Its other queue refusals remain in force.
+Queue and object pause flags and no-trade windows are compared before
+reporting a pricing window. Propbook's latest Pyth row uses generation
+microseconds rounded up to milliseconds. Exact history has a distinct key.
+
+`cost.mintCostForBudget` uses the budget remaining after the order fee.
+The SDK base fee policy omits the market's optional fee bands. The reader
+checks that market's dynamic fields and withholds estimates for unverified
+bands, applicable non-unit multipliers or missing required inventory.
+No account plan or transaction execution is used.
+
 ## Package Versions
 
 - `@modelcontextprotocol/ext-apps`: `2.0.3`

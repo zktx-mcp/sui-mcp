@@ -35,6 +35,8 @@ const requiredFiles = [
   "README.md",
   "LICENSE",
   "dist/runtime/start.js",
+  "dist/predict/index.html",
+  "dist/predict/index.notices.txt",
   "dist/runtime/walletSdkChild.js",
   "dist/runtime/walletSdkChildRuntime.js",
   "dist/runtime/walletSdkProcess.js",
@@ -273,6 +275,7 @@ export async function smokeInstalledRuntime(installDir: string, binPath: string)
     stage = "MCP tools and resources";
     const tools = await client.listTools();
     for (const name of [TOOL_NAMES.readGetServerStatus, TOOL_NAMES.sessionOpenWalletConnectionCard,
+      TOOL_NAMES.readGetDeepbookPredict, TOOL_NAMES.readGetPredictUrl,
       TOOL_NAMES.actionStartReview, TOOL_NAMES.uiOpenAccount, TOOL_NAMES.uiOpenReceipt,
       TOOL_NAMES.uiOpenChart, TOOL_NAMES.settingsCreateLocalSettingsSession]) {
       if (!tools.tools.some((tool) => tool.name === name)) throw new Error(`Installed tool is missing: ${name}`);
@@ -345,6 +348,16 @@ export async function smokeInstalledRuntime(installDir: string, binPath: string)
     for (const path of ["/settings/retired", "/api/settings/retired", "/review-assets/settings.js"]) {
       const response = await fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MSEC), redirect: "error" });
       if (response.status !== 404) throw new Error(`Retired Settings route is still exposed: ${path}`);
+    }
+    stage = "packaged Predict observation";
+    const locator = await client.callTool({ name: TOOL_NAMES.readGetPredictUrl, arguments: {} });
+    const located = locator.structuredContent as { ok?: boolean; data?: { url?: string } } | undefined;
+    if (locator.isError || !located?.ok || located.data?.url !== `http://127.0.0.1:${port}/predict`) {
+      throw new Error("Installed Predict locator mismatch.");
+    }
+    const page = await fetch(located.data.url, { redirect: "error", signal: AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MSEC) });
+    if (!page.ok || !page.headers.get("content-security-policy") || !(await page.text()).includes("BTC/USD · DeepBook Predict")) {
+      throw new Error("Installed Predict view unavailable.");
     }
     stage = "packaged wallet child and scoped-input rejection";
     const parentPid = transport.pid;

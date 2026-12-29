@@ -43,6 +43,8 @@ not grant input permission; a saved card is read through its bound resource.
 | `read_list_deepbook_tokens` | Implemented | Lists DeepBook mainnet tokens from pinned `@mysten/deepbook-v3` constants. |
 | `read_inspect_deepbook_orderbook` | Implemented | Uses pinned DeepBook SDK read methods over Sui gRPC simulation reads with an internal sender placeholder; `ticks` is capped at 50. |
 | `read_get_deepbook_mid_price` | Implemented | Returns a DeepBook pool mid price snapshot from pinned SDK simulation reads. |
+| `read_get_deepbook_predict` | Implemented | Observes the one-minute BTC/USD market and preceding round without a wallet. |
+| `read_get_predict_url` | Implemented | Returns the local address of the read-only Predict view. |
 | `read_get_deepbook_usdc_price_history` | Implemented | Returns pool-bound DeepBook USDC candle evidence for a requested UTC interval. |
 | `read_get_deepbook_usdc_price_at_time` | Implemented | Returns the pool-bound DeepBook USDC candle for or nearest to one target UTC time. |
 | `read_quote_deepbook_action` | Implemented | Quotes raw integer DeepBook quantities through pinned SDK transaction builders and raw `u64` simulation return values with an internal sender placeholder. |
@@ -72,7 +74,7 @@ Current asset reads need either an explicit public Sui address supplied by the u
 
 An explicit public-address read does not prove ownership, create active account context, or authorize active-account-only tools.
 
-Live read results include `fetchedAt` as an ISO 8601 UTC string. `fetchedAt` is a timestamp, not a freshness verdict.
+Live reads use ISO 8601 UTC timestamps. Predict reports an observation interval. For reads with `fetchedAt`, that field is a timestamp, not a freshness verdict.
 
 Read-tool time filters (`start`, `end`, `targetTime`, `from`, `to`,
 `fromTimestamp`, `toTimestamp`) accept ISO 8601 UTC timestamps ending in `Z`,
@@ -84,6 +86,44 @@ numeric offsets and sub-millisecond precision are rejected. Service, stored
 evidence, backup and output timestamps retain their strict canonical format;
 input normalization does not apply to them. Chart inputs use integer
 `startTimeMs` and `endTimeMs` instead.
+
+### DeepBook Predict
+
+`read_get_deepbook_predict` accepts only an optional `amount`, a positive
+decimal string in USDC with up to 14 whole digits and six decimal places,
+within the unsigned 64-bit raw range. No amount means no `comparison`.
+An invalid amount fails input validation. No account or authorization is used.
+
+- `status: observed` identifies separate mainnet reads bounded by
+  `observation.startedAt`, `observedAt` and their checkpoints. Individual
+  fields may be unavailable. Check `notices`. With `source_unavailable`
+  there is no verified interval or market conclusion. A new read can retry.
+- `current` and `previous` identify one-minute markets by ID and UTC
+  opening and expiry times. A longer market occupying the current expiry
+  leaves a gap. The previous read skips a verified longer slot. Only
+  `outcome` reports a winner from recorded settlement against reference.
+  An expired market awaiting settlement is `pending`. `spot` is a separate
+  Pyth BTC/USD price with source time and freshness at observation time.
+  `spot.differenceFromReferenceUsd` is spot minus the reference, available
+  only for a fresh spot sample from the verified current round. It cannot
+  establish settlement or the eventual direction.
+- `entry.status` distinguishes `no_market`, `reference_pending`, `paused`,
+  `restricted`, `closed`, `within_window` and `unavailable`. The preview
+  pricing time must precede `pricingCutoff`, so pricing can close before
+  that timestamp. If the pause or no-trade window changed between reads,
+  `notices` explains the conflict and estimates are withheld. A window
+  does not establish order acceptance.
+- `comparison.up` and `.down` each report `unavailable` with a reason or
+  `estimated` amounts. Estimated USDC cost is premium plus trading fee
+  less subsidy plus the order fee, within the total budget. Gross winning
+  payout assumes a fill and a win. No gas, builder fee or congestion charge
+  is included. Prices may change before a fill. Values carry integer
+  `raw` strings, `decimals` and exact `display` strings. `source` identifies
+  packages, feed, quote coin and method. No orders or payment evidence.
+
+`read_get_predict_url` takes no arguments. Its `url` points to the shared
+loopback server's `/predict` page. `display` explains the Host handoff.
+This returns neither a card nor confirmation that the page opened.
 
 ## API Response Guidance
 

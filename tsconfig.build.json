@@ -13,6 +13,7 @@
     "test",
     "scripts",
     "vitest.config.ts",
-    "src/mcp-ui/view"
+    "src/mcp-ui/view",
+    "src/predict"
   ]
 }

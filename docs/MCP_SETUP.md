@@ -438,6 +438,20 @@ select the current installation; no previous-package aliases are supported.
 Card addresses use `suimcp://` and `ui://sui-mcp/`; see
 [MCP Tools](MCP_TOOLS.md#resources).
 
+## DeepBook Predict
+
+Check that your connected server lists `read_get_deepbook_predict` and
+`read_get_predict_url`. Ask for Predict status for a single result, or ask to
+open Predict in the app's right-hand built-in browser. The browser must be
+able to reach the same computer's local Sui MCP port. No extra installation
+or wallet is needed. If the app cannot display the page, status still works.
+
+The page requests public market data while visible. Enter a USDC amount
+to compare costs without placing an order. Other local programs can also
+request this public data. Pause stops updates. If an update fails, check
+that Sui MCP is running, then choose Retry. Reopen the view after changing
+the server port.
+
 ## Wallet Connection Boundary
 
 An active account is read context, not login, ownership proof or transaction

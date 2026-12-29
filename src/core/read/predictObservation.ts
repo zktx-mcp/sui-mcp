@@ -1,0 +1,70 @@
+import { z } from "zod";
+
+// One public shape for the MCP read and the browser. Prices are USD per BTC.
+// The budget and both potential outcomes are denominated in the named USDC.
+const value = z.strictObject({
+  raw: z.string().regex(/^\d+$/),
+  decimals: z.int().nonnegative(),
+  display: z.string().regex(/^\d+(\.\d+)?$/)
+});
+const identifier = z.string().regex(/^0x[0-9a-f]{64}$/);
+const timestamp = z.iso.datetime();
+const round = z.strictObject({
+  marketId: identifier,
+  opensAt: timestamp,
+  expiresAt: timestamp,
+  referencePriceUsd: value.nullable(),
+  settlementPriceUsd: value.nullable(),
+  settlement: z.enum(["unsettled", "pending", "settled"]),
+  outcome: z.enum(["UP", "DOWN"]).nullable()
+});
+const estimate = z.union([
+  z.strictObject({
+    status: z.literal("estimated"),
+    premiumUsdc: value,
+    tradingFeeUsdc: value,
+    subsidyUsdc: value,
+    estimatedCostUsdc: value,
+    winningPayoutUsdc: value
+  }),
+  z.strictObject({ status: z.literal("unavailable"), reason: z.string() })
+]);
+
+export const predictObservationSchema = z.strictObject({
+  subject: z.literal("DeepBook Predict BTC/USD · 1 minute"),
+  source: z.strictObject({
+    network: z.literal("sui:mainnet"), sdk: z.literal("@mysten/deepbook-v3/predict"),
+    transport: z.literal("grpc"), predictPackage: identifier, ordersPackage: identifier,
+    pythFeed: identifier, quoteCoinType: z.string(), estimateMethod: z.string()
+  }),
+  status: z.enum(["observed", "source_unavailable"]),
+  observation: z.strictObject({
+    startedAt: timestamp, startCheckpoint: z.string(),
+    observedAt: timestamp, endCheckpoint: z.string()
+  }).nullable(),
+  spot: z.strictObject({
+    priceUsd: value, sourceTime: timestamp, freshness: z.enum(["fresh", "stale", "unknown"]),
+    differenceFromReferenceUsd: value.extend({
+      raw: z.string().regex(/^-?\d+$/), display: z.string().regex(/^-?\d+(\.\d+)?$/)
+    }).nullable(),
+    freshnessLimitMs: z.string().nullable()
+  }).nullable(),
+  current: round.nullable(),
+  previous: round.nullable(),
+  entry: z.strictObject({
+    status: z.enum(["no_market", "unavailable", "reference_pending", "paused", "restricted", "closed", "within_window"]),
+    queueId: identifier.nullable(), pricingCutoff: timestamp.nullable(), previewPricingTime: timestamp.nullable(),
+    pricingDelayMs: z.string().nullable(),
+    noTradeWindowMs: z.string().nullable(), orderFeeUsdc: value.nullable(), minimumPremiumUsdc: value,
+    priceBand: z.strictObject({ minimum: value, maximum: value }).nullable()
+  }),
+  comparison: z.strictObject({ budgetUsdc: value, up: estimate, down: estimate }).nullable(),
+  notices: z.array(z.string())
+});
+export type PredictObservation = z.infer<typeof predictObservationSchema>;
+
+export const PREDICT_PAGE = "/predict";
+export const PREDICT_API = "/api/predict";
+export const PREDICT_POLL_MS = 3_000;
+export const PREDICT_HEADER = "x-sui-mcp-predict";
+export const PREDICT_BUDGET_SYNTAX = /^[0-9]{1,14}(\.[0-9]{1,6})?$/;
