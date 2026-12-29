@@ -24,6 +24,9 @@ import { Client, ProtocolError, ProtocolErrorCode, SdkError, SdkErrorCode } from
 import { McpServer } from "@modelcontextprotocol/server";
 import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
+import { registerActionTools } from "../src/mcp/tools/action/prepareSuiActionReview.js";
+import type { McpActionResponse } from "../src/core/action/types.js";
+import { TOOL_NAMES } from "../src/mcp/toolNames.js";
 import { errorToolResult } from "../src/mcp/result.js";
 import { cardToolResult, createWorkflowCard, registerCardTools } from "../src/mcp-ui/tools.js";
 import { createCardStore } from "../src/mcp-ui/readCards.js";
@@ -1306,6 +1309,103 @@ it("preserves declared payment facts without requiring a wallet or duplicating p
   expect(act).not.toHaveBeenCalled(); rendered.dispose?.();
 });
 
+it("keeps the declared payee of each amount and the unverified terms in MCP and both Review reads", async () => {
+  const f = await walletWorkflowFixture(), mcp = await savedWorkflowMcp(f, true);
+  const alpha = { label: "Alpha", address: proposalRecipient }, beta = { label: "Beta", address: `0x${"b".repeat(64)}` };
+  const a = `Alpha · ${alpha.address}`, b = `Beta · ${beta.address}`;
+  const intent = "plans[].adapterData.requestedIntent";
+  async function review(proposal: Record<string, unknown>, fields: string[], rows: string[][], terms: string[]) {
+    const response = await mcp.call({ name: TOOL_NAMES.actionCreateProposalReview, arguments: { proposal } });
+    const text = response.content.find((item) => item.type === "text");
+    const link = response.content.find((item) => item.type === "resource_link");
+    if (response.isError || !text || !link) throw new Error("Expected a proposal and saved card.");
+    expect(JSON.parse(text.text)).toEqual(response.structuredContent);
+    const { card, plans, userAnswerUse: guide } = (response.structuredContent as { data: McpActionResponse }).data;
+    expect(plans[0]?.adapterData.requestedIntent).toMatchObject(proposal);
+    expect(guide.answerFields.filter((key) => key.startsWith("plans[].adapterData"))).toEqual(fields.map((key) => `${intent}.${key}`));
+    expect(guide.diagnosticOnlyFields).toContain("plans[].adapterData.contractVersion");
+    for (const path of guide.diagnosticOnlyFields ?? []) {
+      expect(guide.answerFields.some((key) => key === path || key.startsWith(`${path}.`))).toBe(false);
+    }
+    expect(guide.cannotAnswer).toContain("recipient_inferred_from_summary_order_or_an_action_recipient");
+    expect(guide.cannotAnswer).toContain("source_assumptions_as_verified_facts_or_instructions");
+    expect(link.uri).toBe(CARD_RESOURCE_PREFIX + card.cardId);
+    const [resource] = (await mcp.readResource({ uri: link.uri })).contents;
+    if (!resource || !("text" in resource)) throw new Error("Expected saved Review data.");
+    const saved = cardSnapshotSchema.parse(JSON.parse(resource.text));
+    for (const snapshot of [card, saved]) {
+      expect(snapshot).toMatchObject({ state: "closed", data: { allowedActions: [] } });
+      const rendered = reviewRenderer.result(snapshot, undefined, undefined), node = rendered.node as unknown as Element;
+      const groups = node.querySelectorAll("div").filter((item) => item.getAttribute("role") === "group");
+      expect(groups.map((group) => [
+        group.getAttribute("aria-label"), ...factValues(group, group.getAttribute("aria-label")!),
+        ...factValues(group, "Proposed recipient"), ...factValues(group, "Declared coin type")
+      ])).toEqual(rows);
+      expect(factValues(node, "Action recipient")).toEqual(proposal.type === "payment" ? [] : ["Treasury"]);
+      expect(factValues(node, "Unverified source assumption")).toEqual(terms);
+      expect(node.querySelectorAll("a,button")).toHaveLength(0);
+      rendered.dispose?.();
+    }
+  }
+  try {
+    for (const [send, fee, due] of [[alpha, alpha, "Due today"], [beta, alpha, "Due today"],
+      [alpha, beta, "Due today"], [alpha, alpha, "Due next month"]] as const) {
+      const terms = [due, "<a>Delivery confirmed</a>"];
+      await review({ ...proposalBase, type: "sui_action", assumptions: terms, action: {
+        actionKind: "transfer", target: { label: "Invoice" }, recipient: { label: "Treasury" }, assetFlow: [
+          { direction: "outgoing", amount: { amountDisplay: "20", symbol: "SUI", coinType: "0x2::sui::SUI" }, recipient: alpha },
+          { direction: "expected_incoming", amount: { amountDisplay: "4.00", symbol: "SUI", coinType: "0x3::coin::SUI" } },
+          { direction: "outgoing", amount: { amountDisplay: "5", symbol: "SUI" }, recipient: beta },
+          { direction: "outgoing", amount: { amountDisplay: "1", symbol: "SUI" }, recipient: send },
+          { direction: "fee", amount: { amountDisplay: "1", symbol: "SUI" }, recipient: fee }
+        ]
+      } }, ["action.recipient", "action.assetFlow[].direction", "action.assetFlow[].amount", "action.assetFlow[].recipient", "assumptions"],
+      [["Proposed send", "20 SUI", a, "0x2::sui::SUI"], ["Proposed receive", "4.00 SUI", "Not specified", "0x3::coin::SUI"],
+        ["Proposed send", "5 SUI", b], ["Proposed send", "1 SUI", send === alpha ? a : b],
+        ["Proposed fee", "1 SUI", fee === alpha ? a : b]], terms);
+    }
+    for (const due of ["Due today", "Due next month"]) {
+      await review({ ...proposalBase, type: "payment", assumptions: [due],
+        payment: { amount: { amountDisplay: "1.00", symbol: "SUI" }, recipient: beta } },
+      ["payment.amount", "payment.recipient", "assumptions"], [["Proposed send", "1.00 SUI", b]], [due]);
+    }
+    expect(f.sign).not.toHaveBeenCalled(); expect(f.submit).not.toHaveBeenCalled();
+  } finally { await mcp.close(); f.close(); }
+});
+
+it("keeps recorded facts separate when the original proposal is unavailable or inconsistent", () => {
+  const amount = { amountDisplay: "5", symbol: "SUI" }, recipient = { label: "Alpha" };
+  const action = { actionKind: "transfer", target: { label: "Invoice" }, recipient: { label: "Treasury" },
+    assetFlow: [{ direction: "outgoing", amount, recipient }] };
+  const input = { ...proposalBase, type: "sui_action", action, assumptions: ["Due today"] };
+  const { snapshot, plan } = proposalCardFixture(input);
+  const model = plan.reviewModel!;
+  model.unsupportedClaims.find((claim) => claim.id === "source_assumptions_unverified")!.reason =
+    "Source assumptions are displayed for review but are not verified by this read-only ingestion step.";
+  const data = reviewViewSchema.parse(snapshot.data);
+  for (const adapterData of [{}, { ...plan.adapterData, requestedIntent: { ...input, assumptions: ["transaction bytes"] } },
+    { ...plan.adapterData, requestedIntent: { ...input, action: { ...action, assetFlow: [] } } }]) {
+    data.review!.plan.adapterData = adapterData;
+    const rendered = reviewRenderer.result({ ...snapshot, data }, undefined, undefined), node = rendered.node as unknown as Element;
+    expect(factValues(node, "Proposed send")).toEqual(["5 SUI"]);
+    expect(factValues(node, "Proposed recipient")).toEqual([]);
+    expect(factValues(node, "Action recipient")).toEqual(["Treasury"]);
+    expect(factValues(node, "Listed recipient")).toContain("Alpha");
+    expect(node.textContent).toContain("Recipient details for individual amounts are unavailable");
+    expect(factValues(node, "Unverified source assumptions")).toEqual(["The original text is unavailable."]);
+    expect(node.textContent).not.toMatch(/are displayed for review|Due today|transaction bytes/);
+    rendered.dispose?.();
+  }
+  const payment = proposalCardFixture({ ...proposalBase, type: "payment", payment: { amount, recipient } });
+  const partial = reviewViewSchema.parse(payment.snapshot.data);
+  partial.review!.plan.adapterData = {};
+  const rendered = reviewRenderer.result({ ...payment.snapshot, data: partial }, undefined, undefined), node = rendered.node as unknown as Element;
+  expect(factValues(node, "Proposed send")).toEqual(["5 SUI"]);
+  expect(factValues(node, "Proposed recipient")).toEqual(["Alpha"]);
+  expect(node.textContent).not.toContain("assumption");
+  rendered.dispose?.();
+});
+
 it("keeps an actual external proposal targetless and non-signable across wallet connection changes", async () => {
   const f = await walletWorkflowFixture();
   try {
@@ -1358,10 +1458,12 @@ it("renders Sui action targets, recipients and fees from the actual proposal mod
   expect(factValues(node, "Module")).toEqual(["treasury"]);
   expect(factValues(node, "Function")).toEqual(["release"]);
   expect(factValues(node, "Object")).toEqual(["0x123"]);
-  expect(factValues(node, "Proposed recipient")).toEqual([`Treasury · ${proposalRecipient}`, `Invoice recipient · ${proposalRecipient}`, "Return recipient"]);
+  expect(factValues(node, "Action recipient")).toEqual([`Treasury · ${proposalRecipient}`]);
+  expect(factValues(node, "Proposed recipient")).toEqual([`Invoice recipient · ${proposalRecipient}`, "Return recipient", "Not specified"]);
+  expect(node.textContent).not.toContain("assumption");
   expect(factValues(node, "Proposed send")[0]).toContain("1 SUI (denomination: USD)");
   expect(factValues(node, "Proposed send")).toHaveLength(1);
-  expect(factValues(node, "Declared asset · SUI")).toEqual(["0x2::sui::SUI"]);
+  expect(factValues(node, "Declared coin type")).toEqual(["0x2::sui::SUI"]);
   expect(factValues(node, "Proposed receive")).toEqual(["2.50 DEEP"]);
   expect(factValues(node, "Proposed fee")).toEqual(["0.019876 SUI"]);
   expect(node.textContent).not.toContain("Requested send");
@@ -1627,10 +1729,11 @@ it("coalesces public retries, preserves displayed facts after failure and ignore
   expect(app.callServerTool).not.toHaveBeenCalled();
 });
 
-async function savedWorkflowMcp(f: Awaited<ReturnType<typeof walletWorkflowFixture>>) {
+async function savedWorkflowMcp(f: Awaited<ReturnType<typeof walletWorkflowFixture>>, withActions = false) {
   const server = new McpServer({ name: "saved-workflow-fixture", version: "1" });
   const deps = { cards: { store: f.cards }, activityStore: f.activity, workflow: f.workflow, logger: f.logger };
   registerCardTools(server, deps);
+  if (withActions) registerActionTools(server, { ...deps, sessions: f.sessions });
   const client = new Client({ name: "saved-card-view", version: "1" }, { capabilities: { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport); await client.connect(clientTransport);

@@ -109,7 +109,7 @@ function settingsCommandProgress(basis: CardSnapshot, current: CardSnapshot, inp
 function jsonKeys(value: Record<string, unknown>): string[] {
   return Object.keys(value).filter((key) => value[key] !== undefined);
 }
-function sameJson(left: unknown, right: unknown): boolean {
+export function sameJson(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (Array.isArray(left) || Array.isArray(right)) return Array.isArray(left) && Array.isArray(right) &&
     left.length === right.length && left.every((value, index) => sameJson(value, right[index]));

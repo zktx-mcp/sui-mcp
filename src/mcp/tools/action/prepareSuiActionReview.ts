@@ -123,7 +123,7 @@ export function registerActionTools(server: McpServer, deps: Pick<McpServerDeps,
           reviewSessionId: session.id,
           plans: session.plans,
           preliminaryChecks,
-          userAnswerUse: prepareExternalProposalReviewUserAnswerUse()
+          userAnswerUse: prepareExternalProposalReviewUserAnswerUse(plan.adapterData.requestedIntent)
         };
         return createdWorkflowCardResult(card, payload);
       } catch (error) {

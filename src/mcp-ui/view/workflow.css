@@ -10,3 +10,9 @@
 .review-lifetime { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-space-2, 8px); margin-block: var(--ui-space-2, 8px); }
 .review-lifetime .card-progress-hint { margin: 0; }
 .review-time-remaining { color: var(--ui-text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.proposal-flow {
+  margin-block: 12px;
+  border-block-start: 2px solid var(--ui-border-strong);
+}
+.proposal-assumption { white-space: pre-wrap; }

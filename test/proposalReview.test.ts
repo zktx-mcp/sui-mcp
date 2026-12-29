@@ -174,10 +174,11 @@ describe("external proposal review foundation", () => {
       }
     });
 
-    const guidance = prepareExternalProposalReviewUserAnswerUse();
+    const guidance = prepareExternalProposalReviewUserAnswerUse(proposal);
     const plan = externalProposalToActionPlan(proposal, now);
 
     expect(guidance.cannotAnswer).toContain("settlement_token_selection");
+    expect(guidance.answerFields).not.toContain("plans[].adapterData.requestedIntent.assumptions");
     expect(plan.reviewModel?.unsupportedClaims.map((claim) => claim.id)).toContain(
       "settlement_token_selection"
     );

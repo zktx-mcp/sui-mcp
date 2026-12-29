@@ -6,14 +6,14 @@ import {
   type ExternalProposal,
   type ExternalProposalActionPlanData,
   type ExternalProposalAssetAmount,
-  type ExternalProposalAssetFlowItem,
-  type ExternalProposalActionTarget,
-  type ExternalProposalParty,
+  SOURCE_ASSUMPTIONS_UNVERIFIED,
+  SOURCE_REQUIRED_CHOICE_PREFIX,
   EXTERNAL_PROPOSAL_REVIEW_ALWAYS_UNSUPPORTED_CLAIMS,
   type ProposalReviewCheck,
   type ProposalReviewGap,
   type ProposalReviewModel
 } from "./types.js";
+import { proposalDeclarations } from "./proposalDeclarations.js";
 import { externalProposalSchema } from "./schemas.js";
 
 const REJECTED_EXECUTABLE_FIELDS = [
@@ -66,28 +66,11 @@ function proposalReviewModel(proposal: ExternalProposal, now: Date): ProposalRev
   const missingEvidence = missingEvidenceForProposal(proposal);
   const requiredUserChoices = requiredUserChoicesForProposal(proposal);
   const blockingChecks = blockingChecksForProposal(proposal, freshness.status);
-  const { title, recipient, target } = proposedActionDisplay(proposal);
-  const assetFlow = assetFlowForProposal(proposal);
-  const recipients = recipientsForProposal(proposal);
-  const targets = targetsForProposal(proposal);
 
   return {
     modelVersion: PROPOSAL_REVIEW_MODEL_VERSION,
     contractVersion: EXTERNAL_PROPOSAL_CONTRACT_VERSION,
-    proposalId: proposal.id,
-    proposalType: proposal.type,
-    proposalSource: proposal.source,
-    proposedAction: {
-      kind: proposal.type,
-      title,
-      purpose: proposal.purpose,
-      network: proposal.network,
-      ...(recipient ? { recipient } : {}),
-      ...(target ? { target } : {})
-    },
-    assetFlow,
-    recipients,
-    targets,
+    ...proposalDeclarations(proposal),
     evidenceUsed: [
       {
         id: "external_proposal_contract",
@@ -116,10 +99,9 @@ function proposalReviewModel(proposal: ExternalProposal, now: Date): ProposalRev
       ...EXTERNAL_PROPOSAL_REVIEW_ALWAYS_UNSUPPORTED_CLAIMS,
       ...(proposal.assumptions && proposal.assumptions.length > 0
         ? [{
-            id: "source_assumptions_unverified",
+            id: SOURCE_ASSUMPTIONS_UNVERIFIED,
             label: "Source assumptions",
-            reason:
-              "Source assumptions are displayed for review but are not verified by this read-only ingestion step."
+            reason: "The external source supplied these assumptions. They have not been verified."
           }]
         : [])
     ],
@@ -240,7 +222,7 @@ function missingEvidenceForProposal(proposal: ExternalProposal): ProposalReviewG
 
 function requiredUserChoicesForProposal(proposal: ExternalProposal): ProposalReviewGap[] {
   const choices: ProposalReviewGap[] = (proposal.requiredUserChoices ?? []).map((choice, index) => ({
-    id: `source_required_choice_${index + 1}`,
+    id: `${SOURCE_REQUIRED_CHOICE_PREFIX}${index + 1}`,
     label: "Source-required user choice",
     reason: choice
   }));
@@ -325,82 +307,6 @@ function blockingChecksForProposal(
   return checks;
 }
 
-function proposedActionDisplay(proposal: ExternalProposal): {
-  title: string;
-  recipient?: ExternalProposalParty | undefined;
-  target?: string | ExternalProposalActionTarget | undefined;
-} {
-  if (proposal.type === "payment") {
-    const recipient = proposal.payment.recipient;
-    const recipientLabel = partyLabel(recipient);
-    const assetLabel = amountLabel(proposal.payment.amount);
-    return {
-      title: `Review payment proposal: ${assetLabel} to ${recipientLabel}`,
-      recipient,
-      target: proposal.payment.target
-    };
-  }
-
-  return {
-    title: `Review Sui action proposal: ${proposal.action.actionKind}`,
-    ...(proposal.action.recipient ? { recipient: proposal.action.recipient } : {}),
-    target: proposal.action.target
-  };
-}
-
-function assetFlowForProposal(proposal: ExternalProposal): ProposalReviewModel["assetFlow"] {
-  if (proposal.type === "payment") {
-    return {
-      outgoing: [proposal.payment.amount],
-      expectedIncoming: [],
-      fees: []
-    };
-  }
-
-  return {
-    outgoing: amountsForDirection(proposal.action.assetFlow, "outgoing"),
-    expectedIncoming: amountsForDirection(proposal.action.assetFlow, "expected_incoming"),
-    fees: amountsForDirection(proposal.action.assetFlow, "fee")
-  };
-}
-
-function amountsForDirection(
-  flows: ExternalProposalAssetFlowItem[] | undefined,
-  direction: ExternalProposalAssetFlowItem["direction"]
-): ExternalProposalAssetAmount[] {
-  return (flows ?? []).filter((flow) => flow.direction === direction).map((flow) => flow.amount);
-}
-
-function recipientsForProposal(proposal: ExternalProposal): ExternalProposalParty[] {
-  if (proposal.type === "payment") {
-    return [proposal.payment.recipient];
-  }
-  const recipients = [
-    ...(proposal.action.recipient ? [proposal.action.recipient] : []),
-    ...(proposal.action.assetFlow ?? []).flatMap((flow) => (flow.recipient ? [flow.recipient] : []))
-  ];
-  return dedupeParties(recipients);
-}
-
-function targetsForProposal(proposal: ExternalProposal): Array<string | ExternalProposalActionTarget> {
-  if (proposal.type === "payment") {
-    return proposal.payment.target ? [proposal.payment.target] : [];
-  }
-  return [proposal.action.target];
-}
-
-function dedupeParties(parties: ExternalProposalParty[]): ExternalProposalParty[] {
-  const seen = new Set<string>();
-  return parties.filter((party) => {
-    const key = `${party.address ?? ""}|${party.label ?? ""}`;
-    if (seen.has(key)) {
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
-}
-
 function toDisplayIntentAmount(amount: ExternalProposalAssetAmount) {
   return {
     symbol: amount.symbol ?? amount.denomination ?? "unspecified_asset",
@@ -408,12 +314,4 @@ function toDisplayIntentAmount(amount: ExternalProposalAssetAmount) {
     ...(amount.coinType ? { coinType: amount.coinType } : {}),
     amountKind: "display_intent" as const
   };
-}
-
-function partyLabel(party: ExternalProposalParty): string {
-  return party.label ?? party.address ?? "unspecified recipient";
-}
-
-function amountLabel(amount: ExternalProposalAssetAmount): string {
-  return `${amount.amountDisplay} ${amount.symbol ?? amount.denomination ?? "unspecified asset"}`;
 }

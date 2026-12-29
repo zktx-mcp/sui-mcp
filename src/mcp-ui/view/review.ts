@@ -10,8 +10,11 @@ import { receiptView } from "../../../review-app/src/ui/receiptView.js";
 import { transactionGraph, createTransactionGraph, disposePtbGraphs } from "../../../review-app/src/ui/ptbDiagram.js";
 import { receiptForCard } from "./receiptData.js";
 import type { CardSnapshot, CardReceiptDisplay } from "../contracts.js";
-import { walletCommandGuidance, type CardRenderer, type CardContent, type CardViewContext } from "./lifecycle.js";
-import type { ProposalReviewModel } from "../../core/proposal/types.js";
+import { sameJson, walletCommandGuidance, type CardRenderer, type CardContent, type CardViewContext } from "./lifecycle.js";
+import { SOURCE_ASSUMPTIONS_UNVERIFIED, SOURCE_REQUIRED_CHOICE_PREFIX, type ExternalProposal, type ExternalProposalAssetFlowItem,
+  type ExternalProposalParty, type ProposalReviewModel } from "../../core/proposal/types.js";
+import { externalProposalActionPlanDataSchema } from "../../core/proposal/schemas.js";
+import { proposalDeclarations, proposalFlows } from "../../core/proposal/proposalDeclarations.js";
 import { t } from "../../../review-app/src/i18n/i18n.js";
 import { REVIEW_UI_LABELS } from "../../core/action/types.js";
 import "./workflow.css";
@@ -29,7 +32,72 @@ const transactionRequestLabels: Record<NonNullable<ReviewView["request"]>["reque
 };
 type Review = NonNullable<ReviewView["review"]>;
 
-function proposalFacts(proposal: ProposalReviewModel, checks: NonNullable<Review["plan"]["preliminaryChecks"]>): HTMLElement {
+function matchingProposal(plan: Review["plan"], model: ProposalReviewModel): ExternalProposal | undefined {
+  if (plan.adapterId !== "external-proposal-review" || plan.actionKind !== model.proposalType) return;
+  const parsed = externalProposalActionPlanDataSchema.safeParse(plan.adapterData);
+  if (!parsed.success || parsed.data.contractVersion !== model.contractVersion) return;
+  const source = parsed.data.requestedIntent;
+  if (source.createdAt !== model.freshness.proposalCreatedAt || source.expiresAt !== model.freshness.proposalExpiresAt) return;
+  const choices = model.requiredUserChoices.filter((choice) => choice.id.startsWith(SOURCE_REQUIRED_CHOICE_PREFIX));
+  if (!sameJson(source.requiredUserChoices ?? [], choices.map((choice) => choice.reason))) return;
+  const declared = proposalDeclarations(source);
+  for (const key of Object.keys(declared) as Array<keyof typeof declared>) {
+    if (!sameJson(declared[key], model[key])) return;
+  }
+  return source;
+}
+
+function proposalRecipient(recipient: ExternalProposalParty): HTMLElement {
+  const value = element("span");
+  if (recipient.label) value.append(element("bdi", undefined, recipient.label));
+  if (recipient.label && recipient.address) value.append(" · ");
+  if (recipient.address) value.append(mono(recipient.address));
+  return value;
+}
+
+function proposalFlow({ direction, amount, recipient }: ExternalProposalAssetFlowItem, recipientUnavailable = false): HTMLElement {
+  const label = { outgoing: "Proposed send", expected_incoming: "Proposed receive", fee: "Proposed fee" }[direction];
+  const item = element("div", "proposal-flow");
+  item.setAttribute("role", "group");
+  item.setAttribute("aria-label", label);
+  const value = element("strong", undefined, amount.amountDisplay);
+  if (amount.symbol) value.append(" ", element("bdi", undefined, amount.symbol));
+  if (amount.denomination) value.append(" (denomination: ", element("bdi", undefined, amount.denomination), ")");
+  item.append(row(label, value));
+  if (!recipientUnavailable) item.append(row("Proposed recipient", recipient ? proposalRecipient(recipient) : "Not specified"));
+  if (amount.coinType) item.append(row("Declared coin type", mono(amount.coinType)));
+  return item;
+}
+
+function appendProposalFlows(node: HTMLElement, model: ProposalReviewModel, source?: ExternalProposal): void {
+  const { recipient } = model.proposedAction;
+  if (model.proposalType === "sui_action" && recipient) node.append(row("Action recipient", proposalRecipient(recipient)));
+  if (source) {
+    for (const flow of proposalFlows(source)) node.append(proposalFlow(flow));
+    return;
+  }
+
+  // A single payment names its recipient directly. A party list cannot
+  // establish which of the direction-grouped amounts belongs to whom.
+  const { outgoing, expectedIncoming, fees } = model.assetFlow;
+  if (model.proposalType === "payment" && recipient && outgoing.length === 1 && !expectedIncoming.length && !fees.length) {
+    node.append(proposalFlow({ direction: "outgoing", amount: outgoing[0]!, recipient }));
+    return;
+  }
+  if (outgoing.length || expectedIncoming.length || fees.length) {
+    node.append(element("p", "ui-note", "Recipient details for individual amounts are unavailable."));
+    for (const [direction, amounts] of [["outgoing", outgoing], ["expected_incoming", expectedIncoming], ["fee", fees]] as const) {
+      for (const amount of amounts) node.append(proposalFlow({ direction, amount }, true));
+    }
+  }
+  for (const party of model.recipients) node.append(row("Listed recipient", proposalRecipient(party)));
+}
+
+function proposalFacts(plan: Review["plan"], checks: NonNullable<Review["plan"]["preliminaryChecks"]>): HTMLElement {
+  const proposal = plan.reviewModel!;
+  const recordsAssumptions = proposal.unsupportedClaims.some((claim) => claim.id === SOURCE_ASSUMPTIONS_UNVERIFIED);
+  const original = matchingProposal(plan, proposal);
+  const source = !!original?.assumptions?.length === recordsAssumptions ? original : undefined;
   const node = section("External proposal — view only");
   node.append(element("p", undefined, proposal.proposedAction.title));
   const detail = accordion("Details");
@@ -44,12 +112,6 @@ function proposalFacts(proposal: ProposalReviewModel, checks: NonNullable<Review
     row("Source", proposal.proposalSource.name), row("Source kind", sourceKinds[proposal.proposalSource.kind]),
     row("Action", proposal.proposedAction.kind === "payment" ? "Payment" : "Sui action"),
     row("Purpose", proposal.proposedAction.purpose), row("Declared network", proposal.proposedAction.network));
-  for (const recipient of proposal.recipients) {
-    const value = element("span");
-    if (recipient.label) value.append(element("span", undefined, `${recipient.label}${recipient.address ? " · " : ""}`));
-    if (recipient.address) value.append(mono(recipient.address));
-    node.append(row("Proposed recipient", value));
-  }
   for (const target of proposal.targets) {
     if (typeof target === "string") { node.append(row("Proposed target", target)); continue; }
     node.append(row("Proposed target", target.label ?? "Sui action target"));
@@ -57,22 +119,19 @@ function proposalFacts(proposal: ProposalReviewModel, checks: NonNullable<Review
     for (const [key, label] of [["packageId", "Package"], ["module", "Module"], ["function", "Function"], ["objectId", "Object"]] as const) {
       if (target[key]) detail.body.append(row(label, mono(target[key])));
     }
-
   }
-  // Declared strings are displayed without token conversion, aggregation or
-  // promotion to verified transaction amounts. This replaces generic preview rows.
-  for (const [direction, label] of [["outgoing", "Proposed send"], ["expectedIncoming", "Proposed receive"], ["fees", "Proposed fee"]] as const) {
-    for (const amount of proposal.assetFlow[direction]) {
-      const item = element("div");
-      item.append(row(label, `${amount.amountDisplay}${amount.symbol ? ` ${amount.symbol}` : ""}${amount.denomination ? ` (denomination: ${amount.denomination})` : ""}`));
-      if (amount.coinType) {
-        detail.body.append(row(`Declared asset · ${amount.symbol ?? amount.amountDisplay}`, mono(amount.coinType)));
-      }
-      node.append(item);
+  appendProposalFlows(node, proposal, source);
+  if (source?.assumptions?.length) {
+    for (const assumption of source.assumptions) {
+      node.append(row("Unverified source assumption", element("bdi", "proposal-assumption", assumption)));
     }
+  } else if (recordsAssumptions) {
+    node.append(row("Unverified source assumptions", "The original text is unavailable."));
   }
   node.append(row("Declared timing", timingLabels[proposal.freshness.status]), element("p", "ui-note", proposal.freshness.reason));
-  for (const group of [proposal.missingEvidence, proposal.requiredUserChoices, proposal.unsupportedClaims]) {
+  // Older wording may claim that the source text is displayed even when unavailable.
+  const otherClaims = proposal.unsupportedClaims.filter((claim) => claim.id !== SOURCE_ASSUMPTIONS_UNVERIFIED);
+  for (const group of [proposal.missingEvidence, proposal.requiredUserChoices, otherClaims]) {
     for (const item of group) node.append(row(item.label, item.reason));
   }
   if (proposal.proposalSource.reference) detail.body.append(row("Source reference", proposal.proposalSource.reference));
@@ -321,7 +380,7 @@ function reviewView(snapshot: CardSnapshot, display?: CardReceiptDisplay, act?: 
       if (review) history.append(reviewedConditions(data), reviewDetails(review, true));
       return receiptView(receiptForCard(snapshot, display), history);
     }
-    if (review?.plan.reviewModel) node.append(proposalFacts(review.plan.reviewModel, review.plan.preliminaryChecks ?? []));
+    if (review?.plan.reviewModel) node.append(proposalFacts(review.plan, review.plan.preliminaryChecks ?? []));
     else if (review) {
       if (review.state?.ptbVisualization) node.append(transactionGraph({ source: "review", mermaid: review.state.ptbVisualization.mermaid }));
       node.append(reviewedConditions(data));
@@ -377,7 +436,7 @@ function reviewView(snapshot: CardSnapshot, display?: CardReceiptDisplay, act?: 
       if (!proposal) node.append(review.state?.ptbVisualization
         ? transactionGraph({ source: "review", mermaid: review.state.ptbVisualization.mermaid })
         : element("p", "ui-note", "The transaction graph appears when reviewed material is available."));
-      const primary = proposal ? proposalFacts(proposal, checks) : reviewedConditions(data);
+      const primary = proposal ? proposalFacts(review.plan, checks) : reviewedConditions(data);
       let decision = element("div", "workflow-decision");
       // A known outcome whose local record is not saved yet is neither an open
       // approval nor current chain work; the server's own decision says so.

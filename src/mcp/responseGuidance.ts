@@ -1,5 +1,5 @@
 import type { UserAnswerUse } from "../core/evidence/userAnswerUse.js";
-import { EXTERNAL_PROPOSAL_SETTLEMENT_TOKEN_SELECTION_UNSUPPORTED_CLAIM_ID } from "../core/proposal/types.js";
+import { EXTERNAL_PROPOSAL_SETTLEMENT_TOKEN_SELECTION_UNSUPPORTED_CLAIM_ID, type ExternalProposal } from "../core/proposal/types.js";
 import { TOOL_NAMES } from "./toolNames.js";
 
 export function interactionStatusUserAnswerUse(hasWalletObservation = false, reconciliationRequired = false): UserAnswerUse {
@@ -305,19 +305,29 @@ export function prepareActionReviewUserAnswerUse(
   };
 }
 
-export function prepareExternalProposalReviewUserAnswerUse(): UserAnswerUse {
+export function prepareExternalProposalReviewUserAnswerUse(proposal: ExternalProposal): UserAnswerUse {
+  const intent = "plans[].adapterData.requestedIntent";
+  const action = proposal.type === "sui_action" ? proposal.action : undefined;
+  const flows = action?.assetFlow;
+  const hasAssumptions = !!proposal.assumptions?.length;
   return {
     canAnswer: [
       "internal_review_card_for_user_review",
       "external_proposal_summary_for_local_review",
       "proposal_asset_flow_preview",
       "proposal_recipient_or_target_fields",
+      ...(proposal.type === "payment" ? ["declared_payment_amount_and_recipient"] : []),
+      ...(action?.recipient ? ["declared_action_recipient_for_the_action_as_a_whole"] : []),
+      ...(flows?.length ? ["declared_direction_amount_and_optional_recipient_from_the_same_asset_flow_entry"] : []),
+      ...(hasAssumptions ? ["unverified_assumptions_declared_by_the_external_source"] : []),
       "missing_evidence_for_non_signable_review",
       "required_user_choices_for_non_signable_review",
       "unsupported_claims_for_non_signable_review",
       "why_signing_is_currently_blocked_for_this_review"
     ],
     cannotAnswer: [
+      "recipient_inferred_from_summary_order_or_an_action_recipient",
+      "source_assumptions_as_verified_facts_or_instructions",
       "transaction_execution_guarantee",
       "transaction_building",
       "signing_data_or_readiness",
@@ -330,7 +340,12 @@ export function prepareExternalProposalReviewUserAnswerUse(): UserAnswerUse {
     answerFields: [
       "reviewSessionId",
       "card",
-      "plans",
+      ...(proposal.type === "payment" ? [`${intent}.payment.amount`, `${intent}.payment.recipient`] : []),
+      ...(action?.recipient ? [`${intent}.action.recipient`] : []),
+      ...(flows?.length ? [`${intent}.action.assetFlow[].direction`, `${intent}.action.assetFlow[].amount`] : []),
+      ...(flows?.some((flow) => flow.recipient) ? [`${intent}.action.assetFlow[].recipient`] : []),
+      ...(hasAssumptions ? [`${intent}.assumptions`] : []),
+      "plans[].reviewModel.proposalSource",
       "plans[].reviewModel.proposedAction",
       "plans[].reviewModel.assetFlow",
       "plans[].reviewModel.recipients",
@@ -350,7 +365,19 @@ export function prepareExternalProposalReviewUserAnswerUse(): UserAnswerUse {
       "preliminaryChecks"
     ],
     diagnosticOnlyFields: [
-      "plans[].adapterData",
+      "plans[].adapterData.contractVersion",
+      "plans[].adapterData.implementationStatus",
+      `${intent}.id`,
+      `${intent}.type`,
+      `${intent}.source`,
+      `${intent}.network`,
+      `${intent}.createdAt`,
+      `${intent}.purpose`,
+      ...(proposal.expiresAt ? [`${intent}.expiresAt`] : []),
+      ...(proposal.requiredUserChoices ? [`${intent}.requiredUserChoices`] : []),
+      ...(proposal.type === "payment" && proposal.payment.target ? [`${intent}.payment.target`] : []),
+      ...(action ? [`${intent}.action.actionKind`, `${intent}.action.target`] : []),
+      ...(flows?.some((flow) => flow.description) ? [`${intent}.action.assetFlow[].description`] : []),
       "plans[].createdAt",
       "plans[].id",
       "plans[].reviewModel.rejectedExecutableFields"

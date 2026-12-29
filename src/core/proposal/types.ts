@@ -91,6 +91,8 @@ export type ProposalReviewUnsupportedClaim = {
   reason: string;
 };
 
+export const SOURCE_REQUIRED_CHOICE_PREFIX = "source_required_choice_";
+export const SOURCE_ASSUMPTIONS_UNVERIFIED = "source_assumptions_unverified";
 export const EXTERNAL_PROPOSAL_SETTLEMENT_TOKEN_SELECTION_UNSUPPORTED_CLAIM_ID =
   "settlement_token_selection";
 
