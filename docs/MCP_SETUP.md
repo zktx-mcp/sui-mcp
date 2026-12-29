@@ -6,7 +6,7 @@ It does not define tool field contracts or response wording. Use `docs/MCP_TOOLS
 
 The normal path is **install once with npm → register the command in each app → ask your first question**. No source checkout or special installation folder is required.
 
-These instructions describe `@zktx.io/sui-mcp@0.10.0`. Check the version available from npm before installing or changing an existing registration. For a different release, use its versioned guide, such as the [0.9.5 setup guide](https://github.com/zktx-mcp/sui-mcp/blob/v0.9.5/docs/MCP_SETUP.md).
+These instructions describe `@zktx.io/sui-mcp@0.10.1`. Check the version available from npm before installing or changing an existing registration. For a different release, use its versioned guide.
 
 Already using Sui MCP? Follow [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation) before replacing a running installation.
 
@@ -40,15 +40,15 @@ Interactive cards require the app's MCP Apps support. A local stdio connection a
 Check that the version described by this guide is available:
 
 ```sh
-npm view @zktx.io/sui-mcp@0.10.0 version
+npm view @zktx.io/sui-mcp@0.10.1 version
 ```
 
-Continue below when the result is `0.10.0`. On a 404, run `npm view @zktx.io/sui-mcp@latest version` to find the public stable version. If that prints `0.9.5`, use the [0.9.5 guide](https://github.com/zktx-mcp/sui-mcp/blob/v0.9.5/docs/MCP_SETUP.md) to install it. To use 0.10.0 specifically, see [version availability](#npm-command-returns-404) or the optional [developer checkout](#developer-checkout-setup).
+Continue below only when the result is `0.10.1`. On a 404, run `npm view @zktx.io/sui-mcp@latest version` and use the guide for the version it returns, such as [0.10.0](https://github.com/zktx-mcp/sui-mcp/blob/v0.10.0/docs/MCP_SETUP.md) or [0.9.5](https://github.com/zktx-mcp/sui-mcp/blob/v0.9.5/docs/MCP_SETUP.md). To check why 0.10.1 is unavailable, see [version availability](#npm-command-returns-404). The optional [developer checkout](#developer-checkout-setup) runs a source build.
 
 Install the published package:
 
 ```sh
-npm install -g @zktx.io/sui-mcp@0.10.0
+npm install -g @zktx.io/sui-mcp@0.10.1
 ```
 
 Install once in the Node/npm environment your apps use, then register each app separately. `-g` makes the executable available across projects; it does not automatically configure every app or grant access to other operating-system users. The installed version stays in place until you explicitly update it.
@@ -181,7 +181,7 @@ After registering your app, paste this into a new chat, not a terminal:
 Use Sui MCP to show its package name, server name, version and network.
 ```
 
-The app should call `read_get_server_status`. Confirm `packageName` is `@zktx.io/sui-mcp`, `serverName` is `sui-mcp`, `version` is `0.10.0` and `network` is `mainnet`. These are the expected identifiers, not a sample observation. If the version differs, use [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation) rather than assuming the new installation replaced a running server.
+The app should call `read_get_server_status`. Confirm `packageName` is `@zktx.io/sui-mcp`, `serverName` is `sui-mcp`, `version` is `0.10.1` and `network` is `mainnet`. These are the expected identifiers, not a sample observation. If the version differs, use [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation) rather than assuming the new installation replaced a running server.
 
 ### 2. Try a read without connecting a wallet
 
@@ -330,16 +330,16 @@ npm run smoke:mainnet
 
 ## Install from the MCP Registry
 
-When installing through the MCP Registry, select `io.github.zktx-mcp/sui-mcp` version `0.10.0`. Its stdio package is `@zktx.io/sui-mcp@0.10.0` on npm. After registration, confirm the running version with `read_get_server_status`.
+If the MCP Registry lists `io.github.zktx-mcp/sui-mcp` version `0.10.1`, select that entry and check that its stdio package is `@zktx.io/sui-mcp@0.10.1`. After registration, confirm the running version with `read_get_server_status`.
 
 ## Download on demand (npx)
 
-Use this alternative if you do not want a global install. Replace the global command in your app registration with this exact-version launch configuration:
+If you prefer npx to a global install, [confirm 0.10.1 is available on npm](#published-package-setup) before replacing the global command in your app registration with this exact-version launch configuration.
 
 ```json
 {
   "command": "npx",
-  "args": ["-y", "@zktx.io/sui-mcp@0.10.0"]
+  "args": ["-y", "@zktx.io/sui-mcp@0.10.1"]
 }
 ```
 
@@ -348,24 +348,24 @@ For Codex, the equivalent is:
 ```toml
 [mcp_servers.sui-mcp]
 command = "npx"
-args = ["-y", "@zktx.io/sui-mcp@0.10.0"]
+args = ["-y", "@zktx.io/sui-mcp@0.10.1"]
 ```
 
-This downloads the requested published package as needed. On native Windows clients that require the command shim, use `cmd` as the command and `["/c", "npx", "-y", "@zktx.io/sui-mcp@0.10.0"]` as its arguments. A cold cache can exceed the app's startup timeout. The global install avoids per-launch package resolution. Keep the exact version in every app's configuration.
+This downloads the requested published package as needed. On native Windows clients that require the command shim, use `cmd` as the command and `["/c", "npx", "-y", "@zktx.io/sui-mcp@0.10.1"]` as its arguments. A cold cache can exceed the app's startup timeout. The global install avoids per-launch package resolution. Keep the exact version in every app's configuration.
 
 ## Switching the Installed Package
 
 ### Updating an Existing Sui MCP Installation
 
-Version 0.10.0 cannot open data folders or import backups written by 0.9.5 or earlier. It opens and imports only its own format, `sui-mcp.local-data.3`, and does not convert earlier records. At step 3, choose whether to keep or discard the old local records. Either choice works with the default app registration.
+**Updating from 0.10.0?** Keep your existing data folder and backups. Both releases use `sui-mcp.local-data.3`. Skip step 3. You still need to stop the shared backend because all connected apps must run the same package release.
 
-If you are updating from 0.9.5 or earlier, step 3 applies to your existing data folder. Skip it only when 0.10.0 already created the folder you will use. An earlier-format folder that is opened by mistake is refused at startup and left unchanged.
+**Updating from 0.9.5 or earlier?** Version 0.10.1 cannot open that folder or import its backups. It refuses the incompatible database at startup and leaves it unchanged. Follow step 3 to preserve the old records or explicitly discard them.
 
-1. Check that npm has the exact version you intend to install. Before closing your current installation, settle pending wallet prompts. For an admitted transaction with an unknown outcome, keep the attempt ID and look up the same transaction digest. Resending a swap could execute it twice.
+1. [Check that npm has the exact version you intend to install](#published-package-setup). Before closing your current installation, settle pending wallet prompts. For an admitted transaction with an unknown outcome, keep the attempt ID and look up the same transaction digest. Resending a swap could execute it twice.
 2. Disable Sui MCP in every participating app or fully quit those apps. Wait for the shared backend to exit. Closing just a chat or window can leave the old process running.
-3. **When 0.9.5 or an earlier version created the data folder:** Move the entire old Sui MCP data folder aside to keep it, or delete that folder if you explicitly choose to discard its contents. Its records remain readable only with the installation that wrote them. On restart the server creates a fresh, empty folder at the same path. If you prefer to leave the old folder in place, point every participating app to the same empty directory instead. See [folder locations and deletion effects](#database-format-mismatch).
-4. For a global install, run `npm install -g @zktx.io/sui-mcp@0.10.0` once and keep the `sui-mcp` launch command. If you use npx, update the exact package version in each registration.
-5. Reopen the connections. In each app ask for the running package, server name, version and network. Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.10.0` and `mainnet`. A fresh data folder starts with default settings. Reapply any custom endpoints or networks you use there and connect a wallet when needed.
+3. **Only for a folder created by 0.9.5 or earlier**, move the entire old Sui MCP data folder aside to keep it, or delete that folder if you explicitly choose to discard its contents. To read the preserved records, use an older Sui MCP release that supports their format. On restart the server creates a fresh, empty folder at the same path. If you prefer to leave the old folder in place, point every participating app to the same empty directory instead. See [folder locations and deletion effects](#database-format-mismatch).
+4. For a global install, run `npm install -g @zktx.io/sui-mcp@0.10.1` once and keep the `sui-mcp` launch command. If you use npx, update the exact package version in each registration.
+5. Reopen the connections. In each app [confirm the running version](#1-confirm-the-running-server) with `read_get_server_status`. Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.10.1` and `mainnet`. A fresh data folder starts with default settings. Reapply any custom endpoints or networks you use there and connect a wallet when needed.
 
 **Optional: use a different data location.** Only change the registration if you want Sui MCP to use a different path. Replace `/absolute/path/to/sui-data` below with the same absolute path in each app. On Windows, for example, use `C:/local-data/sui-data`. The folder name is yours to choose. Preserve the other settings.
 
@@ -394,7 +394,7 @@ If you are updating from 0.9.5 or earlier, step 3 applies to your existing data 
 
 If startup reports a [database format mismatch](#database-format-mismatch), check which data directory the failing app actually uses. Reinstalling npm leaves the database intact. Deleting old data or settings requires a separate choice by the user.
 
-For agents reading stored activity, 0.10.0 returns account amounts under `accountCoinFlows.rows`. Its transaction counts describe the completeness of the returned transactions, and `rowsTruncated` describes the list of asset types. Live scan `analysis.coinFlows` remains transaction-wide. [Activity tool contracts](MCP_TOOLS.md)
+For agents reading stored activity, 0.10.1 returns account amounts under `accountCoinFlows.rows`. Its transaction counts describe the completeness of the returned transactions, and `rowsTruncated` describes the list of asset types. Live scan `analysis.coinFlows` remains transaction-wide. [Activity tool contracts](MCP_TOOLS.md)
 
 ### Switching from a Different Package
 
@@ -415,7 +415,7 @@ restart first. A previous wallet pairing can remain in the wallet app; remove
 an unwanted pairing there rather than assuming new local storage disconnected it.
 
 Replace the old registration instead of adding a second one. Use
-`sui-mcp` as the default registration name. Install `@zktx.io/sui-mcp@0.10.0`
+`sui-mcp` as the default registration name. Install `@zktx.io/sui-mcp@0.10.1`
 globally and register the `sui-mcp` command, or use the exact-version
 [npx alternative](#download-on-demand-npx). A client-defined alias does not change the package,
 server identity or permissions. Remove obsolete runtime environment overrides. If you set
@@ -810,7 +810,7 @@ The startup error `Local database format does not match this runtime` means Sui 
 
 An empty tool list by itself does not show this cause. Use the startup error to confirm it.
 
-1. Use the installation that wrote the old folder to resolve outstanding wallet requests and recheck any unconfirmed submission by its original digest. This version cannot read or finish that work. Then stop Sui MCP in every participating app and wait for the shared backend to exit.
+1. In the previous installation, resolve outstanding wallet requests and recheck any unconfirmed submission by its original digest. This version cannot read or finish that work. Then stop Sui MCP in every participating app and wait for the shared backend to exit.
 2. Locate the **old Sui MCP data folder**. If the old installation used `SUI_MCP_DATA_DIR`, that setting identifies the folder. Otherwise use your platform’s default:
 
    | Platform | Default Sui MCP data folder |
@@ -820,7 +820,7 @@ An empty tool list by itself does not show this cause. Use the startup error to 
    | Linux | `$XDG_DATA_HOME/sui-mcp`, or `~/.local/share/sui-mcp` when `XDG_DATA_HOME` is unset |
 
 3. Choose what happens to the old records:
-   - **Keep them:** Move or rename the entire old folder to an unused location. Keeping it together preserves the database, its companion files and backups for use with the installation that wrote them. To leave it exactly where it is, set the [optional per-app data path](#updating-an-existing-sui-mcp-installation) to the same empty directory in every app instead. A backup in another format cannot be imported.
+   - **Keep them:** Move or rename the entire old folder to an unused location. Keeping it together preserves the database, its companion files and backups for use with a compatible Sui MCP release. To leave it exactly where it is, set the [optional per-app data path](#updating-an-existing-sui-mcp-installation) to the same empty directory in every app instead. A backup in another format cannot be imported.
    - **Discard them:** Delete only that old Sui MCP folder. This removes its activity history, saved cards, addresses, network and endpoint settings, WalletConnect sessions and keys, and backups stored inside it. An agent may delete it only when the user explicitly chooses to discard those records.
 4. Reopen the apps with the same data path and review port. Sui MCP creates a fresh database automatically. Existing default registrations need no edits if you moved or deleted the old folder.
 5. Ask for the [running package and version](#1-confirm-the-running-server) in each app. Wallet-dependent features require a new connection in the fresh profile.
@@ -847,7 +847,7 @@ If the user supplied a specific Sui address for `read_summarize_wallet_assets` o
 
 A 404 means the requested package or version could not be retrieved from the
 selected registry. Confirm the exact name and version, for example with
-`npm view @zktx.io/sui-mcp@0.10.0 version --registry=https://registry.npmjs.org`.
+`npm view @zktx.io/sui-mcp@0.10.1 version --registry=https://registry.npmjs.org`.
 A new version may not have been published or become visible yet; a mistyped name
 or an alternate/private registry can also explain the response. Check the
 publication result and registry configuration before retrying. Do not assume

@@ -6,25 +6,25 @@ For a supported DeepBook swap, the Review card shows your account, how much you 
 
 ## Install
 
-> **Upgrading an existing installation?** Version 0.10.0 cannot open data written by 0.9.5 or earlier. It opens only data written in its own format, `sui-mcp.local-data.3`. If it finds older data, it leaves that data unchanged and stops at startup, and your app may show no Sui MCP tools. Before you switch, use the installation you have now to resolve pending wallet requests or unconfirmed transactions. Then stop Sui MCP in every app.
+> **Upgrading to 0.10.1?** First [check availability and follow the update steps](docs/MCP_SETUP.md#updating-an-existing-sui-mcp-installation). Resolve pending wallet requests and check unconfirmed transactions by their original digest. Stop Sui MCP in every app and wait for the shared backend to exit.
 >
-> To keep your old records, move the entire old Sui MCP data folder aside. Only the installation that wrote them can read them, and this version cannot import its backup files. If you choose to discard them, delete only that old folder. When you restart with default settings, Sui MCP creates a new, empty data folder automatically. No version-named folder or app configuration change is required for a default installation. [Find your data folder and review what deletion removes](docs/MCP_SETUP.md#database-format-mismatch).
+> **From 0.10.0**, keep your existing folder and backups. Both releases use `sui-mcp.local-data.3`. No data move, reset or restore is required.
 >
-> Skip this step for a fresh install, or if 0.10.0 already created your data folder.
+> **From 0.9.5 or earlier**, 0.10.1 cannot open your old database or import its backups. It leaves incompatible data unchanged and stops at startup, so your app may show no Sui MCP tools. To keep the records, move the entire old folder aside for use with an older Sui MCP release that supports its format. Delete it only if you explicitly choose to discard the records. With the default setup, Sui MCP creates a fresh folder at the same path on restart. You need no version-specific folder or app configuration change for this step. [Find your folder and review what deletion removes](docs/MCP_SETUP.md#database-format-mismatch).
 
 **If your assistant cannot find `read_get_server_status`:** An empty tool list alone does not explain why. Check the app’s existing local registration and its Sui MCP startup log. The message `Local database format does not match this runtime` confirms a database mismatch. If the assistant cannot see the log, it should ask for the startup error line before suggesting a fix. [Troubleshoot a missing server](docs/MCP_SETUP.md#server-does-not-appear-in-the-client)
 
-**Choose your version first.** This README describes **0.10.0**. Run the following in Terminal or PowerShell to see the stable version on [npm](https://www.npmjs.com/package/@zktx.io/sui-mcp):
+**Choose your version first.** This README describes **0.10.1**. Run the following in Terminal or PowerShell to see the stable version on [npm](https://www.npmjs.com/package/@zktx.io/sui-mcp):
 
 ```sh
 npm view @zktx.io/sui-mcp@latest version
 ```
 
-- If it returns **0.9.5**, follow the [published 0.9.5 setup guide](https://github.com/zktx-mcp/sui-mcp/blob/v0.9.5/docs/MCP_SETUP.md).
-- For a new **0.10.0** installation, use [Node.js 24 LTS with npm](https://nodejs.org/en/download), then run the command below once. If npm reports another version, choose the guide for that release.
+- If npm reports another release, use its matching guide, such as [0.10.0](https://github.com/zktx-mcp/sui-mcp/blob/v0.10.0/docs/MCP_SETUP.md) or [0.9.5](https://github.com/zktx-mcp/sui-mcp/blob/v0.9.5/docs/MCP_SETUP.md). To check 0.10.1 specifically, see [Install with npm](docs/MCP_SETUP.md#published-package-setup).
+- If npm reports **0.10.1**, use [Node.js 24 LTS with npm](https://nodejs.org/en/download) for a new installation and run this command once.
 
 ```sh
-npm install -g @zktx.io/sui-mcp@0.10.0
+npm install -g @zktx.io/sui-mcp@0.10.1
 ```
 
 ### Connect your app
