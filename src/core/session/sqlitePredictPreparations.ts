@@ -1,10 +1,34 @@
-import type { OrderResult } from "../action/predictOrderHistory.js";
+import { openInterval } from "./predictMarkets.js";
 import type { OrderSelection } from "../action/predictOrder.js";
-import { canCheckOrderResult } from "./transactionRequest.js";
-import { readStoredTransactionRequest } from "./sqliteTransactionRequest.js";
+import { z } from "zod";
+import { orderResultSchema, type OrderResult } from "../action/predictOrderHistory.js";
+import { canCheckOrderResult, lookupFailureSchema, receiptObservationSchema, REQUEST_PROGRESS, requestProgress,
+  transactionExecutionSummarySchema, transactionRequestStatusSchema, type TransactionRequest } from "./transactionRequest.js";
+import type { WalletWorkflow } from "./walletWorkflow.js";
+import { readStoredTransactionRequest, storedRequestWork } from "./sqliteTransactionRequest.js";
 import type Database from "better-sqlite3";
 import { predictPreparationSchema, type PredictPreparation, type PredictPreparationTarget } from "./predictPreparation.js";
 import { SettingsConflict } from "./settingsOperation.js";
+
+export type GameWork = Pick<WalletWorkflow,"requestWork"|"requestWorkTime">;
+export const gameAttemptSchema = z.strictObject({
+  attemptId:z.string(), reviewSessionId:z.string(), transactionDigest:z.string(),
+  requestStatus:transactionRequestStatusSchema, reason:z.string().nullable(), requestProgress:z.enum(REQUEST_PROGRESS).nullable(),
+  lastObservation:receiptObservationSchema.nullable(), lookupFailure:lookupFailureSchema.nullable(), lookupIssue:z.string().nullable(),
+  executionStatus:transactionExecutionSummarySchema.shape.status.nullable(), executionOrigin:transactionExecutionSummarySchema.shape.origin.nullable(),
+  canCheckResult:z.boolean(), order:orderResultSchema
+});
+
+// The recorded request, current work, digest result and attributed order are independent.
+export function gameAttempt(db:Database.Database, request:TransactionRequest, live:boolean, at:Date, wallet?:GameWork) {
+  const {attemptId,reviewSessionId,transactionDigest,requestStatus,reason,lastObservation,lookupFailure,execution} = request;
+  const owner = wallet?.requestWork(attemptId);
+  return { attemptId,reviewSessionId,transactionDigest,requestStatus,reason:reason ?? null,
+    requestProgress:requestProgress(requestStatus,owner ?? storedRequestWork(db,attemptId),at) ?? null,
+    lastObservation:lastObservation ?? null, lookupFailure:lookupFailure ?? null, lookupIssue:owner?.lookupIssue ?? null,
+    executionStatus:execution?.status ?? null,executionOrigin:execution?.origin ?? null,
+    canCheckResult:live && canCheckOrderResult(request),order:request.predictOrder! };
+}
 
 export const GAME_PAGE_SIZE = 10;
 export type GamePage = { preparationId?: string | undefined; gameOffset?: number | undefined; orderOffset?: number | undefined };
@@ -66,13 +90,13 @@ export class SqlitePredictPreparations {
     this.apply(order);
   }
 
-  private capacity(p: PredictPreparation) {
+  capacity(p: PredictPreparation) {
     const totals = this.totals(p.preparationId);
     const available = BigInt(p.allowanceRaw) + BigInt(totals.confirmedNetRaw) - BigInt(totals.outstandingRiskRaw);
     return { ...totals, capacityRaw: String(available > 0n ? available : 0n) };
   }
 
-  ledger(p: PredictPreparation, offset = 0) {
+  ledger(p: PredictPreparation, offset = 0, wallet?: GameWork, at = wallet?.requestWorkTime() ?? new Date()) {
     const rows = this.db.prepare(`SELECT r.attempt_id, l.id AS live FROM review_requests r
       LEFT JOIN live_review_sessions l ON l.id=r.review_session_id
       WHERE r.predict_order_json IS NOT NULL AND json_extract(r.review_state_json,'$.humanReadableReview.order.selection.preparationId')=?
@@ -82,9 +106,7 @@ export class SqlitePredictPreparations {
       const request = readStoredTransactionRequest(this.db,attempt_id)!;
       const order = request.predictOrder!;
       if (order.terms.preparation.account !== p.account) throw Error("Inconsistent game account.");
-      return { attemptId: attempt_id, reviewSessionId: request.reviewSessionId, transactionDigest: request.transactionDigest,
-        requestStatus: request.requestStatus, executionOrigin: request.execution?.origin ?? null,
-        canCheckResult: !!live && canCheckOrderResult(request), order };
+      return gameAttempt(this.db,request,!!live,at,wallet);
     });
     return { ...this.capacity(p), orders, moreOrders: rows.length > GAME_PAGE_SIZE };
   }
@@ -101,21 +123,24 @@ export class SqlitePredictPreparations {
     const { change } = target;
     let previous: PredictPreparation | undefined;
     if (change.kind !== "start") {
-      previous = this.current({ account: target.account, preparationId: change.preparationId, revision: change.revision });
-      if (!previous ||
-          previous.wrapperId !== target.wrapperId || previous.accountId !== target.accountId) {
+      const row = this.latest(target.account,change.preparationId);
+      if (!row || row.imported || row.status === "ended" || row.revision !== change.revision ||
+          change.kind === "resume" && row.status !== "stopped" || change.kind === "stop" && row.status !== "open" ||
+          row.wrapperId !== target.wrapperId || row.accountId !== target.accountId)
         throw new SettingsConflict("This game preparation changed or is historical. Read its current setting.");
-      }
+      const { imported: _, ...prior } = row;
+      previous = prior;
     }
-    if (change.kind !== "end" && (BigInt(change.allowanceRaw) > BigInt(change.kind === "start" ? change.principalRaw : previous!.principalRaw) ||
+    if ("allowanceRaw" in change && (BigInt(change.allowanceRaw) > BigInt(change.kind === "start" ? change.principalRaw : previous!.principalRaw) ||
         change.kind === "start" && change.principalRaw === "0")) throw new SettingsConflict("Starting principal must be positive and allowed loss cannot exceed it.");
     const next = predictPreparationSchema.parse({
       preparationId: change.kind === "start" ? operationId : change.preparationId,
       account: target.account, wrapperId: target.wrapperId, accountId: target.accountId,
       principalRaw: change.kind === "start" ? change.principalRaw : previous!.principalRaw,
       retainedRaw: change.kind === "start" ? change.retainedRaw : (change.kind === "update" && change.retainedRaw) || previous!.retainedRaw,
-      allowanceRaw: change.kind === "end" ? previous!.allowanceRaw : change.allowanceRaw,
-      revision: (previous?.revision ?? 0) + 1, status: change.kind === "end" ? "ended" : "open",
+      allowanceRaw: "allowanceRaw" in change ? change.allowanceRaw : previous!.allowanceRaw,
+      revision: (previous?.revision ?? 0) + 1, status: change.kind === "end" ? "ended" :
+        change.kind === "stop" ? "stopped" : change.kind === "update" ? previous!.status : "open",
       updatedAt: now.toISOString()
     });
     return { previous, next };
@@ -127,6 +152,7 @@ export class SqlitePredictPreparations {
       this.db.prepare(`INSERT INTO predict_preparations
         (preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,retainedRaw,revision,status,updatedAt,imported)
         VALUES (@preparationId,@account,@wrapperId,@accountId,@principalRaw,@allowanceRaw,@retainedRaw,@revision,@status,@updatedAt,0)`).run(next);
+      if (next.status === "open") openInterval(this.db,next);
       if (next.revision === 1) this.initialize(next.preparationId);
       return next;
     }).immediate();

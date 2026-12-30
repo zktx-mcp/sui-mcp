@@ -1,4 +1,5 @@
 import "./view.css";
+import { mountGames } from "./games.js";
 import { signedRawToDisplay } from "../../review-app/src/format.js";
 import {
   PREDICT_API, PREDICT_BUDGET_SYNTAX, PREDICT_HEADER, PREDICT_POLL_MS,
@@ -30,7 +31,7 @@ byId("app").innerHTML = `
   <div class="brand"><span class="coin" aria-hidden="true">₿</span>
     <div><small>DeepBook Predict</small><h1>BTC / USD <span>1 min</span></h1></div>
   </div>
-  <div class="controls"><span id="updates" role="status">Reading mainnet…</span>
+  <div class="controls"><button type="button" id="show-games">Show my games</button><span id="updates" role="status">Reading mainnet…</span>
     <button id="toggle" type="button">Pause</button>
   </div>
 </header>
@@ -78,9 +79,11 @@ byId("app").innerHTML = `
     <div><small>Settlement</small><b id="priorPrice">—</b></div>
   </section>
 </div>
+<section id="games" aria-label="My Predict games" hidden></section>
 <footer><span>Sui mainnet · All times UTC</span><span id="observed"></span></footer>
 <details><summary>Market and source details</summary><div id="source"></div></details>`;
 
+const selectGameOrder = mountGames(byId("show-games"),byId("games"));
 const input = byId("amount") as HTMLInputElement;
 const plot = document.querySelector<SVGSVGElement>("#plot")!;
 type Price = NonNullable<PredictObservation["spot"]>["priceUsd"];
@@ -262,6 +265,7 @@ for (const side of directions) byId("select-" + side).addEventListener("click", 
   if (!choice) return;
   show("selection","Copy these fixed terms to chat for review. This selection stays on this round. " +
     JSON.stringify({ ...choice, side: side.toUpperCase() }));
+  selectGameOrder({...choice,side:side.toUpperCase()});
 });
 
 function comparison() {

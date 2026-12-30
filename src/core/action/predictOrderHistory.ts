@@ -1,3 +1,4 @@
+import { expirySchema } from "../read/predictObservation.js";
 import { z } from "zod";
 import { makeCanonicalRawU64StringSchema } from "../numeric/rawU64.js";
 import { suiTransactionDigestSchema as digest } from "../suiAddress.js";
@@ -22,7 +23,7 @@ export const queueFactSchema = z.discriminatedUnion("kind", [
 export type QueueFact = z.infer<typeof queueFactSchema>;
 export const orderEvidenceSchema = z.strictObject({
   clientClickAt: z.iso.datetime().optional(), signingRequestedAt: z.iso.datetime().optional(), walletRespondedAt: z.iso.datetime().optional(),
-  settlement: z.strictObject({ marketId: id, expiresAt: z.iso.datetime(), referenceRaw: raw, tickSize: raw, priceRaw: raw, checkpoint: raw }).optional(),
+  settlement: z.strictObject({ marketId: id, expiresAt: expirySchema, referenceRaw: raw, tickSize: raw, priceRaw: raw, checkpoint: raw }).optional(),
   balanceAfter: z.strictObject({ wrapperId: id, availableRaw: raw, ledgerMs: raw, checkpoint: raw }).optional(),
   enqueue: orderEnqueueSchema.optional(), observedTip: raw.optional(), throughCheckpoint: raw.optional(), events: z.array(queueFactSchema)
 });

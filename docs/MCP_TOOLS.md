@@ -45,6 +45,8 @@ not grant input permission; a saved card is read through its bound resource.
 | `read_get_deepbook_mid_price` | Implemented | Returns a DeepBook pool mid price snapshot from pinned SDK simulation reads. |
 | `read_get_predict_funds` | Implemented | Reads the connected mainnet wallet's USDC and SUI, canonical Predict wrapper, available USDC, grants and scoped queue records. |
 | `read_list_predict_preparations` | Implemented | Reads confirmed budgets for the connected wallet. Specify a preparation ID to select one game, or `historicalAccount` for historical inquiry. |
+| `read_list_predict_rounds` | Implemented | Reads a saved game report with BTC rounds and attributed orders. |
+| `session_check_predict_rounds` | Implemented | Checks and records a bounded page of market facts for a connected wallet’s local game on explicit request. |
 | `read_get_deepbook_predict` | Implemented | Observes the one-minute BTC/USD market and preceding round without a wallet. |
 | `read_get_predict_url` | Implemented | Returns the local address of the read-only Predict view. |
 | `read_get_deepbook_usdc_price_history` | Implemented | Returns pool-bound DeepBook USDC candle evidence for a requested UTC interval. |
@@ -132,6 +134,63 @@ An invalid amount fails input validation. No account or authorization is used.
 `read_get_predict_url` takes no arguments. Its `url` points to the shared
 loopback server's `/predict` page. `display` explains the Host handoff.
 This returns neither a card nor confirmation that the page opened.
+The public market works without a wallet. For saved games, open Settings
+with `{"predictView":true}`. Only the person transfers the challenge from
+their own Predict screen directly to that card. The browser holds its
+own verifier. Keep both values out of chat and tool arguments supplied by
+the model. The viewing decision applies only to that screen and account
+until the stated deadline or loss of eligibility.
+
+### Saved game reports
+
+Pass `preparationId` to `read_list_predict_rounds`. The connected wallet
+and saved read address select the account. An explicit `historicalAccount`
+selects stored records only. To check market evidence, use
+`session_check_predict_rounds` with the same game and no account override.
+It requires the current connected account. Imported games cannot advance.
+Neither tool signs, submits or checks payment.
+
+Both return `report`. Up to ten newest slots appear on one page. Pass
+`nextBefore` as the exclusive `before` boundary for older slots. These
+timestamps are UTC with milliseconds. For `moreAttempts`, keep the same
+boundary and add `pageSize` to `attemptOffset` (initially zero) for the
+next attempts in each round. Round and game totals include all pages.
+
+* `intervals` gives the mainnet bounds actually observed during open
+  revisions. A stop or end can complete even if the ledger is unavailable.
+  Coverage ends at the last verified observation, which may precede
+  confirmation. Gaps between stopped and resumed games are excluded.
+  Each attempt identifies its own market even outside verified bounds.
+  `participation` is `confirmed` on enqueue, `none` only for a whole
+  verified market with no possible participation, otherwise `unknown`.
+  Absent registry entries, longer markets, missing observations and a
+  market awaiting settlement have distinct evidence. A recorded
+  `registryRead` gives the starting checkpoint and time and the closing
+  ledger time at the market observation’s checkpoint.
+* Report the game ID and market ID together. Keep every side and attempt.
+  Raw USDC uses millionths. `totalCostRaw` subtracts change or refund
+  from escrow. `receivedRaw` includes verified change, refund and paid
+  payout less still-parked funds. Null means unconfirmed. A zero payout
+  is a confirmed amount. Use `confirmedNetRaw` for terminal results before parking,
+  `outstandingRiskRaw` for remaining exposure including parked funds and `capacityRaw` for the
+  latest game allowance plus net less exposure, floored at zero.
+  `knownGasMist` sums verified gas for submitted attempts, separately
+  from USDC. State the `missingGas` count when nonzero.
+* For both round reports and preparation ledgers, `requestStatus` and
+  `order.status` describe the saved attempt. `requestProgress` distinguishes
+  current work from imported waiting records (`not_resumable`). Report
+  `executionStatus` and `executionOrigin` separately from payment attribution.
+  Keep the original `reason`, saved node `lastObservation` and local
+  `lookupFailure` distinct. For `settlement_pending` or a current `lookupIssue`,
+  check `session_get_review_status` before another lookup.
+* `historyCheck` identifies the last market check for that target in
+  this runtime. Check its exact expiries, boundary, source, unavailable
+  slots and persistence. For payment, use `session_get_execution_result`
+  with the selected `reviewSessionId` and `attemptId` when
+  `canCheckResult` is true. Each attempt’s `check` describes a runtime
+  check separately from the saved order. A null check leaves freshness
+  unconfirmed. Read the saved results after a lost reply, then check
+  explicitly if needed. A saved report does not prove chat delivery.
 
 ## API Response Guidance
 
@@ -1801,7 +1860,7 @@ does not repeat the address-clearing effect or change its stored outcome.
 
 | Tool | Status | Purpose |
 | --- | --- | --- |
-| `settings_create_local_settings_session` | Implemented | Empty input opens Settings. A `predictPreparation` proposal uses `kind: "start"` with `principalRaw`, `allowanceRaw` and explicit `retainedRaw` in USDC millionths as decimal integer strings, `"update"` with preparation ID, revision, new allowance and optional new retention, or `"end"` with ID and revision. Starting or updating a budget requires the connected wallet's saved read address and queries mainnet for the selected Predict account's existing exposure. Ending uses the identified local preparation. The user confirms the terms on the card. `operationStatus: {operationId}` records a read-only status card. `backupDelivery: {operationId, fileId}` opens a new delivery-purpose card for the exact retained backup. These strict input forms cannot be mixed. |
+| `settings_create_local_settings_session` | Implemented | Empty input opens Settings. A `predictPreparation` proposal uses `kind: "start"` with `principalRaw`, `allowanceRaw` and explicit `retainedRaw` in USDC millionths as decimal integer strings, `"update"` with preparation ID, revision, new allowance and optional new retention, or `"stop"`, `"resume"` or `"end"` with `preparationId` and `revision`. Updates preserve open or stopped state. Ending is permanent. Starting, resuming or updating a budget requires the connected wallet's saved read address and queries mainnet for the selected Predict account's existing exposure. Stopping and ending use the identified local preparation. The separate `predictView: true` form opens a read-only viewing decision. The user confirms the terms on the card. `operationStatus: {operationId}` records a read-only status card. `backupDelivery: {operationId, fileId}` opens a new delivery-purpose card for the exact retained backup. These strict input forms cannot be mixed. |
 | `settings_get_local_settings` | Implemented | Reads requested wallet networks and stored/effective Sui endpoints, sources and pending restart information. |
 
 The result is a `kind: "settings"` card snapshot

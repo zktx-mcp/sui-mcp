@@ -231,12 +231,21 @@ const CURRENT_SCHEMA_SQL = `
       allowanceRaw TEXT NOT NULL,
       retainedRaw TEXT NOT NULL,
       revision INTEGER NOT NULL CHECK (revision > 0),
-      status TEXT NOT NULL CHECK (status IN ('open','ended')),
+      status TEXT NOT NULL CHECK (status IN ('open','stopped','ended')),
       updatedAt TEXT NOT NULL,
       imported INTEGER NOT NULL CHECK (imported IN (0,1)),
       PRIMARY KEY(preparationId,revision)
     );
     CREATE INDEX IF NOT EXISTS idx_predict_preparations_account ON predict_preparations(account,updatedAt DESC,preparationId);
+    CREATE TABLE IF NOT EXISTS predict_intervals (
+      preparationId TEXT NOT NULL, revision INTEGER NOT NULL, origin TEXT NOT NULL,
+      firstStamp TEXT, lastStamp TEXT, PRIMARY KEY(preparationId,revision),
+      FOREIGN KEY(preparationId,revision) REFERENCES predict_preparations(preparationId,revision)
+    );
+    CREATE TABLE IF NOT EXISTS predict_markets (
+      origin TEXT NOT NULL, expiresAt TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(origin,expiresAt)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_predict_market_identity ON predict_markets(origin,json_extract(data,'$.marketId'));
     CREATE TABLE IF NOT EXISTS predict_game_totals (
       preparationId TEXT PRIMARY KEY,
       confirmedNetRaw TEXT NOT NULL,
@@ -502,7 +511,7 @@ function externalActivityScansTableSql(): string {
 function settingsRevisionTriggers(): string {
   const userTables = ["accounts", "review_sessions", "review_state_snapshots",
     "review_status_transitions", "review_executions", "review_requests", "external_activity_scans",
-    "external_activity_transactions", "external_activity_observations", "local_settings", "predict_preparations"];
+    "external_activity_transactions", "external_activity_observations", "local_settings", "predict_preparations","predict_intervals","predict_markets"];
   const walletTables = ["live_wallet_connections", "wallet_connection_operations", "live_review_sessions", "live_request_authority"];
   const invalidate = (condition: string) => `
     UPDATE live_read_cards SET revision=revision+1

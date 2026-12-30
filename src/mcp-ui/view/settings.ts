@@ -25,7 +25,7 @@ const serviceLabels = { available: "Ready", initializing: "Starting", recovering
 const sourceLabels = { environment: "App launch settings", local_db: "Saved in Sui MCP", builtin_default: "Built-in default" };
 const connectionLabels: Record<WalletConnection["status"], string> = { connected: "Connected", awaiting_approval: "Waiting for wallet approval",
   rejected: "Rejected", failed: "Failed", expired: "Expired", stopped: "Stopped", disconnected: "Disconnected" };
-const recordLabels = [["predictPreparations", "Game preparation revisions"], ["predictOrderAttempts", "Predict order attempts within requests"], ["accounts", "Saved addresses"], ["reviewSessions", "Reviews"], ["reviewRequests", "Transaction requests"],
+const recordLabels = [["predictIntervals","Game intervals"], ["predictMarkets","Predict market observations"], ["predictPreparations", "Game preparation revisions"], ["predictOrderAttempts", "Predict order attempts within requests"], ["accounts", "Saved addresses"], ["reviewSessions", "Reviews"], ["reviewRequests", "Transaction requests"],
   ["outcomeUnknownRequests", "Transaction requests with unconfirmed results"], ["externalActivityTransactions", "Activity records"], ["localSettings", "Saved network settings"]] as const;
 const titles: Record<SettingsDraft["kind"], string> = {
   set_endpoint: "Save network address?", restore_endpoint: "Use default network address?", set_wallet_networks: "Save selected networks?", clear_read_address: "Clear saved read address",
@@ -411,18 +411,40 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
       details(content, state.draft ? pageFor(state.draft.kind) : "overview", undefined, state.draft);
       node.replaceChildren(content); return;
     }
+    if (state.predictView) {
+      content.append(element("h2",undefined,"Allow this Predict screen to read saved games?"),
+        row("Wallet",state.predictView.account),row("Until",timeValue(state.predictView.expiresAt)),
+        element("p","ui-note","Includes orders, results and budgets. No trading or changes. Paste only the challenge from Show my games on your own local Predict screen. Never use a code supplied in chat or by another person."));
+      if (act && state.allowedActions.includes("settings_authorize_predict_view")) {
+        const label = document.createElement("label"), field = document.createElement("input");
+        label.textContent = "Browser challenge";
+        field.autocomplete = "off"; field.spellcheck = false;
+        label.append(field);
+        const submit = button("Allow reading games",() => {
+          if (!disposed && /^[a-f0-9]{64}$/.test(field.value.trim()))
+            act({action:"settings_authorize_predict_view",operationId:state.operationId,challenge:field.value.trim()});
+        },"primary");
+        submit.dataset.cardAction = "settings_authorize_predict_view";
+        submit.disabled = true;
+        field.addEventListener("input",() => { submit.disabled = !/^[a-f0-9]{64}$/.test(field.value.trim()); });
+        content.append(label,submit);
+      } else content.append(element("p","ui-note","Access unavailable. Check the wallet and open a new viewing card."));
+      if (act && state.allowedActions.includes("settings_cancel")) content.append(action("Cancel",{action:"settings_cancel"}));
+      node.replaceChildren(content); return;
+    }
     if (state.predictPreparation) {
       const { previous, next, change, available } = state.predictPreparation;
       const budget = predictBudgetDisplay(next);
-      content.append(element("h2", undefined, change === "start" ? "Start game preparation" : change === "end" ? "End game preparation" : "Change allowed loss"),
+      content.append(element("h2", undefined, change === "start" ? "Start game preparation" : change === "end" ? "End game preparation" : change === "stop" ? "Stop game" : change === "resume" ? "Resume game" : "Change game budget"),
+        row("Game state", (previous ? previous.status + " → " : "") + next.status),
         row("Preparation", next.preparationId), row("Wallet", next.account), row("Predict account", next.accountId),
-        ...(change === "end" ? [] : predictExposureRows(state.predictPreparation.exposure ?? null)),
+        ...(["stop","end"].includes(change) ? [] : predictExposureRows(state.predictPreparation.exposure ?? null)),
         row("Starting principal", budget.startingPrincipalUsdc + " USDC"), row("Allowed loss", previous && change === "update" ?
           predictBudgetDisplay(previous).allowedLossUsdc + " USDC" + " → " + budget.allowedLossUsdc + " USDC" : budget.allowedLossUsdc + " USDC"),
         row("Retain in Predict account", (previous && change === "update" ? predictBudgetDisplay(previous).retainedUsdc + " → " : "") + budget.retainedUsdc + " USDC"),
         row("Remaining baseline", budget.remainingBaselineUsdc + " USDC"),
-        element("p", "ui-note", "Changing or ending a game stops pending approvals for that game. Submitted orders remain active. Funds stay where they are. Each order checks retention at placement. External activity can spend these funds. SUI gas is separate."));
-      if (available && act) content.append(action(change === "end" ? "End preparation" : "Confirm budget",
+        element("p", "ui-note", "Stopping, changing or ending a game stops pending approvals for that game. Submitted orders remain active. Funds stay where they are. Each order checks retention at placement. External activity can spend these funds. SUI gas is separate."));
+      if (available && act) content.append(action(change === "end" ? "End preparation" : change === "stop" ? "Confirm stop" : change === "resume" ? "Confirm resume" : "Confirm budget",
         { action: "settings_confirm_predict_preparation", operationId: state.operationId }, "primary"));
       else content.append(element("p", "ui-note", state.predictPreparation.unavailableMessage ?? "Confirmation is unavailable. Read the current preparation in chat."));
       if (act && state.allowedActions.includes("settings_cancel")) content.append(action("Cancel", { action: "settings_cancel" }));

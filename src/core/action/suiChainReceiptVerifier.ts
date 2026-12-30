@@ -1,3 +1,4 @@
+import { receiptGasSchema } from "./suiChainReceiptEvidence.js";
 import { readFundingEvents } from "../read/predictFundingEvents.js";
 import type { PredictFundingTerms } from "./predictFunding.js";
 import { isEndpointAccessDenied, withRpcDeadline } from "../suiEndpoint.js";
@@ -202,6 +203,7 @@ function attemptReceiptObservation(facts: ReceiptResponseFacts, input: {
   if (facts.sender !== input.account) {
     throw new Error("Sui mainnet receipt sender does not match the reviewed account.");
   }
+  const gas = receiptGasSchema.safeParse(facts.gasUsed);
   const { packageCalls, accountBalanceChanges, objectTypes, ...verified } = suiChainReceiptReadingSchema.parse({
     source: {
       method: "client.core.getTransaction",
@@ -212,6 +214,7 @@ function attemptReceiptObservation(facts: ReceiptResponseFacts, input: {
     },
     txDigest: input.txDigest,
     sender: facts.sender,
+    ...(gas.success ? { gasUsed: gas.data } : {}),
     effectsStatus: facts.effectsStatus,
     packageCalls: facts.packageCalls,
     accountBalanceChanges: receiptAccountChanges(facts, input.account),
@@ -232,4 +235,3 @@ function verificationFailed(message: string): SuiChainReceiptVerificationResult 
     message
   };
 }
-

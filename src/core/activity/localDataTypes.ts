@@ -3,10 +3,12 @@ import type { WalletChainId } from "../session/chainAccounts.js";
 // file and the shared server all carry this exact value, and each one is refused
 // when it differs. Change it whenever a stored field, or what a stored JSON value
 // means, changes; there is no reader, repair or conversion for another value.
-export const LOCAL_DATA_EXPORT_FORMAT = "sui-mcp.local-data.5" as const;
+export const LOCAL_DATA_EXPORT_FORMAT = "sui-mcp.local-data.6" as const;
 export const LOCAL_DATA_NETWORK = "mainnet" as const;
 
 export type LocalDataCounts = {
+  predictIntervals: number;
+  predictMarkets: number;
   predictPreparations: number;
   predictOrderAttempts: number;
   accounts: number;
@@ -30,6 +32,8 @@ export type LocalDataEnvelope = {
 };
 
 export type LocalDataPayload = {
+  predictIntervals: import("../session/predictMarkets.js").Interval[];
+  predictMarkets: import("../session/predictMarkets.js").MarketRecord[];
   predictPreparations: import("../session/predictPreparation.js").PredictPreparation[];
   accounts: AccountExportRow[];
   reviewSessions: ReviewSessionExportRow[];

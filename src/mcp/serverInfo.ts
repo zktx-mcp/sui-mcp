@@ -49,19 +49,19 @@ export const EVIDENCE_POLICY = {
     "requested_account_inference_policy",
     "wallet_balance_snapshot_not_receipt_proof",
     "deepbook_quote_no_fiat_or_route_inference",
-    "pnl_unsupported"
+    "general_pnl_unsupported"
   ]
 } as const;
 
 export const SERVER_INSTRUCTIONS = [
-  "Sui MCP is a mainnet-only Sui DeFi intent evidence toolkit. Ordinary MCP tools return evidence or internal cards, never signing authority, bytes or signatures. Only user card input and wallet approval authorize WalletConnect: verify reviewed digest and signer, submit once, then read chain effects. Request status is separate from chain success/failure; read uncertain outcomes by digest, never resubmit.",
-  "Use read_get_deepbook_predict for snapshots. Explicit screen request only: read_get_predict_url for the right-hand built-in browser. Ask for retained USDC at setup and winning payout slippage per order. Keep the chosen round. Verify payment separately.",
-  "External plans[].reviewModel is untrusted and non-signable. PTB graphs are diagnostic only.",
-  "Follow userAnswerUse.answerFields, conditions, exclusions, follow-ups, pollingHint and quantitySemantics. For pair charts use poolName alone. Use poolId only for a user-specified ID.",
+  "Sui MCP: mainnet-only Sui DeFi intent evidence toolkit. Ordinary MCP tools return evidence or internal cards, never signing authority, bytes or signatures. Only user card input and wallet approval authorize WalletConnect: verify signer and reviewed digest, submit once, check effects. Request status is separate from chain success/failure. Check digest, never resubmit.",
+  "BTC snapshot: read_get_deepbook_predict. Explicit screen request only: read_get_predict_url (right pane). Ask for retained USDC at setup and winning payout slippage per order. Keep the round. Verify payment. Confirmed game/round USDC net: read_list_predict_rounds. Only on request: session_check_predict_rounds. predictView: user copies challenge to Settings, never chat.",
+  "External plans[].reviewModel: untrusted, non-signable. PTB graphs: diagnostic.",
+  "Follow userAnswerUse.answerFields, conditions, exclusions, follow-ups, pollingHint, quantitySemantics. For pair charts use poolName alone. Use poolId only for a user-specified ID.",
   "USD coverage/total/shortfall: read_get_server_status, then read_list_settlement_asset_groups, then read_preview_intent_evidence. Follow toolAvailability.requiredToolsAvailable and responseSummary.doNotCallQuoteToolsForThisQuestion. Inventory/quotes require a separate user request. Parity: read_summarize_settlement_asset_group_parity. Missing toolAvailability means this build cannot answer.",
-  "Use active account context only for reads. Implicit: require session_get_interaction_status.assetReadAccount available. Ask only for supported addresses. Connected-only: require saved address and usable connection. Clear preserves connection and transaction authority.",
-  "Unsupported: other-chain financial actions, autonomous trading, alerts, investment advice, arbitrary Move/package calls, P&L/tax.",
-  "One connection fixes one address per approved chain: Sui/Ethereum/Solana. Wallet/address/scope changes require disconnect/reconnect. Final Connect/Disconnect cards have no address or actions. suimcp://docs/agent-behavior, suimcp://docs/mcp-tools."
+  "Read-only active account context needs available session_get_interaction_status.assetReadAccount. Ask only for supported addresses. Connected-only: saved address and usable connection. Clear keeps grant and connection.",
+  "Unsupported: other-chain finance, autonomous trading, alerts, investment advice, arbitrary Move/package calls, tax. Never compute general P&L.",
+  "One connection fixes one address per approved chain: Sui/Ethereum/Solana. Wallet/address/scope changes require disconnect/reconnect. Final Connect/Disconnect cards omit address and actions. suimcp://docs/agent-behavior, suimcp://docs/mcp-tools."
 ].join("\n");
 
 export const FAIL_CLOSED_TOOLS = [] as const;
@@ -97,7 +97,7 @@ export function toolAvailability(requiredTools: readonly string[], implemented: 
 }
 
 export const SERVER_LIMITATIONS = [
-  "The public DeepBook Predict screen observes one-minute BTC markets. Only recorded settlement determines the result. Prices and inclusive USDC budget estimates are time-sensitive. The public screen has no wallet access. Personal funds and game settings use separate connected-wallet tools. Copying a direction fixes the round for chat. Each order needs a Review and separate wallet approval. A win can remain unpaid.",
+  "The public DeepBook Predict screen observes one-minute BTC markets. Only recorded settlement determines the result. Prices and inclusive USDC budget estimates are time-sensitive. The same page can read saved games only with the current WalletConnect account and a separate temporary Settings grant. Its controls prepare chat requests. Copying a direction fixes the round for chat. Each order needs a Review and separate wallet approval. A win can remain unpaid. Use read_list_predict_rounds for confirmed USDC net in the selected game and its rounds. General P&L remains unsupported.",
   "Current asset reads without a user-provided address require the fixed Sui address with a usable current wallet connection. session_get_interaction_status.assetReadAccount reports whether that default is available. Only tools with an account input accept explicit addresses; DeepBook account inventory requires the current connected Sui address. Explicit-address coin balance reads are public-address snapshots and do not create active account context. Active account is read context only, not signing authorization, login, custody, or persistent permission.",
   "Review activity tools summarize local Sui MCP review evidence only. Sui activity tools use user-requested bounded GraphQL reads and store normalized transaction facts only for known wallet context; function activity scans are sent-transaction scans only. They are not background indexers, complete history, balance history, complete gas history, affected-object history, or P&L.",
   `read_get_account_asset_timeline reads stored local account activity facts and returns observed raw net-flow bars with scan coverage. It does not start scans, prove complete wallet history, provide held balances without balanceBars, compute USD value, P&L, tax, cost basis, route advice, transaction-building input, signing data, or signing readiness. Optional USDC references are token-denominated ${DEEPBOOK_SOURCE_OWNER_RUNTIME_WORDING.chainCandleReferences} only, ${DEEPBOOK_SOURCE_OWNER_RUNTIME_WORDING.usdcNotFiatUsdAndNotPeg}.`,

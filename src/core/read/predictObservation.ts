@@ -9,10 +9,11 @@ const value = z.strictObject({
 });
 const identifier = z.string().regex(/^0x[0-9a-f]{64}$/);
 const timestamp = z.iso.datetime();
+export const expirySchema = z.iso.datetime({ precision: 3 }).refine(v => Date.parse(v) > 0 && Date.parse(v) % 60000 === 0);
 const round = z.strictObject({
   marketId: identifier,
   opensAt: timestamp,
-  expiresAt: timestamp,
+  expiresAt: expirySchema,
   referencePriceUsd: value.nullable(),
   settlementPriceUsd: value.nullable(),
   settlement: z.enum(["unsettled", "pending", "settled"]),
@@ -66,5 +67,8 @@ export type PredictObservation = z.infer<typeof predictObservationSchema>;
 export const PREDICT_PAGE = "/predict";
 export const PREDICT_API = "/api/predict";
 export const PREDICT_POLL_MS = 3_000;
+export const PREDICT_GAMES = "/api/predict/games";
+export const PREDICT_PROOF = "x-sui-predict-view";
+export const PREDICT_SELECTION = "x-sui-predict-selection";
 export const PREDICT_HEADER = "x-sui-mcp-predict";
 export const PREDICT_BUDGET_SYNTAX = /^[0-9]{1,14}(\.[0-9]{1,6})?$/;

@@ -359,7 +359,7 @@ This downloads the requested published package as needed. On native Windows clie
 
 **Updating from 0.10.0 or 0.10.1?** Keep your existing data folder and backups. Published versions 0.10.0, 0.10.1 and 0.10.2 use `sui-mcp.local-data.3`. Skip step 3 when updating among those published releases. You still need to stop the shared backend because all connected apps must run the same package release.
 
-**Switching to the Predict-enabled source checkout?** Stop the published runtime in every app. Keep its folder and backups with that installation. Configure every app to launch the built checkout using the [developer checkout setup](#developer-checkout-setup) and a new empty `SUI_MCP_DATA_DIR`. Reconnect the wallet there. The checkout also reports version 0.10.2. Check its advertised tools for `read_get_predict_funds`; its backups identify their format as `sui-mcp.local-data.5`. The npm commands below install the published package.
+**Switching to the Predict-enabled source checkout?** Stop the published runtime in every app. Keep its folder and backups with that installation. Configure every app to launch the built checkout using the [developer checkout setup](#developer-checkout-setup) and a new empty `SUI_MCP_DATA_DIR`. Reconnect the wallet there. The checkout also reports version 0.10.2. Check its advertised tools for `read_list_predict_rounds`; its backups identify their format as `sui-mcp.local-data.6`. The npm commands below install the published package.
 
 **Updating the published package from 0.9.5 or earlier?** Version 0.10.2 cannot open that folder or import its backups. It refuses the incompatible database at startup and leaves it unchanged. Follow step 3 to preserve the old records or explicitly discard them.
 
@@ -454,9 +454,38 @@ request this public data. Pause stops updates. If an update fails, check
 that Sui MCP is running, then choose Retry. Reopen the view after changing
 the server port.
 
+### Show my games
+
+Use the existing WalletConnect connection and its saved Sui read address.
+Choose **Show my games** on the Predict screen. Copy the **chat request**
+into chat to open the viewing card. Paste the **browser challenge** directly
+from your screen into that Settings card. Never send it in chat or use a
+code someone gives you. Check the wallet, viewing scope and deadline.
+Choose **Allow reading games**, then **Reload saved results** on Predict.
+If copying is unavailable, select the text and copy it manually.
+
+Choose a game or enter a starting budget. A game control prepares a
+request to copy to chat. Confirm the change in Settings and reload the
+saved results. **Stop game** suspends new orders. **Resume game** opens
+a new revision. **End game permanently** closes that game. Changes stop
+pending approvals. Submitted orders remain on chain. Withdrawal requires
+a separate review.
+
+**Check round history** prepares a chat request for the selected page of
+market observations. **Check this order** prepares a payment check for
+the selected attempt. Send the chosen request, then reload saved results.
+Check the reported time, coverage and storage outcome. A later payment
+updates the same round. The displayed loss allowance includes outstanding
+risk and differs from the funds available in the Predict account.
+
+Hiding or closing the screen leaves games unchanged. If access expires,
+the connection changes or Sui MCP restarts, authorize the screen again.
+A restart never repeats an order. When the browser or card is unavailable,
+ask for saved rounds in chat with the game ID and wallet address.
+
 ## Direct Predict orders
 
-Use the source checkout with a new empty `SUI_MCP_DATA_DIR` and reconnect on mainnet. Keep folders and backups from `sui-mcp.local-data.3` or `.4` with the matching installation. The order format is `sui-mcp.local-data.5`. Restoring a compatible backup replaces local risk records. Imported games and orders are history only.
+Use the source checkout with a new empty `SUI_MCP_DATA_DIR` and reconnect on mainnet. Keep folders and backups from `sui-mcp.local-data.3`, `.4` or `.5` with the matching installation. The current format is `sui-mcp.local-data.6`. Restoring a compatible backup replaces local risk records. Imported games and orders are history only.
 
 1. Ask for Predict funds. Check the wallet's SUI for gas, available Predict USDC and other access to the account. If needed, review account creation or a deposit separately.
 2. State the game’s starting principal, maximum loss and how much USDC to leave in the Predict account on each order. Say zero explicitly if no reserve is needed. Confirm in Settings. The loss limit uses confirmed results across edits and holds back outstanding risk. Other apps can still spend from this account.
@@ -539,7 +568,7 @@ A card accepts one read selection. Moving between chats or recreating its frame 
 
 First-time installations automatically create the default data folder and database with built-in mainnet endpoints and initial Sui connection scope. No data-directory override or custom endpoint is required. Wallet-dependent features require a connection; public-address reads do not.
 
-A mismatched existing database is refused before writes; incompatible databases and backups are not migrated or converted. The published 0.10.2 package uses `sui-mcp.local-data.3`. The Predict-enabled source checkout uses `sui-mcp.local-data.5`. Each installation accepts only its own database and backup format. A database with different table, constraint or field definitions also requires an empty data folder. Startup leaves existing files and their committed records in place. Follow [Database format mismatch](#database-format-mismatch) to preserve the old files or explicitly choose a fresh start. Environment overrides keep their existing precedence. See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for the current format, backup scope and card-result retention. Card results do not expire with the input period and can increase DB size. Reset/import removes them along with the affected local data; it is not a card-only space cleanup operation.
+A mismatched existing database is refused before writes; incompatible databases and backups are not migrated or converted. The published 0.10.2 package uses `sui-mcp.local-data.3`. The Predict-enabled source checkout uses `sui-mcp.local-data.6`. Each installation accepts only its own database and backup format. A database with different table, constraint or field definitions also requires an empty data folder. Startup leaves existing files and their committed records in place. Follow [Database format mismatch](#database-format-mismatch) to preserve the old files or explicitly choose a fresh start. Environment overrides keep their existing precedence. See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for the current format, backup scope and card-result retention. Card results do not expire with the input period and can increase DB size. Reset/import removes them along with the affected local data; it is not a card-only space cleanup operation.
 
 ## Local Settings
 
@@ -832,7 +861,7 @@ separate condition and does not by itself shut down the parent read service.
 
 ### Database format mismatch
 
-The startup error `Local database format does not match this runtime` means Sui MCP refused to open the database before writing to it. The folder has a different format or schema from the runtime you launched. Published 0.10.2 expects `sui-mcp.local-data.3`, and the Predict-enabled source checkout expects `sui-mcp.local-data.5`. The old database and its committed records are unchanged, and reinstalling the package leaves them in place. There is no conversion or partial import.
+The startup error `Local database format does not match this runtime` means Sui MCP refused to open the database before writing to it. The folder has a different format or schema from the runtime you launched. Published 0.10.2 expects `sui-mcp.local-data.3`, and the Predict-enabled source checkout expects `sui-mcp.local-data.6`. The old database and its committed records are unchanged, and reinstalling the package leaves them in place. There is no conversion or partial import.
 
 An empty tool list by itself does not show this cause. Use the startup error to confirm it.
 

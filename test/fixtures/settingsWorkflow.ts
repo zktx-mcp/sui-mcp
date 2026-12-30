@@ -19,6 +19,7 @@ import { walletWorkflowFixture } from "./walletWorkflow.js";
 // External endpoint/wallet/chain sources are synthetic. Settings/CardStore,
 // SQLite admission/replacement, file I/O, digests and supervisor paths are real.
 export async function settingsWorkflowFixture(options: Parameters<typeof walletWorkflowFixture>[0] & {
+  predictClock?:import("../../src/core/session/predictMarkets.js").ClockRead;
   readPredictExposure?: NonNullable<ConstructorParameters<typeof SettingsWorkflow>[0]["readPredictExposure"]>;
   existingWallet?: Awaited<ReturnType<typeof walletWorkflowFixture>>;
   existingLocalData?: SqliteLocalDataService;
@@ -38,7 +39,7 @@ export async function settingsWorkflowFixture(options: Parameters<typeof walletW
     hasUnsavedWalletOutcome: () => wallet.records.hasUnsavedSignatureOutcome() || wallet.workflow.hasHeldConnectionWork(),
     onDataReplaced: () => { wallet.access.dataReplaced(); wallet.workflow.dataReplaced(); settings.dataReplaced(); },
     verifySuiGrpcUrl: options.verifyEndpoint ?? (async () => {}), verifySuiGraphqlUrl: options.verifyEndpoint ?? (async () => {}) }));
-  const settings = new SettingsWorkflow({ ...(options.readPredictExposure ? { readPredictExposure: options.readPredictExposure } : {}), records, files, preferences, activity: wallet.activity, localData, validateUpload: options.validateUpload ?? validateSealedBackup, wallet: wallet.workflow,
+  const settings = new SettingsWorkflow({ ...(options.predictClock ? {predictClock:options.predictClock} : {}), ...(options.readPredictExposure ? { readPredictExposure: options.readPredictExposure } : {}), records, files, preferences, activity: wallet.activity, localData, validateUpload: options.validateUpload ?? validateSealedBackup, wallet: wallet.workflow,
     assertCurrent: wallet.access.assertCurrent, runMaintenance: (work) => wallet.run(work),
     resolveEndpoint: (input) => localSettings.resolveEndpointChange(input),
     verifyEndpoint: (input) => localSettings.prepareEndpointChange(input),
@@ -85,11 +86,12 @@ export async function settingsWorkflowFixture(options: Parameters<typeof walletW
 }
 
 export async function connectPredictReads(f: Awaited<ReturnType<typeof settingsWorkflowFixture>>,
-  predictFunds?: Parameters<typeof registerPredictFundsTools>[1]["predictFunds"]) {
+  predictFunds?: Parameters<typeof registerPredictFundsTools>[1]["predictFunds"],
+  predictHistory?: Parameters<typeof registerPredictFundsTools>[1]["predictHistory"]) {
   const server = new McpServer({ name: "game-settings", version: "1" });
   const host = new Client({ name: "settings-host", version: "1" });
   const { logger, workflow, activity: activityStore } = f.wallet;
-  registerPredictFundsTools(server, { logger, workflow, activityStore, ...(predictFunds ? { predictFunds } : {}) });
+  registerPredictFundsTools(server, { ...(predictHistory ? {predictHistory} : {}), logger, workflow, activityStore, ...(predictFunds ? { predictFunds } : {}) });
   const [local, peer] = InMemoryTransport.createLinkedPair();
   await f.wallet.run(() => server.connect(peer));
   await host.connect(local);

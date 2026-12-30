@@ -544,7 +544,7 @@ export function startCard(kind: CardKind, renderer: CardRenderer): void {
     const restore = object(data?.restoreCheck);
     const settingsInputBlocked = settings && available && snapshot?.state === "ready" && !snapshot.input.backupDelivery &&
       !commandFlight && !settingsFileTransfer && !data?.result && data?.observe !== true &&
-      (data?.predictPreparation ? !permitted.includes("settings_confirm_predict_preparation") :
+      (data?.predictView ? !permitted.includes("settings_authorize_predict_view") : data?.predictPreparation ? !permitted.includes("settings_confirm_predict_preparation") :
         restore?.status === "cannot_restore" && ["operation_busy", "wallet_request_unsettled"].includes(String(restore.reason)) ||
         !permitted.includes("settings_select") || !permitted.includes("settings_download_backup") || data?.phase === "prepared" && !permitted.includes("settings_confirm") ||
         data?.phase === "draft" && object(data.draft)?.kind !== undefined && object(data.draft)?.kind !== "import_local_data" && !permitted.includes("settings_prepare"));

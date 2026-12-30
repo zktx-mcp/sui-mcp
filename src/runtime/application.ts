@@ -10,7 +10,7 @@ import { dirname } from "node:path";
 import { WalletSdkProcess } from "./walletSdkProcess.js";
 import { WALLETCONNECT_PROJECT_ID } from "./walletConnectConfig.js";
 import { WalletWorkflow } from "../core/session/walletWorkflow.js";
-import { SettingsWorkflow } from "../core/session/settingsWorkflow.js";
+import { SettingsWorkflow, PREDICT_BOUNDARY_TIMEOUT_MS } from "../core/session/settingsWorkflow.js";
 import { SettingsFileStore } from "../core/session/settingsFileStore.js";
 import { randomUUID } from "node:crypto";
 import { SqliteActivityStore } from "../core/activity/sqliteActivityStore.js";
@@ -20,7 +20,7 @@ import { ADAPTER_PROMPT_SURFACES } from "../adapters/adapterPromptSurfaces.js";
 import { TransactionActivityService } from "../core/activity/transactionActivityService.js";
 import { createSuiReadService } from "../core/read/readService.js";
 import { predictAccountIdentity } from "../core/read/predictAccountIdentity.js";
-import { predictClock } from "../core/read/deepbookPredict.js";
+import { predictClock, readPredictSlots } from "../core/read/deepbookPredict.js";
 import { accountBalance, predictWrapperState, readPredictExposure, readPredictFunds } from "../core/read/predictFunds.js";
 import { mainnetPredictSource, predictReadClient } from "../core/read/deepbookPredict.js";
 import { PREDICT_PAGE } from "../core/read/predictObservation.js";
@@ -177,6 +177,10 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       logger,
       predict: {
         url: predictUrl,
+        saved(proof,page) {
+          access.assertCurrent();
+          return workflow && store.predictRounds.readPrivate(proof,page,workflow);
+        },
         async read(input, signal) {
           access.assertCurrent();
           const result = await readService.readDeepbookPredict(input, AbortSignal.any([marketReadLifetime(), signal]));
@@ -220,6 +224,8 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
     });
     const settingsRecords = store.createSettingsWorkflowStore(ownerId);
     settings = new SettingsWorkflow({ records: settingsRecords, files: new SettingsFileStore(dirname(bootConfig.activityDatabasePath)),
+      predictClock: () => withRpcDeadline(PREDICT_BOUNDARY_TIMEOUT_MS, signal =>
+        predictClock(predictReadClient(config.grpcUrl,signal),signal),marketReadLifetime()),
       readPredictExposure: account => observeFunds(readPredictExposure, account, owner.signal),
       activity: store, localData, validateUpload: validateSealedBackup, preferences: preferencesRepository, wallet: workflow, assertCurrent: access.assertCurrent, runMaintenance: (work) => access.run(work),
       resolveEndpoint: (input) => localSettings.resolveEndpointChange(input),
@@ -250,6 +256,26 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
     const mcp = createInternalMcpHandler(() => createMcpServer({
       marketReadLifetime,
       predictUrl,
+      predictHistory: request => {
+        const signal = AbortSignal.any([marketReadLifetime(),request,AbortSignal.timeout(8000)]);
+        const client = predictReadClient(config.grpcUrl,signal);
+        const clock = () => predictClock(client,signal);
+        return { clock, async read(expiries) {
+          const start = await clock();
+          const slots = await readPredictSlots(client,expiries.map(at => BigInt(Date.parse(at))),signal);
+          const end = await clock();
+          if (end.time < start.time || end.checkpoint < start.checkpoint) throw Error("Stale market lookup.");
+          return slots.map((slot,i) => {
+            const expiresAt = expiries[i]!, checkpoint = String(end.checkpoint);
+            const registryRead = {start:{checkpoint:String(start.checkpoint),ledgerMs:String(start.time)},endLedgerMs:String(end.time)};
+            if (slot === "unavailable") return null;
+            if (typeof slot === "string") return {kind:slot,expiresAt,checkpoint,registryRead};
+            if (slot.settlement !== null && end.time < slot.expires) return null;
+            return { kind:"market" as const, expiresAt,checkpoint,registryRead,marketId:slot.id,tickSize:String(slot.tickSize),
+              referenceRaw:slot.reference === null ? null : String(slot.reference),priceRaw:slot.settlement === null ? null : String(slot.settlement) };
+          });
+        }};
+      },
       predictFunds: (account, signal) => observeFunds(readPredictFunds, account, signal),
       assertCurrent: access.assertCurrent,
       cards: { store: cards! },

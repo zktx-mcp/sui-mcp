@@ -28,6 +28,13 @@ checks that market's dynamic fields and withholds estimates for unverified
 bands, applicable non-unit multipliers or missing required inventory.
 No account plan or transaction execution is used.
 
+The explicit game history check reuses the BTC registry lookup and
+`ExpiryMarket` decoder at up to ten exact minute expiries. Mainnet service
+checkpoints bound the read. Missing registry entries and verified longer
+markets remain distinct from failed lookups. Order and history checks
+contribute to the same settlement record. Only attributed queue events
+can establish payment.
+
 ## Predict account funding
 
 The pinned account SDK supplies the mainnet registry and the Move type tags for its wrapper and account keys. Both keys contain the connected wallet’s BCS address. The server and cards use the Sui SDK’s `deriveObjectID` with these inputs to verify both IDs. Card builds embed the deployment values and USDC units. The pinned account SDK’s `AccountContract.balance` supplies available USDC, including eligible unsettled deliveries. Queue records identify custody by internal account ID. The wallet's USDC and SUI totals come from the wallet inventory read.

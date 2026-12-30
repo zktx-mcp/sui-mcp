@@ -36,9 +36,9 @@ Continue only if it prints `0.10.2`. If npm returns 404, [check the available re
 > - **0.10.0 or 0.10.1** — Keep your folder and backups. They use the same `sui-mcp.local-data.3` format as 0.10.2.
 > - **0.9.5 or earlier** — 0.10.2 cannot open that database or import its backups. [Preserve the old folder before starting with an empty one](docs/MCP_SETUP.md#database-format-mismatch). An update never requires deleting your records.
 
-The source build supports [direct BTC orders](docs/MCP_SETUP.md#direct-predict-orders) with one wallet approval per order. Review the total USDC limit, conditional payout floor and separate SUI gas. Ask for the order result again to check later payment.
+The source build supports [direct BTC orders](docs/MCP_SETUP.md#direct-predict-orders) with one wallet approval per order. Review the total USDC limit, conditional payout floor and separate SUI gas. Ask for the order result again to check later payment. On the same Predict screen, choose **Show my games** and confirm read access in Settings to see saved rounds and remaining loss allowance.
 
-This build uses `sui-mcp.local-data.5`. Preserve any `.4` folder and backups with their matching build. Keep any published 0.10.2 profile and its backups for that release. Set `SUI_MCP_DATA_DIR` to a new empty directory for the source build and reconnect your wallet there.
+This build uses `sui-mcp.local-data.6`. Preserve any `.4` or `.5` folder and backups with their matching build. Keep any published 0.10.2 profile and its backups for that release. Set `SUI_MCP_DATA_DIR` to a new empty directory for the source build and reconnect your wallet there.
 
 **2. Install the [official npm package](https://www.npmjs.com/package/@zktx.io/sui-mcp).** Include `@zktx.io/`. The unscoped npm package `sui-mcp` belongs to another project.
 
@@ -71,7 +71,7 @@ If tools are missing, [check the registration and startup log](docs/MCP_SETUP.md
 
 - Financial actions are limited to Sui mainnet, where swaps use real funds. External payment and action proposals are for inspection only. A review cannot guarantee safety or execution.
 - You choose the tokens. Sui MCP does not rank venues, choose routes or recommend a best price. A quote cannot guarantee a minimum amount or execution. Never combine separate quotes to calculate payment coverage or a shortfall.
-- USDC and USDT are tokens. Their prices can move away from one US dollar. Sui MCP cannot cash them out to a bank or calculate profit and loss, taxes or cost basis.
+- USDC and USDT are tokens. Their prices can move away from one US dollar. Sui MCP can report confirmed USDC net results for a selected Predict game and its rounds. Bank cash-out, general profit and loss, taxes and cost basis remain unsupported.
 - Public reads contact network services. Local records can include addresses, reviews and [requested activity scans](docs/TRANSACTION_ACTIVITY_LOG.md). These scans cover a limited range. Never paste a private key, recovery phrase or wallet pairing code into chat.
 
 ## Guides

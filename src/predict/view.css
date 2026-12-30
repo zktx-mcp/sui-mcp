@@ -165,3 +165,21 @@ summary:hover, summary:active { color: var(--gold); }
   .previous small { letter-spacing: .04em; }
   figcaption { gap: 3px; font-size: .72rem; }
 }
+
+#games { margin-top: 20px; padding: clamp(14px,2vw,28px); border: 1px solid var(--rule); border-radius: 16px; background: #042a23; }
+#games h2, #games h3, #games p, #games summary { margin: 10px 0; }
+#games h3 { color: #fff1c2; }
+#games button, #show-games, #games input, #games textarea {
+  padding: 10px 14px; min-height: 44px; max-width: 100%; margin: 4px 6px 4px 0;
+  border-radius: 8px; border: 1px solid var(--rule); font: inherit; color: inherit; background: #01241d;
+}
+#games button, #show-games { cursor: pointer; color: #ffe19b; font-weight: 650; white-space: normal; }
+#games button:hover, #show-games:hover { background: #15573d; border-color: var(--gold); }
+#games textarea { display: block; width: 100%; min-height: 6rem; user-select: text; font: 14px/1.5 ui-monospace,monospace; }
+#games label { display: inline-block; margin: 10px 12px 10px 0; max-width: 100%; }
+#games input { display: block; font: 16px system-ui,sans-serif; color: white; }
+#games article { padding: 16px; border-top: 1px solid var(--rule); margin-top: 16px; background: #023930; }
+#games article section { padding: 12px; background: #032c24; margin-top: 10px; }
+#games [role=status]:not(:empty) { padding-block: 8px; }
+#games [role=status]:focus { scroll-margin: 20px; }
+.controls { flex-wrap: wrap; }

@@ -1,3 +1,4 @@
+import { intervalSchema, marketRecordSchema, ordered, openSpans, projectOrder, type Interval } from "../session/predictMarkets.js";
 import { reviewedOrder } from "../action/predictOrder.js";
 import { orderEvidenceSchema } from "../action/predictOrderHistory.js";
 import { reconcileOrder } from "../session/predictOrderAccounting.js";
@@ -200,6 +201,7 @@ function backupRows<T>(schema: z.ZodType<T>, exactCount?: number) {
 }
 
 const payloadSchema: z.ZodType<LocalDataPayload> = z.object({
+  predictIntervals: backupRows(intervalSchema), predictMarkets: backupRows(marketRecordSchema),
   predictPreparations: backupRows(predictPreparationSchema),
   accounts: backupRows(accountRowSchema),
   reviewSessions: backupRows(reviewSessionRowSchema),
@@ -268,11 +270,29 @@ function validatePayloadSemantics(
   validateAdapterLifecycle: AdapterLifecycleValidator
 ): void {
   const revisions = new Map(data.predictPreparations.map(row => [row.preparationId + "/" + row.revision, row]));
+  const periods = new Map<string,Interval>();
+  const last = new Map<string,Interval>();
+  const gamesById = new Map<string,Interval[]>();
+  for (const i of [...data.predictIntervals].sort((x,y) => x.revision-y.revision)) {
+    const key = i.preparationId + "/" + i.revision, prior = last.get(i.preparationId);
+    if (periods.has(key) || revisions.get(key)?.status !== "open" || prior && (prior.origin !== i.origin ||
+        prior.lastStamp && i.firstStamp && !ordered(prior.lastStamp,i.firstStamp))) throw invalidBackup("invalid_game_interval");
+    periods.set(key,i);
+    const game = gamesById.get(i.preparationId) ?? [];
+    game.push(i);
+    gamesById.set(i.preparationId,game);
+    if (!prior || i.lastStamp) last.set(i.preparationId,i);
+  }
+  const markets = new Map(data.predictMarkets.map(m => [m.origin+"/"+m.data.expiresAt,m.data]));
+  if (markets.size !== data.predictMarkets.length) throw invalidBackup("duplicate_market_slot");
+  const unbound = new Set(markets.keys());
+  ensureUnique(data.predictMarkets.flatMap(m => m.data.kind === "market" ? [m.origin+"/"+m.data.marketId] : []),"duplicate_market");
   for (const prep of data.predictPreparations) {
+    if (prep.status === "open" && !periods.has(prep.preparationId+"/"+prep.revision)) throw invalidBackup("missing_interval");
     const prior = revisions.get(prep.preparationId + "/" + (prep.revision - 1));
     if (prep.revision === 1 ? prep.status !== "open" :
-        !prior || prior.status !== "open" || prior.account !== prep.account || prior.principalRaw !== prep.principalRaw ||
-        (prep.status === "ended" && (prior.allowanceRaw !== prep.allowanceRaw || prior.retainedRaw !== prep.retainedRaw)))
+        !prior || prior.status === "ended" || prior.account !== prep.account || prior.principalRaw !== prep.principalRaw ||
+        (prep.status !== prior.status && (prior.allowanceRaw !== prep.allowanceRaw || prior.retainedRaw !== prep.retainedRaw)))
       throw invalidBackup("invalid_predict_revision");
     const identity = predictAccountIdentity(prep.account);
     if (identity.wrapperId !== prep.wrapperId || identity.accountId !== prep.accountId) throw invalidBackup("invalid_predict_account_binding");
@@ -361,13 +381,17 @@ function validatePayloadSemantics(
     if (terms) {
       const plan = validateJsonColumn(session.plan_json, "plan_json", actionPlanSchema);
       const prep = revisions.get(terms.selection.preparationId + "/" + terms.selection.revision);
-      if (!row.predict_order_json || !isDeepStrictEqual(terms.selection, plan.adapterData) || !isDeepStrictEqual(terms.preparation,prep) ||
+      if (prep?.status !== "open" || !row.predict_order_json || !isDeepStrictEqual(terms.selection, plan.adapterData) || !isDeepStrictEqual(terms.preparation,prep) ||
           (row.submission_admitted_at && (orderDigests.has(row.transaction_digest) || row.submission_admitted_at >= terms.approvalDeadline)))
         throw invalidBackup("invalid_order_binding");
       if (row.submission_admitted_at) orderDigests.add(row.transaction_digest);
       const evidence = validateJsonColumn(row.predict_order_json,"predict_order_json",orderEvidenceSchema);
       try {
-        reconcileOrder(terms,evidence,row.transaction_digest,row.request_status === "awaiting_signature",!!row.submission_admitted_at,result?.status);
+        const i = periods.get(prep.preparationId+"/"+prep.revision)!;
+        const slot = i.origin+"/"+terms.selection.expiresAt;
+        unbound.delete(slot);
+        const facts = projectOrder(terms,evidence,markets.get(slot),!!row.submission_admitted_at && result?.status === "success");
+        reconcileOrder(terms,facts,row.transaction_digest,row.request_status === "awaiting_signature",!!row.submission_admitted_at,result?.status);
       } catch { throw invalidBackup("invalid_order_evidence"); }
       if (evidence.enqueue) {
         const key = evidence.enqueue.marketId + "/" + evidence.enqueue.recordId;
@@ -402,6 +426,21 @@ function validatePayloadSemantics(
     if (!parsed.success) throw invalidBackup("invalid_review_request_state");
     if (row.updated_at < row.created_at || (row.signature_verified_at !== null && row.signature_verified_at < row.created_at) ||
         (row.submission_admitted_at !== null && (row.signature_verified_at === null || row.submission_admitted_at < row.signature_verified_at))) throw invalidBackup("invalid_review_request_time");
+  }
+  // Market-only records need a slot in an observed game of that origin.
+  // Sweep both sets in order without expanding long ledger intervals.
+  const ranges = new Map<string,ReturnType<typeof openSpans>>();
+  for (const game of gamesById.values()) {
+    const origin = game[0]!.origin, spans = ranges.get(origin) ?? [];
+    spans.push(...openSpans(game));
+    ranges.set(origin,spans);
+  }
+  for (const spans of ranges.values()) spans.sort((a,b) => b.start-a.start);
+  for (const key of [...unbound].sort()) {
+    if (!markets.get(key)!.registryRead) throw invalidBackup("missing_market_observation");
+    const at = Date.parse(markets.get(key)!.expiresAt), spans = ranges.get(key.split("/")[0]!);
+    while (spans?.length && spans.at(-1)!.end < at-60000) spans.pop();
+    if (!spans?.length || spans.at(-1)!.start >= at) throw invalidBackup("invalid_market_origin");
   }
   for (const row of data.reviewSessions) {
     const latest = latestBySession.get(row.id);
@@ -821,6 +860,7 @@ export function invalidBackup(reason: string, details: Record<string, unknown> =
 
 export function countsForPayload(data: LocalDataPayload): LocalDataCounts {
   return {
+    predictIntervals:data.predictIntervals.length, predictMarkets:data.predictMarkets.length,
     predictPreparations: data.predictPreparations.length,
     predictOrderAttempts: data.reviewRequests.filter(row => row.predict_order_json !== null).length,
     accounts: data.accounts.length,

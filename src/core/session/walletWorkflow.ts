@@ -3,7 +3,7 @@ import { unavailableOrderCheck, type OrderCheck, type OrderResult, type OrderEvi
 import { requiredWrapperStatus, type PredictFundingTerms } from "../action/predictFunding.js";
 import { SUI_DECIMALS, SUI_TYPE_ARG } from "@mysten/sui/utils";
 import { randomUUID } from "node:crypto";
-import { attemptWorkFacts, fixedReviewTarget, workflowConnectionEligibility, walletActionDecision, type ConnectionContext, type EvaluatedWorkflowState, type LookupWork, type ReviewReadTarget } from "./workflowState.js";
+import { attemptWorkFacts, lookupSettlement, lookupSettlementNextStep, fixedReviewTarget, workflowConnectionEligibility, walletActionDecision, type ConnectionContext, type EvaluatedWorkflowState, type LookupWork, type ReviewReadTarget } from "./workflowState.js";
 import { SessionStoreError } from "./sessionErrors.js";
 import { readWalletTransaction } from "./transactionMaterialStore.js";
 import type { ClientWithCoreApi } from "@mysten/sui/client";
@@ -119,6 +119,8 @@ export class WalletWorkflow {
   private readonly pairings = new Map<string, WalletDisplay>();
   // `explicit` is the purpose of the in-flight read; a direct request joining
   // an automatic read upgrades it so its result is kept after a stop.
+  private readonly orderChecks = new Map<string,{ checkedAt:string; receipt:string; observation:OrderCheck|null }>();
+  orderCheckFor(attemptId:string) { return this.orderChecks.get(attemptId) ?? null; }
   private readonly orderReads = new Map<string,Promise<OrderCheck>>();
   private readonly observing = new Map<string, { explicit: boolean; result: Promise<void> }>();
   // Sign commands still with the SDK child. A stop, deadline or connection
@@ -207,6 +209,7 @@ export class WalletWorkflow {
     this.assertCurrent();
     if (event.runId !== this.options.runtime.runId) return;
     const runtime = this.options.runtime;
+    if (event.type === "lost" || event.type === "exit") this.clearPredictViews();
     if (event.type === "snapshot") {
       // A new run's ready state ends earlier runs' pending flags, except for the
       // Connect operations this parent still holds: their removal result must
@@ -328,6 +331,7 @@ export class WalletWorkflow {
     deliver({ type: "lost", runId, reason: "wallet_state_unavailable" });
   }
   fenceForSettings(runId: string): void {
+    this.clearPredictViews();
     this.assertCurrent();
     // The admitted restart has already stopped this run's requests. Ask the
     // child not to dispatch before the fence makes the run unreachable.
@@ -350,6 +354,8 @@ export class WalletWorkflow {
     });
   }
   dataReplaced(): void {
+    this.clearPredictViews();
+    this.orderChecks.clear();
     this.pairings.clear(); this.pendingWrites.clear(); this.connectCleanups.clear(); this.retainedCheckOwed = undefined; this.options.records.dataReplaced();
     const status = this.options.runtime.availability().status;
     if (status === "initializing" || status === "recovering") this.options.runtime.dataReplaced();
@@ -665,6 +671,35 @@ export class WalletWorkflow {
       walletObservation: state.walletObservation, canDisconnect: state.canDisconnect,
       connectionReconciliationRequired: state.connectionReconciliationRequired, assetReadAccount: state.assetReadAccount ?? { status: "address_required" } };
   }
+  clearPredictViews() { this.options.records.viewing.clear(); }
+  preparePredictView(id:string, account:string, deadline:string) {
+    const record = this.options.records.currentConnection(), c = record?.connection;
+    if (!record?.topic || !record.runId || !c) return;
+    const expiresAt = new Date(Math.min(Date.parse(deadline),Date.parse(c.expiresAt))).toISOString();
+    this.options.records.viewing.begin(id,{ account, expiresAt, connectionId:c.connectionId, topic:record.topic,
+      ownerId:this.options.ownerId, runId:record.runId, epoch:record.dataEpoch, lifecycle:c.lifecycleRevision,
+      revision:c.grantRevisions[SUI_MAINNET_WALLET_CHAIN] });
+    if (this.predictView(id)) return { account, expiresAt };
+  }
+  predictView(id:string) {
+    const { records, runtime, ownerId } = this.options;
+    records.viewing.observe(runtime.snapshot(),this.now());
+    const v = records.viewing.get(id);
+    if (!v) return;
+    const context = this.currentConnectionContext(), target = connectedAssetReadTarget(context), current = records.currentConnection();
+    if (!this.stopped && context.walletAvailability.status === "available" && !context.connectionReconciliationRequired &&
+        current?.topic === v.topic && current.runId === runtime.runId && current.runId === v.runId &&
+        current.ownerId === ownerId && ownerId === v.ownerId && current.dataEpoch === v.epoch &&
+        current.connection.lifecycleRevision === v.lifecycle && current.connection.grantRevisions[SUI_MAINNET_WALLET_CHAIN] === v.revision &&
+        target?.account === v.account && target.connectionId === v.connectionId &&
+        records.isUsableConnection(v.connectionId,this.now(),SUI_MAINNET_WALLET_CHAIN,v.account)) return v;
+    this.clearPredictViews();
+  }
+  predictViewer(proof:string) {
+    const id = this.options.records.viewing.find(proof);
+    const v = id && this.predictView(id);
+    return v ? { account:v.account, expiresAt:v.expiresAt } : undefined;
+  }
   currentConnectionContext(): ConnectionContext {
     this.assertCurrent();
     const facts = this.options.records.readConnectionFacts(this.now()), availability = this.walletAvailability();
@@ -768,9 +803,11 @@ export class WalletWorkflow {
   }
   // Current work facts for one attempt, for readers of stored history. The
   // same projection classifies status, wait, card and activity progress.
-  requestWork(attemptId: string): RequestWorkFacts {
+  requestWork(attemptId: string): RequestWorkFacts & { lookupIssue?: string | undefined } {
     this.assertCurrent();
-    return attemptWorkFacts(this.options.records.authority(attemptId), this.options.ownerId, this.lookupWork(attemptId));
+    const authority = this.options.records.authority(attemptId), work = this.lookupWork(attemptId);
+    const settlement = lookupSettlement(authority,this.options.ownerId,work);
+    return { ...attemptWorkFacts(authority,this.options.ownerId,work), lookupIssue:lookupSettlementNextStep(settlement)?.message };
   }
   // The one server time at which a history read classifies its requests.
   requestWorkTime(): Date { this.assertCurrent(); return this.now(); }
@@ -890,6 +927,13 @@ export class WalletWorkflow {
       connectionReconciliationRequired: state.connectionReconciliationRequired,
       progress: reviewProgress(!boundReview && !!session.preparationId, request, walletAvailability, progress),
       ...(request && !explicitResult && this.lookupRepairedHere(request.attemptId) ? { lookupClosedForInvocation: true as const } : {}) };
+    if (explicitResult && request?.predictOrder) {
+      this.orderChecks.delete(request.attemptId);
+      this.orderChecks.set(request.attemptId,{ checkedAt:this.now().toISOString(),
+        receipt:request.lookupFailure?.reason ?? (blocked || state.lookupIssue ? "incomplete" :
+          request.execution ? "recorded" : request.lastObservation?.kind ?? "unconfirmed"), observation:orderCheck ?? null });
+      if (this.orderChecks.size > 100) this.orderChecks.delete(this.orderChecks.keys().next().value!);
+    }
     if (blocked) throw new LookupSettlementError(snapshot, blocked);
     return snapshot;
   }
@@ -964,6 +1008,7 @@ export class WalletWorkflow {
         if (!selected?.topic) throw new WorkflowConflict("The selected wallet connection is unavailable.");
         await run.checkSession(selected.topic, action.operationId); this.assertWalletAvailable(run);
         const admitted = this.options.records.admitDisconnect(record, action);
+        this.clearPredictViews();
         if (!admitted.created) return;
         const target = admitted.connection;
         void (async () => {
@@ -1122,12 +1167,16 @@ export class WalletWorkflow {
         { id: preparation, connectionId, grantRevision: currentConnection.grantRevisions[SUI_MAINNET_WALLET_CHAIN] });
     } catch { if (!this.stopped) this.options.records.failPreparation(id, preparation, this.now()); }
   }
-  // Reads stored authority only after a committed write, so a write that was
-  // rolled back never cancels a current attempt.
+  holdGameApprovals(preparationId:string) {
+    this.assertCurrent();
+    return this.options.records.holdGameApprovals(preparationId);
+  }
+
   stopGameApprovals(preparationId: string, now: Date): void {
     this.options.records.stopGameApprovals(preparationId, now);
   }
 
+  // Only committed stops cancel a dispatch. A transient hold grants no authority.
   cancelStaleSignatureDispatches(): void {
     for (const [attemptId, dispatch] of this.signatureDispatches) {
       if (dispatch.cancelSent) continue;

@@ -1,3 +1,4 @@
+import { observeBoundary, type ClockRead } from "./predictMarkets.js";
 import { predictAccountIdentity } from "../read/predictAccountIdentity.js";
 import { walletServiceNextStep } from "./workflowState.js";
 import { WalletRunInterruptedError } from "./walletRuntime.js";
@@ -30,6 +31,7 @@ import type { SettingsLocalSaveOutcome } from "./settingsOperation.js";
 
 // One existing product-session length from physical snapshot readiness.
 export const DOWNLOAD_RETRY_WINDOW_MS = DEFAULT_SESSION_TTL_MS;
+export const PREDICT_BOUNDARY_TIMEOUT_MS = 3000;
 type EndpointChange = { key: "suiGrpcUrl" | "suiGraphqlUrl"; value: string; status: "saved" | "reset" };
 
 export class SettingsWorkflow {
@@ -54,6 +56,7 @@ export class SettingsWorkflow {
   private readonly localSaveResults = new Map<string, { saveAttemptId: string; outcome: SettingsLocalSaveOutcome }>();
   constructor(private readonly options: {
     records: SqliteSettingsWorkflowStore; files: SettingsFileStore; activity: SqliteActivityStore;
+    predictClock?: ClockRead;
     readPredictExposure?(account: string): Promise<PredictWrapperExposure>;
     validateUpload?(bytes: Buffer): Promise<LocalDataEnvelope>; localData: SqliteLocalDataService; preferences: SqlitePreferencesRepository; wallet: WalletWorkflow;
     readFacts(): Promise<NonNullable<SettingsView["facts"]>>;
@@ -101,13 +104,24 @@ export class SettingsWorkflow {
 
   async create(record: CardRecord): Promise<void> {
     const input = settingsCardInputSchema.parse(record.state.input);
+    if (input.predictView) {
+      const { account } = this.predictWalletTarget(true);
+      const predictView = this.options.wallet.preparePredictView(record.operationId!,account,record.state.expiresAt);
+      if (!predictView) throw this.changedPredictTarget();
+      this.records.create({ ...record, state:{ ...record.state, input:{predictView} } });
+      return;
+    }
     if (input.predictPreparation) {
-      const needsExposure = input.predictPreparation.kind !== "end";
+      const needsExposure = !["stop","end"].includes(input.predictPreparation.kind);
       const wallet = this.predictWalletTarget(needsExposure);
       const target = { ...predictAccountIdentity(wallet.account), connectionId: wallet.connectionId, change: input.predictPreparation };
       const validateTarget = this.bindPredictWallet(target);
       const preparations = new SqlitePredictPreparations(this.records.db);
       let exposure: PredictWrapperExposure | null | undefined;
+      if (!needsExposure) {
+        const { previous } = preparations.proposed(target,record.operationId!,this.now());
+        await observeBoundary(this.records.db,previous!,this.options.predictClock).catch(() => undefined);
+      }
       if (needsExposure) {
         preparations.proposed(target, record.operationId!, this.now());
         exposure = await this.options.readPredictExposure?.(target.account).catch(() => null) ?? null;
@@ -624,12 +638,19 @@ export class SettingsWorkflow {
     const preparationCheck = inputOpen ? this.preparationCheck(record, operation) : undefined;
     const scopedTarget = record.state.input.predictTarget && predictPreparationTargetSchema.parse(record.state.input.predictTarget);
     let predictPreparation: SettingsView["predictPreparation"];
-    if (scopedTarget) {
+    const predictView = record.state.input.predictView as SettingsView["predictView"];
+    if (predictView) {
+      if (inputOpen) {
+        if (this.options.wallet.predictView(operation.operationId) && this.records.control().active_operation_id === null &&
+            this.records.fileIOAvailable()) allowed.push("settings_authorize_predict_view");
+        allowed.push("settings_cancel");
+      }
+    } else if (scopedTarget) {
       const target = predictPreparationTargetSchema.parse(scopedTarget);
       let available = false, unavailableMessage: string | undefined;
       if (inputOpen) {
         try {
-          this.predictWalletTarget(false, target);
+          this.predictWalletTarget(!["stop","end"].includes(target.change.kind), target);
           if (this.records.control().active_operation_id === null && this.records.fileIOAvailable()) {
             new SqlitePredictPreparations(this.records.db).proposed(target, operation.operationId, this.now());
             available = true;
@@ -712,7 +733,7 @@ export class SettingsWorkflow {
       // Check status, and that read saves owed local records first; a save that
       // changes its facts resets it for a new check.
       observe: !readingDownloadStatus && (activeDelivery ? !storedDownload.readyAt || localSave?.status === "saving" : !operation.result && (["executing", "stopping", "starting"].includes(operation.phase) || restoreCheck?.status === "checking")),
-      ...(predictPreparation ? { predictPreparation } : {}), ...(restoreCheck ? { restoreCheck } : {}), ...(preparationCheck ? { preparationCheck } : {}), ...(download ? { download } : {}),
+      ...(predictView ? {predictView} : {}), ...(predictPreparation ? { predictPreparation } : {}), ...(restoreCheck ? { restoreCheck } : {}), ...(preparationCheck ? { preparationCheck } : {}), ...(download ? { download } : {}),
       ...(backupLocation ? { backupLocation } : {}),
       ...(operation.draft ? { draft: operation.draft } : {}), ...(operation.preparationId ? { preparationId: operation.preparationId } : {}),
       ...(operation.preparation && !storedDownload ? { preparation: operation.preparation } : {}), ...(recordedResult && !activeDelivery ? { result: recordedResult } : {}),
@@ -736,6 +757,28 @@ export class SettingsWorkflow {
     if (this.closing) throw new SettingsConflict("This server is closing; Settings cannot accept another action.");
     const stored = this.records.forCard(expected);
     const scope = expected.state.input.predictTarget;
+    if (expected.state.input.predictView && action.action !== "settings_authorize_predict_view" && action.action !== "settings_cancel")
+      throw new SettingsConflict("This card can only allow reading Predict games.");
+    if (action.action === "settings_authorize_predict_view") {
+      if (!expected.state.input.predictView) throw new SettingsConflict("Open a Predict viewing card.");
+      if (stored.acceptedDigest === settingsIdentity(action)) return;
+      const {operationId} = action;
+      const grant = this.records.transaction(() => {
+        const {card,operation} = this.records.requireInput(expected,operationId);
+        const view = this.options.wallet.predictView(operation.operationId);
+        if (!view || view.challenge) throw this.changedPredictTarget();
+        this.records.requireFinalSlot();
+        this.records.claimFinal(operation.operationId);
+        const now = this.now().toISOString();
+        this.records.write(operation,{ ...operation,phase:"executing",admittedAt:now,acceptedDigest:settingsIdentity(action) },
+          card,{ ...card,acceptedInput:action,state:{ ...card.state,state:"running",revision:card.state.revision+1 } });
+        this.records.finish(operation.operationId,{ outcome:"completed",recordedAt:now,
+          message:`Reading saved Predict games for ${view.account} was approved until ${view.expiresAt} or a connection change. Return to your Predict screen and reload saved results.` });
+        return view;
+      });
+      grant.challenge = action.challenge;
+      return;
+    }
     if (scope && action.action !== "settings_confirm_predict_preparation" && action.action !== "settings_cancel")
       throw new SettingsConflict("This card is scoped to one game preparation.");
     if (action.action === "settings_confirm_predict_preparation") {
@@ -743,24 +786,49 @@ export class SettingsWorkflow {
       if (stored.acceptedDigest === settingsIdentity(action)) return;
       const input = action;
       const target = predictPreparationTargetSchema.parse(scope);
-      this.predictWalletTarget(false, target);
+      this.predictWalletTarget(!["stop","end"].includes(target.change.kind), target);
       const checkTarget = this.bindPredictWallet(target);
-      this.records.transaction(() => {
-        const { card, operation } = this.records.requireInput(expected, input.operationId);
+      const preparations = new SqlitePredictPreparations(this.records.db);
+      const validate = () => {
+        const current = this.records.requireInput(expected, input.operationId);
         checkTarget();
         this.records.requireFinalSlot();
+        return current;
+      };
+      // Never spend the card's remaining input window on an optional read.
+      if (this.options.predictClock && (target.change.kind === "stop" || target.change.kind === "end") &&
+          Date.parse(expected.state.expiresAt) - this.now().getTime() > PREDICT_BOUNDARY_TIMEOUT_MS) {
+        validate();
+        const { previous } = preparations.proposed(target,input.operationId,this.now());
+        if (previous?.status === "open") {
+          const release = this.options.wallet.holdGameApprovals(previous.preparationId);
+          if (!release) throw new SettingsConflict("A stop or end is already being confirmed for this game.");
+          try {
+            // A proposal can span many rounds. Keep its evidence if this read fails.
+            await observeBoundary(this.records.db,previous,this.options.predictClock,checkTarget).catch(() => undefined);
+          } finally { release(); }
+          // No await between releasing the hold and the atomic revision change.
+          if (this.closing) throw new SettingsConflict("This server is closing; Settings cannot accept another action.");
+          this.predictWalletTarget(false,target);
+        }
+      }
+      const confirmed = this.records.transaction(() => {
+        const { card, operation } = validate();
         this.records.claimFinal(operation.operationId);
         const now = this.now();
-        const next = new SqlitePredictPreparations(this.records.db).confirm(target, operation.operationId, now);
+        const next = preparations.confirm(target, operation.operationId, now);
         if (target.change.kind !== "start") this.options.wallet.stopGameApprovals(next.preparationId, now);
         const budget = predictBudgetDisplay(next);
         this.records.write(operation, { ...operation, phase: "executing", admittedAt: now.toISOString(), acceptedDigest: settingsIdentity(action) },
           card, { ...card, acceptedInput: action, state: { ...card.state, state: "running", revision: card.state.revision + 1 } });
         this.records.finish(operation.operationId, { outcome: "completed", recordedAt: now.toISOString(),
-          message: `Game preparation ${next.preparationId} ${next.status === "ended" ? "ended" : "saved"}. Starting principal ${budget.startingPrincipalUsdc} USDC. Allowed loss ${budget.allowedLossUsdc} USDC. Remaining baseline ${budget.remainingBaselineUsdc} USDC. Retain ${budget.retainedUsdc} USDC in the Predict account on each order.`,
+          message: `Game preparation ${next.preparationId} ${"saved as " + next.status}. Starting principal ${budget.startingPrincipalUsdc} USDC. Allowed loss ${budget.allowedLossUsdc} USDC. Remaining baseline ${budget.remainingBaselineUsdc} USDC. Retain ${budget.retainedUsdc} USDC in the Predict account on each order.`,
           details: next });
+        return next;
       });
       this.options.wallet.cancelStaleSignatureDispatches();
+      if (target.change.kind === "start" || target.change.kind === "resume")
+        await observeBoundary(this.records.db,confirmed,this.options.predictClock).catch(() => undefined);
       return;
     }
     if (action.action === "settings_download_backup") {
@@ -797,6 +865,7 @@ export class SettingsWorkflow {
             details: { walletConnectionChains: input.chains, previousWalletConnectionChains: previous, appliesTo: "new_connections" } });
         }
       });
+      if (input.action === "settings_clear_read_address") this.options.wallet.clearPredictViews();
       await this.cleanupTemporaryFiles(input.operationId);
       return;
     }

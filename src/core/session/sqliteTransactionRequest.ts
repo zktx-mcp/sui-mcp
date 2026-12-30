@@ -1,3 +1,4 @@
+import { marketAt, originFor, projectOrder } from "./predictMarkets.js";
 import { reviewedOrder } from "../action/predictOrder.js";
 import { reconcileOrder } from "./predictOrderAccounting.js";
 import { reconcileFunding } from "../action/predictFunding.js";
@@ -8,7 +9,17 @@ import { publicReceiptEvidence } from "../action/suiChainReceiptMapping.js";
 import type { ReviewState } from "../action/types.js";
 import { SessionStoreError } from "./sessionErrors.js";
 import { storedObservationParts, storedObservationSchema, storedTransactionExecutionSchema, transactionRequestSchema, type ExecutionOrigin,
-  type StoredTransactionExecution, type TransactionExecutionSummary, type TransactionRequest, type TransactionRequestStatus } from "./transactionRequest.js";
+  type StoredTransactionExecution, type TransactionExecutionSummary, type TransactionRequest, type TransactionRequestStatus, type RequestWorkFacts } from "./transactionRequest.js";
+
+// Facts from the stored live record alone: they never prove a running lookup
+// or an owner still working on the attempt, only the stored deadlines.
+export function storedRequestWork(db: SqliteDatabase, attemptId: string): RequestWorkFacts {
+  const live = db.prepare(`SELECT observation_stopped,lookup_pending,signature_deadline,lookup_deadline
+    FROM live_request_authority WHERE attempt_id=?`).get(attemptId) as { observation_stopped: number; lookup_pending: number;
+      signature_deadline: string; lookup_deadline: string | null } | undefined;
+  return { live: live ? { observationStopped: live.observation_stopped === 1, lookupReserved: live.lookup_pending === 1,
+    signatureDeadline: live.signature_deadline, lookupDeadline: live.lookup_deadline } : undefined };
+}
 
 type RequestRow = {
   attempt_id: string; review_session_id: string; plan_id: string; review_revision: number;
@@ -65,7 +76,8 @@ export function readStoredTransactionRequest(db: SqliteDatabase, id: string): Tr
     ...(reason ? { reason } : {}),
     ...(row.signature_verified_at === null ? {} : { signatureVerifiedAt: row.signature_verified_at }),
     ...(row.submission_admitted_at === null ? {} : { submissionAdmittedAt: row.submission_admitted_at }),
-    ...(terms ? { predictOrder: reconcileOrder(terms,JSON.parse(row.predict_order_json!),row.transaction_digest,
+    ...(terms ? { predictOrder: reconcileOrder(terms,projectOrder(terms, JSON.parse(row.predict_order_json!),
+      marketAt(db,originFor(db,terms),terms.selection.expiresAt),execution?.status === "success" && !!row.submission_admitted_at),row.transaction_digest,
       row.request_status === "awaiting_signature",!!row.submission_admitted_at,execution?.status) } : {}),
     ...(execution ? { execution } : {}) });
   assertNoForbiddenMcpFields(result);

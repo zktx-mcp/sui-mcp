@@ -1,3 +1,5 @@
+import { PredictViewing } from "./predictViewing.js";
+import { admittedMarket, mergeMarket, originFor } from "./predictMarkets.js";
 import type { OrderEvidence } from "../action/predictOrderHistory.js";
 import { reconcileOrder } from "./predictOrderAccounting.js";
 import { verifiedTransactionMinimum } from "./sessionStore.js";
@@ -165,7 +167,16 @@ export type SubmissionChecks = Readonly<{
 }>;
 
 export class SqliteWalletWorkflowStore {
+  readonly viewing = new PredictViewing();
   private readonly cards: SqliteCardRecordStore;
+  // A validated stop/end is waiting only for its bounded ledger observation.
+  // Block new approvals and both external handoffs until the final decision.
+  private readonly closingGames = new Set<string>();
+  holdGameApprovals(id:string) {
+    if (this.closingGames.has(id)) return;
+    this.closingGames.add(id);
+    return () => { this.closingGames.delete(id); };
+  }
   // Issued proofs of the current run's signature verification; each admits
   // at most one submission.
   private readonly verifiedSignatures = new WeakSet<VerifiedSignature>();
@@ -282,6 +293,7 @@ export class SqliteWalletWorkflowStore {
   // does not end their pending flag, which their own saved settlement clears.
   applyWalletObservation(snapshot: WalletSnapshot, _previous: WalletSnapshot | undefined, ready: boolean, recordReady?: () => void,
     heldOperations: readonly string[] = []): void {
+    this.viewing.observe(snapshot,this.clock());
     // The snapshot is retained before any read: an observed disappearance or a
     // lifecycle/Sui grant change of the owned session then ends its affected
     // approvals in observation order, even when the connection, the attempts
@@ -670,7 +682,7 @@ export class SqliteWalletWorkflowStore {
       const order = this.request(attemptId)?.predictOrder;
       if (!order || order.evidence[field] || field === "walletRespondedAt" && !order.evidence.signingRequestedAt) return;
       this.db.prepare("UPDATE review_requests SET predict_order_json=? WHERE attempt_id=?")
-        .run(JSON.stringify({ ...order.evidence,[field]: at }),attemptId);
+        .run(JSON.stringify({ ...order.evidence,settlement:undefined,[field]: at }),attemptId);
     }).immediate();
   }
 
@@ -679,9 +691,12 @@ export class SqliteWalletWorkflowStore {
       const current = this.request(request.attemptId);
       if (!current || !canObserveOrder(current) || !isDeepStrictEqual(request,current)) return "not_saved";
       if (isDeepStrictEqual(current.predictOrder.evidence,evidence)) return "unchanged";
+      const { settlement, ...local } = evidence;
+      if (settlement) mergeMarket(this.db,originFor(this.db,current.predictOrder.terms),{ kind:"market", ...settlement });
+      else if (current.predictOrder.evidence.settlement) return "not_saved";
       const result = reconcileOrder(current.predictOrder.terms,evidence,current.transactionDigest,false,true,"success");
       this.db.prepare("UPDATE review_requests SET predict_order_json=? WHERE attempt_id=?")
-        .run(JSON.stringify(result.evidence),current.attemptId);
+        .run(JSON.stringify(local),current.attemptId);
       new SqlitePredictPreparations(this.db).apply(result,current.predictOrder);
       return "saved";
     }).immediate();
@@ -734,6 +749,9 @@ export class SqliteWalletWorkflowStore {
         record && (record.scope !== "review" || record.state.state !== "ready" || record.acceptedInput !== undefined)) return { busyForAccount };
     const selection = order?.selection ?? orderSelectionSchema.safeParse(plan?.adapterData).data;
     const game = selection && new SqlitePredictPreparations(this.db).game(account, selection);
+    if (game && this.closingGames.has(game.preparation.preparationId)) {
+      return { busyForAccount, orderReviewIssue: "A stop or end is being confirmed. Check the game before requesting approval." };
+    }
     if (!game || order && !isDeepStrictEqual(game.preparation, order.preparation)) {
       return { busyForAccount, orderReviewIssue: "The game or its remaining loss allowance no longer permits this order. Check the current game settings in chat and request a new review." };
     }
@@ -1316,6 +1334,7 @@ export class SqliteWalletWorkflowStore {
       const account = this.db.prepare("SELECT id FROM accounts WHERE chain_id='sui:mainnet' AND address=?").get(binding.account) as { id: number } | undefined;
       if (!account) throw new WorkflowConflict("The reviewed account is unavailable.");
       const id = randomUUID();
+      if (order) mergeMarket(this.db,originFor(this.db,order),admittedMarket(order),true);
       this.db.prepare(`INSERT INTO review_requests
         (attempt_id,review_session_id,plan_id,review_revision,account_id,transaction_digest,review_state_json,request_status,revision,created_at,updated_at,predict_order_json)
         VALUES (?,?,?,?,?,?,?,'awaiting_signature',0,?,?,?)`).run(id, review.id, binding.planId, binding.reviewRevision,
@@ -1627,7 +1646,8 @@ export class SqliteWalletWorkflowStore {
         this.endedApprovals.has(id) || this.unresolvedEnd(authority) !== undefined || Date.parse(authority.signature_deadline) <= now.getTime() ||
         (this.db.prepare("SELECT wallet_input_blocked FROM settings_control WHERE id=1").get() as { wallet_input_blocked: number }).wallet_input_blocked !== 0) return;
     const order = request.predictOrder?.terms;
-    if (order && !new SqlitePredictPreparations(this.db).current(order.preparation)) return;
+    if (order && (this.closingGames.has(order.preparation.preparationId) ||
+        !new SqlitePredictPreparations(this.db).current(order.preparation))) return;
     const connection = this.connection(authority.connection_id);
     if (!this.isUsableConnection(authority.connection_id, now, SUI_MAINNET_WALLET_CHAIN, request.account) ||
         !isManagedConnectedWallet(connection, this.ownerId, !!this.pendingDisconnect(authority.connection_id)) ||

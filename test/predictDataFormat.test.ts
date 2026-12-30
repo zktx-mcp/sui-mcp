@@ -83,7 +83,7 @@ it("reopens a budget for its wallet, isolates another wallet and reads restored 
         operationId: (edit.snapshot.data as SettingsView).operationId })).error).toBeUndefined();
       archive = restarted.wallet.run(() => restarted.localData.exportLocalDataSync());
       expect(archive.data.predictPreparations).toMatchObject([{ preparationId: id, revision: 2, status: "open", allowanceRaw: "20000000" }, { preparationId: id, revision: 1, allowanceRaw: "30000000" }]);
-      for (const format of ["sui-mcp.local-data.3", "sui-mcp.local-data.4"])
+      for (const format of ["sui-mcp.local-data.3", "sui-mcp.local-data.4", "sui-mcp.local-data.5"])
         expect(() => validateBackupBytes(Buffer.from(JSON.stringify({ ...archive, format })), validateSupportedAdapterLifecycle)).toThrow();
     } finally { await restarted.close(); }
     const other = await settingsWorkflowFixture({ databasePath, ownerId: "other-wallet-owner" });
@@ -119,7 +119,7 @@ it("authenticates an existing peer without inspecting its busy WAL and reopens c
   const root = mkdtempSync(join(tmpdir(), "predict-owner-")), orphan = mkdtempSync(join(tmpdir(), "predict-cold-"));
   const path = join(root, "activity.sqlite"), cold = join(orphan, "activity.sqlite");
   let inspections = 0;
-  const config = { dataFormat: "sui-mcp.local-data.5" };
+  const config = { dataFormat: "sui-mcp.local-data.6" };
   const prepare = () => { inspections++; prepareRuntimeDatabase(path); };
   try {
     const owner = await loadControlIdentity(path, config, prepare);

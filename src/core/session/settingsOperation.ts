@@ -36,7 +36,10 @@ export const settingsDraftSchema = z.discriminatedUnion("kind", [
 ]);
 export type SettingsDraft = z.infer<typeof settingsDraftSchema>;
 export const settingsCardInputSchema = z.object({
-  predictPreparation: predictPreparationChangeSchema.optional(),
+  predictView: z.literal(true).optional().describe(
+    "Temporary read-only access to saved Predict games. Only the user transfers the browser challenge directly to the card. It stays out of chat and tool arguments."),
+  predictPreparation: predictPreparationChangeSchema.optional().describe(
+    "Game proposal with amounts in USDC millionths. Start, resume and update read the connected wallet's Predict account on mainnet using its saved read address."),
   operationStatus: z.object({ operationId: z.string().uuid() }).strict().optional(),
   backupDelivery: z.object({ operationId: z.string().uuid(), fileId: z.string().uuid() }).strict().optional()
 }).strict().refine((input) => Object.keys(input).length <= 1, "Choose exactly one card purpose.");
@@ -108,6 +111,7 @@ export const storedSettingsDownloadSchema = z.object({
 export type SettingsDownload = z.infer<typeof storedSettingsDownloadSchema>;
 export const settingsDownloadFileActionSchema = z.enum(["settings_retry_download", "settings_report_download", "settings_cancel_download", "settings_store_backup"]);
 export const settingsActionSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action:z.literal("settings_authorize_predict_view"), operationId:identity, challenge:sha256 }),
   z.object({ action: z.literal("settings_confirm_predict_preparation"), operationId: identity }).strict(),
   z.object({ action: z.literal("settings_clear_read_address"), operationId: identity, connectionId: z.string().min(1), account: z.string().min(1) }).strict(),
   z.object({ action: z.literal("settings_save_wallet_networks"), operationId: identity,
@@ -214,7 +218,7 @@ export const endpointPreparationSchema = z.object({ endpoint: z.enum(["grpc", "g
 const count = z.number().int().nonnegative().safe();
 const localDataCounts = z.object({ accounts: count, reviewSessions: count, reviewStateSnapshots: count, reviewStatusTransitions: count,
   reviewExecutions: count, reviewRequests: count, outcomeUnknownRequests: count, externalActivityScans: count,
-  predictPreparations: count, predictOrderAttempts: count, externalActivityObservations: count, externalActivityTransactions: count, localSettings: count }).strict();
+  predictIntervals: count, predictMarkets: count, predictPreparations: count, predictOrderAttempts: count, externalActivityObservations: count, externalActivityTransactions: count, localSettings: count }).strict();
 const storedSettingsValues = z.object({ suiGrpcUrl: z.string().nullable(), suiGraphqlUrl: z.string().nullable(),
   walletConnectionChains: z.array(z.string()).nullable() }).strict();
 const importPreview = z.object({ status: z.literal("valid"), format: z.literal(LOCAL_DATA_EXPORT_FORMAT), network: z.literal("mainnet"),
@@ -223,8 +227,9 @@ const importPreview = z.object({ status: z.literal("valid"), format: z.literal(L
   restartRequiredAfterImport: z.boolean() }).strict();
 export const settingsViewSchema = z.object({
   kind: z.literal("settings"), operationId: identity,
+  predictView:z.strictObject({account:z.string(),expiresAt:z.iso.datetime()}).optional(),
   predictPreparation: z.object({ exposure: predictFundsObservationSchema.nullable().optional(), previous: predictPreparationSchema.optional(), next: predictPreparationSchema,
-    change: z.enum(["start","update","end"]), available: z.boolean(), unavailableMessage: z.string().optional() }).strict().optional(),
+    change: z.enum(["start","update","stop","resume","end"]), available: z.boolean(), unavailableMessage: z.string().optional() }).strict().optional(),
   phase: z.enum(["draft", "uploading", "sealed", "prepared", "executing", "stopping", "starting", "terminal"]),
   draft: settingsDraftSchema.optional(), preparationId: identity.optional(), preparation: z.record(z.string(), z.unknown()).optional(),
   file: z.object({ fileId: identity, displayName: z.string(), totalSize: size, receivedSize: size, sha256,

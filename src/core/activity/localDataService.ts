@@ -1,3 +1,4 @@
+import { intervals, insertInterval, insertMarket } from "../session/predictMarkets.js";
 import { SqlitePredictPreparations } from "../session/sqlitePredictPreparations.js";
 import { DEFAULT_WALLET_CHAINS } from "../session/chainAccounts.js";
 import type { ExecutionOrigin } from "../session/transactionRequest.js";
@@ -93,6 +94,9 @@ export class SqliteLocalDataService implements LocalDataService {
         network: LOCAL_DATA_NETWORK,
         exportedAt: now.toISOString(),
         data: {
+          predictIntervals: intervals(this.db),
+          predictMarkets: (this.db.prepare("SELECT origin,data FROM predict_markets ORDER BY origin,expiresAt").all() as { origin:string; data:string }[])
+            .map(({origin,data}) => ({origin,data:JSON.parse(data)})),
           predictPreparations: this.db.prepare(`SELECT preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,retainedRaw,revision,status,updatedAt
             FROM predict_preparations ORDER BY preparationId,revision DESC`).all() as LocalDataPayload["predictPreparations"],
           accounts: this.selectAll<AccountExportRow>("accounts"),
@@ -145,6 +149,8 @@ export class SqliteLocalDataService implements LocalDataService {
         (preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,retainedRaw,revision,status,updatedAt,imported)
         VALUES (@preparationId,@account,@wrapperId,@accountId,@principalRaw,@allowanceRaw,@retainedRaw,@revision,@status,@updatedAt,1)`);
       for (const preparation of envelope.data.predictPreparations) importedPreparation.run(preparation);
+      for (const i of envelope.data.predictIntervals) insertInterval(this.db,i);
+      for (const m of envelope.data.predictMarkets) insertMarket(this.db,m);
       this.insertAccounts(envelope.data.accounts);
       this.insertReviewSessions(envelope.data.reviewSessions);
       this.insertReviewStateSnapshots(envelope.data.reviewStateSnapshots);
@@ -197,6 +203,7 @@ export class SqliteLocalDataService implements LocalDataService {
       "review_executions",
       "review_requests",
       "review_sessions",
+      "predict_intervals", "predict_markets",
       "predict_game_totals",
       "predict_preparations",
       "coin_metadata_cache",
@@ -220,6 +227,7 @@ export class SqliteLocalDataService implements LocalDataService {
 
   getDataCountsSync(): LocalDataCounts {
     return {
+      predictIntervals:this.count("predict_intervals"), predictMarkets:this.count("predict_markets"),
       predictPreparations: this.count("predict_preparations"),
       predictOrderAttempts: (this.db.prepare("SELECT COUNT(*) AS count FROM review_requests WHERE predict_order_json IS NOT NULL").get() as CountRow).count,
       accounts: this.count("accounts"),

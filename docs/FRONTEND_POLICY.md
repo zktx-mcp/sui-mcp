@@ -689,15 +689,30 @@ Each card has its own scoped input; live review and session state is shared in S
 ## DeepBook Predict observation
 
 The explicitly requested BTC one-minute view runs in the Host's right-hand
-built-in browser. It is separate from the seven cards. Only GET `/predict`
+built-in browser. It is separate from the seven cards. GET `/predict`
 and GET `/api/predict` serve this view and its public evidence. Use the
 exact loopback Host, matching Origin when present, a custom data header,
 no CORS and credential-free data requests. Keep script and style bundled
-under a nonce-based CSP. No wallet, card, private record, signing or order
-operation is available here. The optional amount supports public comparison.
+under a nonce-based CSP. The optional amount supports public comparison.
 Selecting UP or DOWN displays the fixed round, reference, direction and
 comparison amount as text the person can copy into chat. This selection
 does not send an order or grant approval.
+
+The same screen keeps personal games locked until the person transfers
+the locally generated challenge into a dedicated Settings card and
+confirms the account, scope and deadline. GET `/api/predict/games` requires
+the in-memory verifier in a dedicated header. Omit browser credentials,
+prevent caching and redirects, and keep grants out of URLs, logs, backups
+and model replies. Check the current WalletConnect session, saved read
+address and uninterrupted grant on every private read. Hide private
+results on visibility loss and revalidate before redisplay. A wallet
+connection or the public URL alone gives no viewing permission.
+
+Private reads show saved game and round evidence only. Game changes,
+order reviews and explicit history or payment checks transfer to chat.
+Show proposals as pending. Settings confirms changes and Review retains
+its separate wallet approval. HTTP cannot trigger these effects.
+Closing a screen neither ends a game nor proves chat termination.
 
 Plot only this round's verified spot samples against a labelled USD scale.
 Separate the reference, spot difference and recorded settlement. Mark retained
@@ -731,10 +746,10 @@ The frontend must not add:
 
 The exclusions above target automatic, background-indexed, or
 recommendation-style surfaces. User-requested local record views are allowed
-only inside their narrow surfaces: the Account card shows a wallet
+within their narrow surfaces. Predict reports USDC net and risk only for the selected game and its rounds, with SUI gas separate. The Account card shows a wallet
 asset snapshot at a fetched timestamp for an address from public on-chain reads,
 and the Receipt card shows server-read on-chain receipt facts
-for one transaction digest. Summaries of locally stored review and activity records are available through the MCP read tools. These views
+for one transaction digest. Summaries of locally stored review and activity records are available through the MCP read tools. Account and Receipt views
 must not add P&L, valuation, performance, tax claims, or route ranking. They
 must not add background indexing.
 

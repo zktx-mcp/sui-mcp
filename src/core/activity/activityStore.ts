@@ -465,7 +465,8 @@ export type ActivityWindowBinding = {
 };
 
 export interface ActivityStore {
-  listPredictPreparations?(account: string, page?: import("../session/sqlitePredictPreparations.js").GamePage): Array<import("../session/predictPreparation.js").PredictPreparation & { imported: number; ledger: ReturnType<import("../session/sqlitePredictPreparations.js").SqlitePredictPreparations["ledger"]> }>;
+  predictRounds?:import("../session/predictRounds.js").PredictRounds;
+  listPredictPreparations?(account: string, page?: import("../session/sqlitePredictPreparations.js").GamePage, wallet?: import("../session/sqlitePredictPreparations.js").GameWork): Array<import("../session/predictPreparation.js").PredictPreparation & { imported: number; ledger: ReturnType<import("../session/sqlitePredictPreparations.js").SqlitePredictPreparations["ledger"]> }>;
   finalizeReviewEvaluation?(candidate: ReviewEvaluationCandidate, clock: () => Date): ReviewEvaluation;
   upsertAccount(address: string, source: AccountSource, now?: Date): Promise<AccountRecord>;
   getKnownAccount(address: string): Promise<AccountRecord | undefined>;

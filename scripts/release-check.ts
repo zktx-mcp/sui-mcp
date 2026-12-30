@@ -275,7 +275,7 @@ export async function smokeInstalledRuntime(installDir: string, binPath: string)
     stage = "MCP tools and resources";
     const tools = await client.listTools();
     for (const name of [TOOL_NAMES.readGetServerStatus, TOOL_NAMES.sessionOpenWalletConnectionCard,
-      TOOL_NAMES.readGetDeepbookPredict, TOOL_NAMES.readGetPredictUrl,
+      TOOL_NAMES.readGetDeepbookPredict, TOOL_NAMES.readGetPredictUrl, TOOL_NAMES.readListPredictRounds, TOOL_NAMES.sessionCheckPredictRounds,
       TOOL_NAMES.actionStartReview, TOOL_NAMES.uiOpenAccount, TOOL_NAMES.uiOpenReceipt,
       TOOL_NAMES.uiOpenChart, TOOL_NAMES.settingsCreateLocalSettingsSession]) {
       if (!tools.tools.some((tool) => tool.name === name)) throw new Error(`Installed tool is missing: ${name}`);
@@ -359,6 +359,10 @@ export async function smokeInstalledRuntime(installDir: string, binPath: string)
     if (!page.ok || !page.headers.get("content-security-policy") || !(await page.text()).includes("BTC/USD · DeepBook Predict")) {
       throw new Error("Installed Predict view unavailable.");
     }
+    const denied = await fetch(new URL("/api/predict/games",located.data.url),{
+      headers:{"x-sui-mcp-predict":"1","x-sui-predict-selection":'{"gameOffset":0}',"x-sui-predict-view":"0".repeat(64)},
+      redirect:"error",signal:AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MSEC) });
+    if (denied.status !== 403 || denied.headers.get("cache-control") !== "no-store") throw Error("Predict viewing guard unavailable.");
     stage = "packaged wallet child and scoped-input rejection";
     const parentPid = transport.pid;
     const resultData = (value: Awaited<ReturnType<Client["callTool"]>>) => {

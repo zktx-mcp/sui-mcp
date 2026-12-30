@@ -1,10 +1,11 @@
+import { PredictRounds } from "../session/predictRounds.js";
 import { SqlitePredictPreparations } from "../session/sqlitePredictPreparations.js";
 import { inspectDatabaseFormat } from "./inspectDatabaseFormat.js";
 import { windowCompletion } from "./transactionActivityScanPolicy.js";
 import { parseSuiFunctionTarget } from "./suiFunctionTarget.js";
 import type { PrivateReviewArtifacts } from "../session/privateReviewArtifacts.js";
 import { mergeActivityDetails } from "./transactionActivityDetails.js";
-import { readStoredTransactionRequest } from "../session/sqliteTransactionRequest.js";
+import { readStoredTransactionRequest, storedRequestWork } from "../session/sqliteTransactionRequest.js";
 import { publicConnectionOperation } from "../session/walletConnectionOperations.js";
 import { decideReviewEvaluation, needsReviewMaterial, type ReviewEvaluationCandidate, type ReviewEvaluation } from "../session/reviewValidity.js";
 import { fixedReviewTarget, workflowEligibility, type WorkflowEvaluationInput, type EvaluatedWorkflowState } from "../session/workflowState.js";
@@ -133,7 +134,6 @@ import {
   reviewFunnelResult,
   reviewRequestProgress,
   reviewSessionWhere,
-  storedRequestWork,
   WAITING_REQUEST_STATUSES_SQL,
   serializeExternalActivityTransactionDetail,
   serializeJson,
@@ -157,13 +157,16 @@ function restrictPathPermissions(path: string, mode: number): void {
 }
 
 export class SqliteActivityStore implements ActivityStore {
+  readonly predictRounds:PredictRounds;
   private readonly db: SqliteDatabase;
   readonly chainAccounts: SqliteAccountStore;
   private readonly validateAdapterLifecycle: AdapterLifecycleValidator;
 
-  listPredictPreparations(account: string, page: import("../session/sqlitePredictPreparations.js").GamePage = {}) {
+  listPredictPreparations(account: string, page: import("../session/sqlitePredictPreparations.js").GamePage = {},
+    wallet?: import("../session/sqlitePredictPreparations.js").GameWork) {
+    const at = wallet?.requestWorkTime() ?? new Date();
     const games = new SqlitePredictPreparations(this.db);
-    return this.db.transaction(() => games.list(account,page).map(p => ({ ...p, ledger: games.ledger(p,page.orderOffset) })))();
+    return this.db.transaction(() => games.list(account,page).map(p => ({ ...p, ledger: games.ledger(p,page.orderOffset,wallet,at) })))();
   }
   predictGame(account: string, selection: import("../action/predictOrder.js").OrderSelection) {
     const game = this.db.transaction(() => new SqlitePredictPreparations(this.db).game(account,selection))();
@@ -184,6 +187,7 @@ export class SqliteActivityStore implements ActivityStore {
     if (!options.openDatabase) inspectDatabaseFormat(options.databasePath);
     const database = options.openDatabase?.() ?? new Database(options.databasePath);
     this.db = options.guardDatabase?.(database) ?? database;
+    this.predictRounds = new PredictRounds(this.db);
     this.chainAccounts = new SqliteAccountStore(this.db);
     try {
       if (options.openDatabase) {
@@ -573,8 +577,7 @@ export class SqliteActivityStore implements ActivityStore {
   // an owner still works on the attempt.
   private requestWork(attemptId: string, requestWork: RequestWorkReader | undefined): RequestWorkFacts {
     if (requestWork) return requestWork(attemptId);
-    return storedRequestWork(this.db.prepare(`SELECT observation_stopped,lookup_pending,signature_deadline,lookup_deadline
-      FROM live_request_authority WHERE attempt_id=?`).get(attemptId) as Parameters<typeof storedRequestWork>[0]);
+    return storedRequestWork(this.db,attemptId);
   }
 
   private readRequestEvidence(id: string, reviewSessionId: string, account: string) {

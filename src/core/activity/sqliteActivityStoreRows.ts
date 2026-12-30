@@ -266,13 +266,6 @@ export function reviewSessionWhere(
 // Recorded statuses that describe work which only a live request record of
 // this database can continue. Shared by list, detail and funnel reads.
 export const WAITING_REQUEST_STATUSES_SQL = "('awaiting_signature','submitting','awaiting_chain_result')";
-// Facts from the stored live record alone: they never prove a running lookup
-// or an owner still working on the attempt, only the stored deadlines.
-export function storedRequestWork(live: { observation_stopped: number; lookup_pending: number;
-  signature_deadline: string; lookup_deadline: string | null } | undefined): RequestWorkFacts {
-  return { live: live ? { observationStopped: live.observation_stopped === 1, lookupReserved: live.lookup_pending === 1,
-    signatureDeadline: live.signature_deadline, lookupDeadline: live.lookup_deadline } : undefined };
-}
 export function reviewRequestProgress(request: TransactionRequest | undefined, work: RequestWorkFacts, at: Date): ReviewRequestProgress | undefined {
   return request ? requestProgress(request.requestStatus, work, at) : undefined;
 }

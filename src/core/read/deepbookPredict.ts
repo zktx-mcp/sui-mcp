@@ -63,7 +63,11 @@ export async function predictClock(client: SuiGrpcClient, signal: AbortSignal): 
 // Registry coordinates identify BTC and expiry, but a longer market can occupy
 // that expiry instead. Skip only a verified longer slot when looking back.
 export async function predictMarkets(client: SuiGrpcClient, expiry: bigint, signal: AbortSignal): Promise<Pick<Sample, "current" | "previous">> {
-  const expiries = [expiry, expiry - minute, expiry - 2n * minute];
+  const [current, previous, earlier] = await readPredictSlots(client,[expiry,expiry - minute,expiry - 2n * minute],signal);
+  return { current: current!, previous: previous === "longer" ? earlier! : previous! };
+}
+
+export async function readPredictSlots(client: SuiGrpcClient, expiries: bigint[], signal: AbortSignal) {
   const tx = new Transaction();
   tx.setSender(DEFAULT_DEEPBOOK_SIMULATION_SENDER);
   for (const at of expiries) {
@@ -81,15 +85,19 @@ export async function predictMarkets(client: SuiGrpcClient, expiry: bigint, sign
   });
   const objectIds = ids.filter((id): id is string => !!id);
   const objects = objectIds.length
-    ? (await client.core.getObjects({ objectIds, include: { content: true }, signal })).objects : [];
+    ? await client.core.getObjects({ objectIds, include: { content: true }, signal })
+      .then(result => result.objects, () => {
+        // Registry None is independent of this batch. IDs still need objects.
+        signal.throwIfAborted();
+        return [];
+      }) : [];
   const slot = (i: number): Slot => {
     const id = ids[i];
     if (id === null) return "absent";
     const object = objects.find(o => !(o instanceof Error) && o.objectId === id);
     return object && !(object instanceof Error) && id ? decodePredictMarket(object, id, expiries[i]!) : "unavailable";
   };
-  const previous = slot(1);
-  return { current: slot(0), previous: previous === "longer" ? slot(2) : previous };
+  return expiries.map((_,i) => slot(i));
 }
 
 export function decodePredictMarket(object: { objectId: string; type: string; content: Uint8Array }, id: string, expiry: bigint): Slot {

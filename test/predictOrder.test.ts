@@ -37,6 +37,7 @@ import { predictFixture } from "./fixtures/predict.js";
 import { BUILD_CHAIN, createDeepbookBuildClient } from "./fixtures/deepbookBuildClient.js";
 import { createSuccessfulReviewTimeSimulationClient } from "./fixtures/reviewTimeSimulation.js";
 import { reviewRenderer } from "../src/mcp-ui/view/review.js";
+import { attemptStatus } from "../src/predict/games.js";
 import { installCardDocument } from "./fixtures/cardDom.js";
 
 it("requires explicit tolerance and rounds a conditional floor upward in whole lots", () => {
@@ -47,6 +48,7 @@ it("requires explicit tolerance and rounds a conditional floor upward in whole l
     side: "DOWN", budgetUsdc: "5", referenceRaw: "45000000000000", expiresAt: new Date(120000).toISOString() };
   expect(predictOrderIntent.safeParse(intent).success).toBe(false);
   expect(predictOrderIntent.safeParse({ ...intent, slippageBps: 0 }).success).toBe(true);
+  expect(predictOrderIntent.safeParse({ ...intent, slippageBps:0, expiresAt:"1970-01-01T00:02:00.0001Z" }).success).toBe(false);
 });
 
 const { orderDesk, queueRegistry, protocolConfig, oracleRegistry } = cfg.objects;
@@ -89,7 +91,7 @@ function placement(account: string, digest: string) {
     event(queuePrefix + "OrderEnqueued",account,placed)]);
 }
 
-it.each(["payment","refund","declined","late","settings","revised","balance","fee","unknown","obsolete","interrupted"] as const)(
+it.each(["opposing","payment","refund","declined","late","settings","revised","balance","fee","unknown","obsolete","interrupted"] as const)(
   "binds a direct order from reviewed bytes to the recorded game and keeper evidence (%s)", async scenario => {
   let client: ReturnType<typeof createDeepbookBuildClient>;
   const f = await walletWorkflowFixture({ confirmOrder: (t,signal) => confirmOrderWindow(client,t,signal),
@@ -103,7 +105,8 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
     const shared = [...registry, ...mutableSharedIds];
     client = createDeepbookBuildClient({ expectedChainIdentifier: BUILD_CHAIN, sharedObjectIds: shared, mutableSharedIds });
     const { connection } = await f.approve(), connectionId = connection.connectionId;
-    const games = new SqlitePredictPreparations(f.run(() => f.activity.createSettingsWorkflowStore(f.ownerId)).db);
+    const db = f.run(() => f.activity.createSettingsWorkflowStore(f.ownerId)).db;
+    const games = new SqlitePredictPreparations(db);
     const preparationId = randomUUID();
     const prepare = (change: Parameters<typeof games.confirm>[0]["change"]) =>
       f.run(() => games.confirm({ ...identity, connectionId, change }, preparationId,f.now()));
@@ -148,7 +151,8 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
     const intent = predictOrderIntent.parse({ type: "predict_order", preparationId,revision: 1,marketId,
       side: scenario === "balance" ? "DOWN" : "UP",referenceRaw: String(market.reference),
       expiresAt: new Date(120000).toISOString(),budgetUsdc: "5",slippageBps: 123 });
-    const packet = await f.run(() => host.callTool({ name:"action_start_review", arguments:{ intent } })) as CallToolResult;
+    const direct = scenario === "payment" ? {...intent,expiresAt:"1970-01-01T00:02:00Z"} : intent;
+    const packet = await f.run(() => host.callTool({ name:"action_start_review", arguments:{ intent:direct } })) as CallToolResult;
     expect(packet.isError,JSON.stringify(packet.content)).toBeFalsy();
     const { data: initial } = packet.structuredContent as { data: { card: unknown; reviewSessionId: string } };
     const { permission } = packet._meta![CARD_METADATA_KEY] as { permission:string };
@@ -183,7 +187,7 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
     expect(contract.sourceReferences.some(row => row.kind === "user_explicit_choice")).toBe(false);
     expect(contract.slippageOrMinOut).toMatchObject({ policySource:"adapter_policy_from_quote_evidence", maxSlippageSource:"action_request" });
     const t = reviewedOrder(session.reviewState)!;
-    expect(t).toMatchObject({ minQuantityRaw:"9890000",maxCostRaw:"4980000",feeRaw:"20000",balanceRaw:"7000000" });
+    expect(t).toMatchObject({ selection:{expiresAt:"1970-01-01T00:02:00.000Z"}, minQuantityRaw:"9890000",maxCostRaw:"4980000",feeRaw:"20000",balanceRaw:"7000000" });
     const artifacts = f.run(() => f.activity.createPrivateReviewArtifactStore().get(session.id))!;
     const material = await f.run(() => commitLocalTransactionMaterial(materialStore,artifacts.transactionMaterial!,f.now()));
     const data = material.transactionData;
@@ -237,9 +241,51 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
       expect(ledger().orders).toHaveLength(0);
       return;
     }
+    if (scenario === "opposing") {
+      const attempts = [];
+      for (let i = 0; i <= GAME_PAGE_SIZE; i++) {
+        const side = i % 2 ? "DOWN" : "UP";
+        const chosen = i === 0 ? {card,session} : await f.prepare(connectionId,predictOrderPlan({...intent,side,slippageBps:123+i*10},f.now()));
+        if (i < 2) {
+          const artifact = f.run(() => f.activity.createPrivateReviewArtifactStore().get(chosen.session.id))!;
+          const bytes = await f.run(() => commitLocalTransactionMaterial(materialStore,artifact.transactionMaterial!,f.now()));
+          f.chainRead.mockResolvedValue(await source.core.simulateTransaction({transaction:bytes.transactionBytes,checksEnabled:true,
+            include:{transaction:true,effects:true,balanceChanges:true,objectTypes:true}}));
+        } else f.sign.mockRejectedValueOnce(new WalletUserRejectedError());
+        expect((await f.act(chosen.card,{...input,reviewRevision:chosen.session.reviewRevision})).error).toBeUndefined();
+        const stored = () => f.run(() => f.records.currentRequest(chosen.session.id))!;
+        await vi.waitFor(() => expect(stored().predictOrder?.status).toBe(i < 2 ? "enqueue_unconfirmed":"not_submitted"));
+        attempts.push(stored().attemptId);
+        f.advance(1);
+      }
+      const pages = [0,GAME_PAGE_SIZE].map(attemptOffset => f.run(() => f.activity.predictRounds.report(account,{preparationId,attemptOffset},f.workflow))!);
+      for (const page of pages) {
+        expect(page).toMatchObject({knownGasMist:"260",missingGas:0,outstandingRiskRaw:"10000000",capacityRaw:"20000000"});
+        expect(page.rounds[0]).toMatchObject({attemptCount:11,participation:"unknown",knownGasMist:"260",outstandingRiskRaw:"10000000"});
+      }
+      const rows = pages.flatMap(p => p.rounds[0]!.attempts);
+      expect(rows.map(a => a.attemptId)).toEqual(attempts.reverse());
+      expect(rows.slice(-2).map(a => a.order.terms.selection.side)).toEqual(["DOWN","UP"]);
+      const settled = {marketId,expiresAt:intent.expiresAt,referenceRaw:intent.referenceRaw,tickSize:t.tickSize,priceRaw:intent.referenceRaw,checkpoint:"99"};
+      await f.run(() => f.activity.predictRounds.check(account,{preparationId},{
+        clock:async () => ({time:120100n,checkpoint:98n}),read:async expiries => expiries.map(expiry => expiry === settled.expiresAt ? {kind:"market",...settled} : null)
+      },f.access.assertCurrent));
+      expect(request().predictOrder).toMatchObject({outcome:"DOWN",evidence:{settlement:settled},payoutRaw:null});
+      const archive = f.run(() => f.localData.exportLocalDataSync());
+      expect(archive.data.predictMarkets).toHaveLength(1);
+      expect(archive.data.reviewRequests.every(r => !r.predict_order_json?.includes("settlement"))).toBe(true);
+      expect(f.submit).toHaveBeenCalledTimes(2);
+      return;
+    }
     if (scenario === "settings") {
-      const settings = await settingsWorkflowFixture({ existingWallet:f });
-      const waiting = deferred<void>();
+      const waiting = deferred<void>(), observing = deferred<void>(), finish = deferred<void>();
+      let confirm = false;
+      const settings = await settingsWorkflowFixture({ existingWallet:f,predictClock:async () => {
+        if (!confirm) return {time:61000n,checkpoint:61n};
+        observing.resolve();
+        await finish.promise;
+        return {time:370000n,checkpoint:370n};
+      } });
       try {
         const pending = await f.prepare(connectionId,predictOrderPlan(intent,f.now()));
         const end = await settings.create({ predictPreparation:{ kind:"end",preparationId,revision:1 } });
@@ -248,8 +294,18 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
         expect((await f.act(card,input)).error).toBeUndefined();
         await vi.waitFor(() => expect(f.sign).toHaveBeenCalledOnce());
         expect(ledger().outstandingRiskRaw).toBe("5000000");
-        expect((await settings.act(end,{ action:"settings_confirm_predict_preparation",
-          operationId:(end.snapshot.data as SettingsView).operationId })).error).toBeUndefined();
+        confirm = true;
+        const closing = settings.act(end,{ action:"settings_confirm_predict_preparation",
+          operationId:(end.snapshot.data as SettingsView).operationId });
+        await observing.promise;
+        const id = request().attemptId;
+        expect(() => f.run(() => f.records.signingOpen(id,f.runtime.runId))).toThrow("no longer current");
+        expect((await f.read(pending.card)).snapshot.data).toMatchObject({allowedActions:["cancel"],
+          nextStep:{reason:"order_review_unavailable"}});
+        finish.resolve();
+        expect((await closing).error).toBeUndefined();
+        expect(f.run(() => f.activity.predictRounds.report(account,{preparationId},f.workflow))!.rounds)
+          .toContainEqual(expect.objectContaining({expiresAt:"1970-01-01T00:06:00.000Z",coverage:"whole"}));
         expect(request().requestStatus).toBe("stopped");
         expect((await f.read(pending.card)).snapshot.data).toMatchObject({allowedActions:["cancel"],
           nextStep:{reason:"order_review_unavailable"} });
@@ -257,7 +313,7 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
         waiting.resolve();
         await vi.waitFor(() => expect(f.run(() => f.records.authority(request().attemptId)?.sdk_pending)).toBe(0));
         expect(f.submit).not.toHaveBeenCalled();
-      } finally { waiting.resolve(); await settings.close(); }
+      } finally { finish.resolve(); waiting.resolve(); await settings.close(); }
       return;
     }
     if (scenario === "declined") f.sign.mockImplementationOnce(async arg => {
@@ -285,6 +341,9 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
       expect((await f.act(card,input)).error).toBeUndefined();
       await vi.waitFor(() => expect(f.sign).toHaveBeenCalledOnce());
       const { attemptId } = request();
+      const pending = f.run(() => f.localData.exportLocalDataSync());
+      expect(f.run(() => f.activity.predictRounds.report(account,{preparationId},f.workflow))!.rounds[0]!.attempts[0])
+        .toMatchObject({requestStatus:"awaiting_signature",requestProgress:"in_progress"});
       f.workflow.stop();
       waiting.reject(new WalletUserRejectedError());
       const next = await walletWorkflowFixture({ databasePath:join(f.directory,"activity.sqlite"), ownerId:"recovered-order" });
@@ -298,13 +357,26 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
           const w = restored.wallet;
           expect(w.run(() => w.activity.listPredictPreparations(account,{preparationId}))).toMatchObject([
             {ledger:{orders:[{attemptId,canCheckResult:false,requestStatus:"outcome_unknown"}]}}]);
+          await confirmSettingsRecords(restored,pending);
+          const imported = w.run(() => w.activity.predictRounds.report(account,{preparationId},w.workflow))!.rounds[0]!.attempts[0]!;
+          expect(imported).toMatchObject({attemptId,requestStatus:"awaiting_signature",requestProgress:"not_resumable",
+            executionStatus:null,canCheckResult:false,check:null,order:{status:"approval_pending"}});
+          expect(attemptStatus(imported).textContent).toContain("Current work not resumable");
         } finally { await restored.close(); }
         next.chainRead.mockResolvedValue(chainResult);
         const check = await next.run(() => next.workflow.readReview(session.id,{kind:"explicit_result",attemptId}));
         expect(check?.request).toMatchObject({requestStatus:"completed",execution:{origin:"verified_here",status:"success"},
           predictOrder:{status:"not_submitted",payoutRaw:null}});
         expect(check?.orderCheck).toBeUndefined();
-        expect(history()).toMatchObject([{ledger:{confirmedNetRaw:"0",orders:[{attemptId,canCheckResult:false,executionOrigin:"verified_here"}]}}]);
+        const result = {attemptId,canCheckResult:false,requestStatus:"completed",executionStatus:"success",
+          executionOrigin:"verified_here",order:{status:"not_submitted",payoutRaw:null}};
+        expect(history()).toMatchObject([{ledger:{confirmedNetRaw:"0",orders:[result]}}]);
+        const report = next.run(() => next.activity.predictRounds.report(account,{preparationId},next.workflow))!;
+        expect(report).toMatchObject({confirmedNetRaw:"0",knownGasMist:"0",missingGas:0,
+          rounds:[{participation:"unknown",attempts:[{...result,gasMist:null,receivedRaw:null}]}]});
+        const text = attemptStatus(report.rounds[0]!.attempts[0]!).textContent;
+        expect(text).toContain("Chain execution success");
+        expect(text).toContain("no recorded submission");
         expect(f.submit).not.toHaveBeenCalled();
         expect(next.submit).not.toHaveBeenCalled();
       } finally { next.close(); }
@@ -419,8 +491,27 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
     balance = 2000000n;
     vi.spyOn(markets,"decodePredictMarket").mockReturnValue({ ...market, tickSize:1000000000n,settlement:market.reference + 1n });
     if (scenario === "unknown") {
+      const saved = () => f.run(() => f.activity.predictRounds.report(account,{preparationId},f.workflow))!.rounds[0]!.attempts[0]!;
+      const original = saved();
+      expect(original).toMatchObject({requestStatus:"outcome_unknown",lastObservation:{kind:"access_denied"},executionStatus:null});
+      f.chainRead.mockRejectedValueOnce(Object.assign(Error("Private lookup"),{code:"NOT_FOUND"}));
+      f.run(() => db.exec("CREATE TEMP TRIGGER refuse_lookup BEFORE UPDATE OF observation_json ON review_requests BEGIN SELECT RAISE(ABORT,'Private failure'); END"));
+      try {
+        await callResult(attemptId);
+        expect(saved()).toMatchObject({requestProgress:"settlement_pending",lookupIssue:expect.stringContaining("failure"),
+          lastObservation:original.lastObservation,lookupFailure:null});
+      } finally { f.run(() => db.exec("DROP TRIGGER refuse_lookup")); }
+      await f.run(() => host.callTool({name:"session_get_review_status",arguments:{reviewSessionId:session.id}}));
+      const stored = f.run(() => f.activity.predictRounds.report(account,{preparationId}))!.rounds[0]!.attempts[0]!;
+      expect(stored).toMatchObject({reason:original.reason,lastObservation:original.lastObservation,
+        lookupFailure:{reason:"result_not_saved",failedAt:f.now().toISOString()},requestProgress:null,check:null});
+      const display = attemptStatus(stored).textContent;
+      expect(display).toContain("access denied");
+      expect(display).toContain("result not saved");
+      expect(display).not.toContain("Private");
       get.mockReturnValueOnce({ response:Promise.resolve({}) } as never);
       const missing = await lookup();
+      expect(saved()).toMatchObject({executionStatus:"success",lastObservation:null,lookupFailure:null,lookupIssue:null});
       expect(missing.orderCheck).toMatchObject({ placement:"unavailable",queue:"not_checked",market:"observed" });
       expect(missing.request.predictOrder).toMatchObject({ status:"enqueue_unconfirmed",won:null,parkedRaw:null });
     }
@@ -455,6 +546,9 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
     expect(request().predictOrder).toMatchObject(scenario === "refund" ? { status:"refunded",parkedRaw:"4980000",retainedFeeRaw:"20000" } :
       { status:"payment_skipped",outstandingRiskRaw:"4990000",payoutRaw:null });
     expect(ledger(next).capacityRaw).toBe(scenario === "refund" ? "15000000":"15010000");
+    const round = () => f.run(() => f.activity.predictRounds.report(account,{preparationId},f.workflow))!.rounds[0]!;
+    expect(round()).toMatchObject({ participation:"confirmed",outcome:"UP",confirmedNetRaw:scenario === "refund" ? "-20000":"0",
+      attempts:[{attemptId,receivedRaw:scenario === "refund" ? "0":"10000",order:{payoutRaw:null}}] });
     f.advance(1200000);
     checkpoint = 8n;
     if (scenario === "unknown") {
@@ -462,6 +556,7 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
       const failed = await lookup();
       expect(failed.orderCheck).toMatchObject({queue:"through_tip", persistence:"not_saved"});
       expect(failed.request.predictOrder?.payoutRaw).toBeNull();
+      expect(round().attempts[0]?.check?.observation?.persistence).toBe("not_saved");
       expect(ledger(next).capacityRaw).toBe("15010000");
     }
     if (scenario === "payment") vi.mocked(client.core.simulateTransaction).mockRejectedValueOnce(new DOMException("Late balance","TimeoutError"));
@@ -469,6 +564,8 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
     expect(final.orderCheck).toMatchObject({queue:"through_tip",persistence:"saved",balance:scenario === "payment" ? "unavailable" : "observed"});
     expect(final?.request?.predictOrder).toMatchObject({ status:scenario === "refund" ? "refunded":"settled",parkedRaw:"0",
       confirmedNetRaw:scenario === "refund" ? "-20000":"5010000",outstandingRiskRaw:"0" });
+    expect(round()).toMatchObject({attemptCount:1,attempts:[{attemptId,totalCostRaw:scenario === "refund" ? "20000":"4990000",
+      receivedRaw:scenario === "refund" ? "4980000":"10010000",check:{observation:{persistence:"saved"}}}]});
     expect(stream).toHaveBeenCalledTimes(scenario === "unknown" ? 4 : 3);
     if (scenario === "unknown") {
       f.refuseReads(/FROM review_requests/i);
@@ -519,6 +616,10 @@ it.each(["payment","refund","declined","late","settings","revised","balance","fe
         expect(detail.requests).toMatchObject([{attemptId,predictOrder:{status:"settled",payoutRaw:"10000000"}}]);
         const reads = await connectPredictReads(restored);
         try {
+          const rounds = await reads.call("read_list_predict_rounds",{historicalAccount:account,preparationId});
+          expect(rounds.structuredContent).toMatchObject({data:{report:{imported:true,confirmedNetRaw:"5010000",historyCheck:null,
+            rounds:[{expiresAt:"1970-01-01T00:02:00.000Z",outcome:"UP",participation:"confirmed",
+              attempts:[{attemptId,executionStatus:"success",executionOrigin:"imported",check:null,canCheckResult:false,order:{payoutRaw:"10000000"}}]}]}}});
           const history = await reads.call("read_list_predict_preparations",{historicalAccount:account,preparationId});
           expect(history.structuredContent).toMatchObject({ data:{
             userAnswerUse:{ canAnswer:expect.arrayContaining([expect.stringContaining("billionths of USD"),

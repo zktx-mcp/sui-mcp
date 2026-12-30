@@ -1,3 +1,4 @@
+import { expirySchema } from "../read/predictObservation.js";
 import { z } from "zod";
 import { makeCanonicalRawU64StringSchema } from "../numeric/rawU64.js";
 import { predictAccountIdentity } from "../read/predictAccountIdentity.js";
@@ -10,7 +11,7 @@ export const PREDICT_ORDER = { adapterId: "deepbook_predict_order", actionKind: 
 const raw = makeCanonicalRawU64StringSchema("order amount");
 const address = z.string().regex(/^0x[0-9a-f]{64}$/);
 export const orderSelectionSchema = z.strictObject({
-  preparationId: z.uuid(), revision: z.int().positive(), marketId: address, expiresAt: z.iso.datetime(),
+  preparationId: z.uuid(), revision: z.int().positive(), marketId: address, expiresAt: expirySchema,
   referenceRaw: raw, side: z.enum(["UP","DOWN"]), budgetRaw: raw, slippageBps: z.int().min(0).max(9999)
 });
 export type OrderSelection = z.infer<typeof orderSelectionSchema>;

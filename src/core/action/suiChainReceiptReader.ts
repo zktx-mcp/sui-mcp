@@ -1,3 +1,4 @@
+import { receiptGasMist } from "./suiChainReceiptEvidence.js";
 import { readFundingEvents } from "../read/predictFundingEvents.js";
 import { reconcileFunding, type PredictFundingTerms } from "./predictFunding.js";
 import { readCoinReservation } from "./transactionFunding.js";
@@ -244,7 +245,7 @@ function gasFromSdk(
   const storage = BigInt(gasUsed.storageCost);
   const rebate = BigInt(gasUsed.storageRebate);
   return {
-    totalMist: (computation + storage - rebate).toString(),
+    totalMist: receiptGasMist(gasUsed),
     computationMist: computation.toString(),
     storageMist: storage.toString(),
     storageRebateMist: rebate.toString(),

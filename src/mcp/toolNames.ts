@@ -16,6 +16,8 @@ export const TOOL_NAMES = {
   readGetDeepbookPredict: "read_get_deepbook_predict",
   readGetPredictFunds: "read_get_predict_funds",
   readListPredictPreparations: "read_list_predict_preparations",
+  readListPredictRounds:"read_list_predict_rounds",
+  sessionCheckPredictRounds:"session_check_predict_rounds",
   readGetPredictUrl: "read_get_predict_url",
   readGetDeepbookUsdcPriceHistory: "read_get_deepbook_usdc_price_history",
   readGetDeepbookUsdcPriceAtTime: "read_get_deepbook_usdc_price_at_time",

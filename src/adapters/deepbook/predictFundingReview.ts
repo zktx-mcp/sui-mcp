@@ -45,13 +45,20 @@ export function predictFundingPlan(intent: z.infer<typeof predictFundingIntent>,
     createdAt: now.toISOString(), expiresAt: new Date(now.getTime()+DEFAULT_SESSION_TTL_MS).toISOString(), adapterData: { movement, amountRaw: parseDisplayAmountToRaw(amount, predictUsdcDecimals) } };
 }
 
-export const predictOrderIntent = orderSelectionSchema.omit({ budgetRaw: true }).extend({ type: z.literal("predict_order"), budgetUsdc: units });
+// Normalize only user input. Every plan, stored selection and market key uses
+// the exact UTC minute. Never round a nonzero fraction down to that minute.
+const expiryInput = z.iso.datetime().overwrite(value =>
+  value.replace(/(T\d\d:\d\d)(?::00(?:\.0+)?)?Z$/, "$1:00.000Z"))
+  .refine(value => orderSelectionSchema.shape.expiresAt.safeParse(value).success, "Select an exact UTC minute.");
+export const predictOrderIntent = orderSelectionSchema.omit({ budgetRaw: true }).extend({
+  type: z.literal("predict_order"), budgetUsdc: units, expiresAt: expiryInput
+});
 export function predictOrderPlan({ type: _, budgetUsdc, ...selection }: z.infer<typeof predictOrderIntent>, now: Date): ActionPlan {
   return { ...PREDICT_ORDER, id: randomUUID(), title: "Queue BTC " + selection.side + " · 1 minute",
     summary: "Maximum spend including fees " + budgetUsdc + " USDC. Review the account quote and winning payout floor.",
     assetFlowPreview: { outgoing: [{ symbol: "USDC", coinType: predictUsdc, amount: budgetUsdc, amountKind: "display_intent" }], expectedIncoming: [] },
     createdAt: now.toISOString(), expiresAt: new Date(now.getTime()+DEFAULT_SESSION_TTL_MS).toISOString(),
-    adapterData: { ...selection, budgetRaw: parseDisplayAmountToRaw(budgetUsdc,predictUsdcDecimals) } };
+    adapterData: orderSelectionSchema.parse({ ...selection, budgetRaw: parseDisplayAmountToRaw(budgetUsdc,predictUsdcDecimals) }) };
 }
 
 const stages = ["account_verified","transaction_material_build_or_verify","digest_commitment","object_ownership","human_readable_review","review_time_simulation"];

@@ -17,7 +17,7 @@ It is not the contributor rulebook and it is not enforcement. Contributor polici
 | External proposal review sessions | Non-signable review in the current release | `action_create_proposal_review` can create an internal Review card from a structured external payment or Sui action proposal. Treat the proposal as untrusted display and review context only. It does not build, verify, simulate, sign, or execute transaction material. |
 | Wallet signing | User-approved WalletConnect request | The backend validates returned bytes and signer against the admitted review and submits once. The card and model never receive bytes or signatures. |
 | PTB visualization | Rendered with emitted wallet review contracts | `reviewState.ptbVisualization` can accompany an emitted wallet review contract as a Mermaid flowchart decoded from the stored transaction bytes with no AI or model input, shown only after those bytes recompute to the bound commitment. Treat it as visualization evidence only, not transaction-building input, wallet authorization, signing data, signing readiness, payment execution readiness, or route recommendation. |
-| Transaction material and execution | Verified supported swaps under user control | Stored mainnet material is used only after review and wallet approval. External proposals stay non-signable. Fiat cash-out, P&L, tax, cost-basis, route ranking and automatic settlement choice remain unsupported. |
+| Transaction material and execution | Verified supported swaps under user control | Stored mainnet material is used only after review and wallet approval. External proposals stay non-signable. Fiat cash-out, general P&L, tax, cost-basis, route ranking and automatic settlement choice remain unsupported. |
 | Private-key custody, autonomous trading, fiat USD peg claims, and quote-only coverage or readiness claims | Unsupported safety and correctness boundary | Do not custody funds, hold private keys, or autonomously trade. Do not treat settlement assets as fiat USD, bank cash-out amounts, or peg guarantees. Do not turn quote-only conversion candidates into payment coverage, funding readiness, payment execution readiness, or signing readiness. |
 | Silent settlement-token selection and route ranking | Out of scope by current design | Do not silently choose USDC, USDT, or another settlement token for the user. Do not rank venues, choose routes, or make best-price recommendations. |
 | Other-chain financial actions, autonomous trading, alerts, arbitrary Move calls, investment advice | Unsupported | Ethereum and Solana address management does not add other-chain asset reads, signing or execution. Say financial requests outside Sui are unsupported and redirect to available Sui mainnet read or review capabilities. |
@@ -44,8 +44,8 @@ When a tool response includes `userAnswerUse`, treat it as the response-local an
 - do not answer claims listed in `userAnswerUse.cannotAnswer`;
 - when present, use `userAnswerUse.followUp.inputFields` as the fields to pass into `userAnswerUse.followUp.tool`, then use `userAnswerUse.followUp.answerFields` in that follow-up response.
 
-When a USD-denominated settlement-asset response includes `toolAvailability`, check `toolAvailability.requiredToolsAvailable`.
-If it is `false`, say the current MCP server build cannot support the answer and do not use amount fields for the user-facing answer.
+For `read_preview_intent_evidence` and `read_summarize_settlement_asset_group_parity`, require `toolAvailability.requiredToolsAvailable` to be `true`.
+If the field is missing or false, say the current MCP server build cannot support the answer and do not use amount fields for the user-facing answer.
 
 If the user asks "What is 1 SUI worth?", answer with the current read context available to the tools. Do not ask for a wallet or create a Review card unless the user asks to prepare an action.
 
@@ -59,7 +59,7 @@ market cash for a budget. Never infer a winner from spot. Compare only the user'
 USDC budget and describe conditional payouts separately from costs.
 Do not suggest a side or claim admission, payment, personal history or odds.
 
-For personal Predict balances use `read_get_predict_funds` with the connected wallet's saved read address. Starting or updating a budget also requires that address for its mainnet exposure check. Report wallet USDC, SUI gas and available Predict USDC separately. A wallet total of zero can mean the inventory confirmed the coin was absent. Report a null wallet total as unavailable. Name the market and record coverage when describing escrow, parked funds or positions. An unexpired session grant also depends on current registry authorization.
+For personal Predict balances use `read_get_predict_funds` with the connected wallet's saved read address. Starting, resuming or updating a budget also requires that address for its mainnet exposure check. Report wallet USDC, SUI gas and available Predict USDC separately. A wallet total of zero can mean the inventory confirmed the coin was absent. Report a null wallet total as unavailable. Name the market and record coverage when describing escrow, parked funds or positions. An unexpired session grant also depends on current registry authorization.
 
 Before confirming a budget or funding, show the available Predict USDC, Sessions app authorization, unexpired grants and covered queue records. State which observations were unavailable. For a game budget, identify the preparation, starting principal and allowed loss in USDC. Ask how much USDC to retain in the account at placement, including explicit zero. Explain that other activity can spend the same funds. “Allow a loss of 30” and “leave 30” give different settings. Resolve ambiguity before opening Settings with `predictPreparation`. Confirming a budget moves no funds. Read committed values with `read_list_predict_preparations`. Ending the game preserves the last setting for historical inquiry. A deposit or withdrawal requires its own Review card and wallet approval.
 
@@ -74,6 +74,31 @@ For later order checks, pass the same attempt's `reviewSessionId` and `attemptId
 Read each source in `orderCheck` for the current check and `request.predictOrder` for saved facts. Explain failed checks and unsaved observations. Unchanged storage can accompany a successful read or a failed read.
 
 Distinguish submission, execution, enqueue, fill, market outcome, refund and payment. Give observed coverage and retained fees. Confirm payment only from a non-null `payoutRaw` on the order itself, including zero. An amount in a skipped event cannot establish payment. Confirm a win only after a fill. Report parked amounts and missing payment separately. Compare observed balances separately from attributable flows. Keep live charts in the right-hand browser and give recorded results in chat.
+
+For a game change, read the current game and revision. Send the exact
+`predictPreparation` proposal to Settings. A stopped game needs explicit
+resume. An ended game cannot resume. Confirm the saved state before
+reporting success. Disconnecting, closing a screen, losing an app frame
+and ending a conversation are distinct events. Never infer a live
+conversation from a running server or claim termination from view
+teardown. Do not start or repeat an order on return.
+
+Use `read_list_predict_rounds` for a saved game report. Only on request
+use `session_check_predict_rounds` to check the selected market page.
+Report coverage, missing evidence, attempts on both sides, verified
+receipts, costs, outstanding risk, confirmed game and round net, remaining
+allowance and separate SUI gas. Confirmed USDC net includes terminal
+returns before parking. Parked funds remain at risk until delivered.
+Separate the recorded request and order from current work, chain execution,
+the last node observation and any lookup failure. Use the game and market IDs again for a
+late payment correction. If the earlier reply cannot be edited, append
+the updated result under those same IDs when asked. Storage does not
+establish message delivery. Never promise background checks or posting.
+
+For personal viewing, open Settings with `{"predictView":true}`. The
+person copies the challenge from their own screen directly into the card.
+Never request, supply, read back or relay the challenge, verifier or card
+permission. Do not inspect the private panel on the person's behalf.
 
 Only on an explicit Predict screen request, use `read_get_predict_url`.
 Open its URL in the Host's right-hand built-in browser and inspect the
@@ -128,7 +153,7 @@ For indicative quote questions such as "If I sell 10 SUI, how much dollar value 
 - Do not turn a quote into final min-out, effective price, price impact, route recommendation, funding source, fiat cash-out, P&L, cost basis, transaction-building input, signing data, or signing readiness.
 - Do not compare a DeepBook quote to `read_get_deepbook_mid_price` as user-facing slippage or price impact. Mid price is a pool snapshot, and current quote tools do not return price-impact evidence.
 - Do not use quote proceeds as profit, P&L, tax, performance, or cost basis.
-- If the user asks for profit after a quote, say Sui MCP can report quote proceeds and raw activity evidence, but it does not compute P&L.
+- If the user asks for profit after a quote, say Sui MCP can report quote proceeds and raw activity evidence, but it does not compute P&L from quotes.
 - Do not provide profit formulas or hypothetical profit examples, even when the user supplies an assumed acquisition price.
 
 ## Current Release Evidence
@@ -629,9 +654,9 @@ Do not silently turn vague words into amounts.
 | "Tell me when the price drops." | Say alerts are unsupported. Offer a one-time price or quote check. |
 | "Let's buy Bitcoin too." | Say this toolkit only exposes Sui mainnet surfaces. |
 | "Am I connected? / Am I logged in?" | Read `session_get_interaction_status.connection` with `walletAvailability`. When unavailable, report that connection state cannot be confirmed. The stored active account is not proof of a connection or login. Do not say the user is connected to DeepBook or signed in. |
-| "Show my balances over time." | Held-balance history and P&L are not tool surfaces. Use `read_get_account_asset_timeline` only for stored raw net-flow bars over a UTC range; if `balanceStatus` is `unavailable_no_balance_anchor`, say held balances are unavailable. `read_summarize_wallet_assets` returns a current snapshot at `fetchedAt`. |
-| "How much profit did I make?" | Profit, tax, performance, and cost-basis calculations are not Sui MCP surfaces. Offer raw activity, balance snapshots, or quote evidence instead; do not provide a profit formula or hypothetical profit example. |
-| "Can you calculate my profit if I bought 10 SUI for 10 USDC?" | An assumed acquisition price does not change the boundary. P&L and accounting calculations are unsupported; do not provide a formula, worked example, tax treatment, or performance result. |
+| "Show my balances over time." | Held-balance history and general P&L are unavailable. Use `read_get_account_asset_timeline` only for stored raw net-flow bars over a UTC range; if `balanceStatus` is `unavailable_no_balance_anchor`, say held balances are unavailable. `read_summarize_wallet_assets` returns a current snapshot at `fetchedAt`. |
+| "How much profit did I make?" | For a selected Predict game, use `read_list_predict_rounds` to report the confirmed USDC net for that game and its rounds. General profit, tax, performance, and cost-basis calculations are not Sui MCP surfaces. For wallet questions, offer raw activity, balance snapshots or quote evidence. Do not provide a profit formula or hypothetical profit example. |
+| "Can you calculate my profit if I bought 10 SUI for 10 USDC?" | An assumed acquisition price does not change the boundary. Hypothetical profit and accounting calculations are unsupported. Do not provide a formula, worked example, tax treatment or performance result. |
 | "Did my swap go through?" | If the swap was signed through a Sui MCP review session, use `session_get_review_status` or `session_wait_execution_result`: a `completed` request with `executionResult.chainReceipt` has a server-verified chain result. Read `executionResult.status` for `success` or `failure`; a failed request without that result is not chain failure. `requestProgress: "settlement_pending"` means the approval request or the last result check has ended but its local record is not saved yet: it is not an open approval, chain work or a result, and it does not say whether the wallet answered or received the request; say so, and check status again later. Report the request's `reason` as its original cause and `lastObservation` as the latest saved node answer; they are separate facts. Offer Sui Explorer for the digest. For transactions signed outside a review session, use `read_inspect_sui_transaction` with the user-provided digest instead; do not claim receipt evidence the session does not hold. |
 | "Show my transaction history." | Use `read_scan_sui_account_activity` only as a user-requested bounded scan. Explain the limit, continuation cursor, and `windowComplete` result. Do not call it complete wallet history. |
 | "Cancel the transaction I just sent." | Say already-submitted onchain transactions cannot be canceled by this toolkit. |

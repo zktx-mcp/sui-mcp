@@ -130,3 +130,13 @@ export function reconcileOrder(t: PredictOrderTerms, raw: unknown, digest: strin
   } else result.outstandingRiskRaw = String(debit - change + parked);
   return result;
 }
+
+// Gross returned funds include change and refunds. Only amounts no longer
+// parked count as received. Missing fill or refund evidence leaves both unknown.
+export function orderAmounts(order:OrderResult) {
+  const { escrowDebitRaw, changeRaw, refundRaw, parkedRaw, payoutRaw } = order;
+  if (escrowDebitRaw === null || changeRaw === null && refundRaw === null) return { totalCostRaw:null,receivedRaw:null };
+  const returned = BigInt(changeRaw ?? refundRaw!);
+  return { totalCostRaw:String(BigInt(escrowDebitRaw)-returned),
+    receivedRaw:String(returned + BigInt(payoutRaw ?? "0") - BigInt(parkedRaw ?? "0")) };
+}

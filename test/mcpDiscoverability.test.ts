@@ -596,6 +596,8 @@ describe("MCP discoverability", () => {
     try {
       expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
       expect(client.getInstructions()).toContain("mainnet-only");
+      expect(client.getInstructions()).toContain("Confirmed game/round USDC net: read_list_predict_rounds");
+      expect(client.getInstructions()).toContain("general P&L");
       expect(client.getInstructions()).toContain("For pair charts use poolName alone. Use poolId only for a user-specified ID.");
       const chart = (await client.listTools()).tools.find(tool => tool.name === "ui_open_chart");
       expect(chart?.inputSchema.properties).toMatchObject({
@@ -607,6 +609,8 @@ describe("MCP discoverability", () => {
       expect(client.getInstructions()).toContain("Only user card input and wallet approval authorize WalletConnect");
       expect(client.getInstructions()).toContain("Request status is separate from chain success/failure");
       expect(client.getInstructions()).toContain("toolAvailability.requiredToolsAvailable");
+      expect(client.getInstructions()).toContain("Missing toolAvailability means this build cannot answer");
+      expect(client.getInstructions()).toContain("Inventory/quotes require a separate user request");
       expect(client.getInstructions()).toContain("userAnswerUse.answerFields");
       expect(client.getInstructions()).toContain("active account context");
       expect(client.getInstructions()).toContain("suimcp://docs/agent-behavior");
@@ -664,7 +668,13 @@ describe("MCP discoverability", () => {
           uri: expectedResource.uri,
           mimeType: "text/markdown"
         });
-        expect(firstContent && "text" in firstContent ? firstContent.text.length : 0).toBeGreaterThan(0);
+        const text = firstContent && "text" in firstContent ? firstContent.text : "";
+        expect(text.length).toBeGreaterThan(0);
+        if (expectedResource.uri === "suimcp://docs/agent-behavior") {
+          const answer = text.split("\n").find(line => line.includes("How much profit did I make?"));
+          expect(answer).toMatch(/selected Predict game.*read_list_predict_rounds.*confirmed USDC net/i);
+          expect(answer).toMatch(/general profit.*not Sui MCP surfaces/i);
+        }
       }
     } finally {
       await server.close();
@@ -756,7 +766,7 @@ describe("MCP discoverability", () => {
               "requested_account_inference_policy",
               "wallet_balance_snapshot_not_receipt_proof",
               "deepbook_quote_no_fiat_or_route_inference",
-              "pnl_unsupported"
+              "general_pnl_unsupported"
             ])
           },
           network: "mainnet",
@@ -863,8 +873,17 @@ describe("MCP discoverability", () => {
         });
       }
 
-      expect(toolsByName.get(TOOL_NAMES.settingsCreateLocalSettingsSession)?.annotations).toMatchObject({
-        readOnlyHint: false, openWorldHint: true
+      for (const name of [TOOL_NAMES.settingsCreateLocalSettingsSession, TOOL_NAMES.readListPredictRounds, TOOL_NAMES.sessionCheckPredictRounds]) {
+        const description = toolsByName.get(name)?.description;
+        expect(description?.length).toBeLessThanOrEqual(180);
+        expect(description).not.toMatch(/\b(always|never|must|should|critical|important)\b/i);
+      }
+      expect(toolsByName.get(TOOL_NAMES.settingsCreateLocalSettingsSession)).toMatchObject({
+        annotations: { readOnlyHint: false, openWorldHint: true },
+        inputSchema: { properties: {
+          predictView: { description: expect.stringMatching(/Only the user.*challenge.*card.*out of chat/i) },
+          predictPreparation: { description: expect.stringMatching(/USDC millionths.*start, resume and update.*mainnet/i) }
+        } }
       });
       expect(toolsByName.get(TOOL_NAMES.settingsGetLocalSettings)?.annotations).toMatchObject({
         readOnlyHint: true, openWorldHint: false

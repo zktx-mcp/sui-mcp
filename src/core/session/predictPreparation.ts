@@ -13,7 +13,7 @@ export const predictPreparationSchema = z.strictObject({
   allowanceRaw: raw,
   retainedRaw: raw,
   revision: z.int().positive().safe(),
-  status: z.enum(["open", "ended"]),
+  status: z.enum(["open", "stopped", "ended"]),
   updatedAt: z.iso.datetime()
 }).refine(record => /^\d+$/.test(record.principalRaw) && /^\d+$/.test(record.allowanceRaw) && BigInt(record.principalRaw) > 0n && BigInt(record.allowanceRaw) <= BigInt(record.principalRaw),
   "Allowed loss must be within the selected starting principal.");
@@ -22,7 +22,7 @@ export type PredictPreparation = z.infer<typeof predictPreparationSchema>;
 export const predictPreparationChangeSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("start"), principalRaw: raw, allowanceRaw: raw, retainedRaw: raw }),
   z.strictObject({ kind: z.literal("update"), preparationId: z.uuid(), revision: z.int().positive(), allowanceRaw: raw, retainedRaw: raw.optional() }),
-  z.strictObject({ kind: z.literal("end"), preparationId: z.uuid(), revision: z.int().positive() })
+  z.strictObject({ kind: z.enum(["stop","resume","end"]), preparationId: z.uuid(), revision: z.int().positive() })
 ]);
 export type PredictPreparationChange = z.infer<typeof predictPreparationChangeSchema>;
 

@@ -122,7 +122,14 @@ export const suiChainReceiptEffectsStatusSchema = z.discriminatedUnion("success"
 
 export const postFundingBalanceSchema = z.strictObject({ account: suiAddressStringSchema, wrapperId: suiAddressStringSchema, availableUsdcRaw: makeCanonicalRawU64StringSchema("balance"), observedAt: z.iso.datetime() });
 
+const mist = makeCanonicalRawU64StringSchema("gas");
+export const receiptGasSchema = z.strictObject({ computationCost: mist, storageCost: mist, storageRebate: mist, nonRefundableStorageFee: mist });
+export function receiptGasMist(gas: z.infer<typeof receiptGasSchema>) {
+  return String(BigInt(gas.computationCost) + BigInt(gas.storageCost) - BigInt(gas.storageRebate));
+}
+
 const receiptShape = z.object({
+  gasUsed: receiptGasSchema.optional(),
   fundingEvents: z.array(fundingEventSchema).optional(),
   postFundingBalance: postFundingBalanceSchema.optional(),
   kind: z.literal("sui_chain_receipt_v1"),
