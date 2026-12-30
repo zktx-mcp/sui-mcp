@@ -1,3 +1,4 @@
+import { predictStream } from "../core/read/predictStream.js";
 import { confirmOrderWindow } from "../core/read/predictOrder.js";
 import { observePredictOrder } from "../core/read/predictOrderHistory.js";
 import { prepareRuntimeDatabase } from "./prepareRuntimeDatabase.js";
@@ -177,6 +178,7 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       logger,
       predict: {
         url: predictUrl,
+        stream: predictStream(config.grpcUrl,marketReadLifetime),
         saved(proof,page) {
           access.assertCurrent();
           return workflow && store.predictRounds.readPrivate(proof,page,workflow);

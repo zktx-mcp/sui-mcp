@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { PREDICT_STREAM } from "../core/read/predictSpot.js";
+import type { predictStream } from "../core/read/predictStream.js";
 import { predictInputSchema } from "../core/read/deepbookPredict.js";
 import { savedPageSchema, type SavedPage } from "../core/session/predictRounds.js";
 import { PREDICT_GAMES, PREDICT_PROOF, PREDICT_SELECTION, PREDICT_API, PREDICT_HEADER, PREDICT_PAGE, PREDICT_POLL_MS, type PredictObservation } from "../core/read/predictObservation.js";
@@ -11,7 +13,7 @@ import { ALLOWED_HOSTNAMES } from "./reviewServerPolicy.js";
 
 // The shared runtime serves authenticated private MCP/control routes itself.
 // The public page and market read never carry a personal viewing grant.
-type Predict = { url: string; saved?(proof:string,page:SavedPage):unknown; read(input: { amount?: string | undefined }, signal: AbortSignal): Promise<PredictObservation> };
+type Predict = { url: string; stream?:ReturnType<typeof predictStream>; saved?(proof:string,page:SavedPage):unknown; read(input: { amount?: string | undefined }, signal: AbortSignal): Promise<PredictObservation> };
 export function createReviewRequestHandler(options: { logger: Logger; predict?: Predict }) {
   const predict = options.predict;
   const location = predict && new URL(predict.url);
@@ -34,6 +36,36 @@ export function createReviewRequestHandler(options: { logger: Logger; predict?: 
         response.setHeader("x-content-type-options", "nosniff");
         response.setHeader("referrer-policy", "no-referrer");
         response.setHeader("cross-origin-resource-policy", "same-origin");
+        if (headers[PREDICT_STREAM] !== undefined) {
+          if (request.url !== PREDICT_API || headers[PREDICT_STREAM] !== "1" ||
+              headers[PREDICT_PROOF] !== undefined || headers[PREDICT_SELECTION] !== undefined) {
+            sendJson(response,400,{error:"invalid_stream_request"});
+            return;
+          }
+          const connection = new AbortController();
+          let stalled:NodeJS.Timeout|undefined;
+          const drained = () => { clearTimeout(stalled); stalled = undefined; };
+          const stop = () => { drained(); connection.abort(); };
+          const disconnect = () => { stop(); response.destroy(); };
+          response.once("close",stop);
+          response.once("error",stop);
+          response.setHeader("content-type","application/x-ndjson");
+          const joined = predict.stream?.({
+            send(frame) {
+              if (connection.signal.aborted) return;
+              // A trail can exceed the socket high-water mark on its own.
+              const line = JSON.stringify(frame)+"\n";
+              if (response.destroyed || response.writableLength + line.length > 1_048_576) return disconnect();
+              if (response.write(line) === false && !stalled) {
+                stalled = setTimeout(disconnect,8000);
+                response.once("drain",drained);
+              }
+            },
+            close() { if (!response.destroyed && !response.writableEnded) response.end(); }
+          },connection.signal);
+          if (!joined) sendJson(response,503,{error:"stream_unavailable"});
+          return;
+        }
         if (path === PREDICT_PAGE) {
           if (request.url !== path) { sendJson(response, 400, { error: "unexpected_query" }); return; }
           const page = await readFile(new URL("../../dist/predict/index.html", import.meta.url), "utf8");
@@ -84,6 +116,7 @@ export function createReviewRequestHandler(options: { logger: Logger; predict?: 
       sendJson(response, 404, { error: "not_found" });
     } catch {
       if (response.destroyed) return;
+      if (response.headersSent) { response.destroy(); return; }
       options.logger.error("HTTP routing failed", { stage: "http_routing" });
       sendJson(response, 500, { error: "internal_error" });
     }

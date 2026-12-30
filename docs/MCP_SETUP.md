@@ -448,25 +448,42 @@ open Predict in the app's right-hand built-in browser. The browser must be
 able to reach the same computer's local Sui MCP port. No extra installation
 or wallet is needed. If the app cannot display the page, status still works.
 
-The page requests public market data while visible. The chart spans the
-current minute from opening to expiry. Each point is a fresh Pyth sample
-at the time of the read. Gaps in the trace indicate missing observations.
-**Retained chart sample** means the last point and the latest spot
-observation no longer match. **Details** shows the last plotted time
-separately from the spot observation. The horizontal gold dashed line
-marks the reference when available.
-The cutoff and expiry countdowns are estimates and can lag.
+While visible, the chart follows public Pyth BTC/USD observations from
+DeepBook’s PropBook events on the configured Sui mainnet gRPC endpoint.
+Open views share the event subscription. The chart shows the most recent
+84 seconds, including earlier rounds and periods without a one-minute
+market. The dashed opening line separates dimmed history from the
+current round.
+The gold horizontal reference spans that round.
+The orange cutoff and gold expiry lines move with the time axis.
+Countdown estimates can lag. Only the market read confirms entry terms.
 
-Enter a USDC amount to compare estimated costs and gross payouts without
-placing an order. Choose **Details** for the preview, cutoff and expiry
-times in UTC, notices, fee components, previous results and observed price
-samples. **Back to round** or Escape returns to the overview.
+**Live** uses the protocol freshness limit. A fast device clock can
+cause early expiry. **Market stale** applies to the separate market read.
+**Last** marks an interrupted price or one whose freshness has expired
+or cannot be verified. **Snapshot** shows the separate
+market read and its freshness at that read. **Last point** shows the
+UTC time of a retained observation. Gaps mark breaks in observation.
+History and chart motion cannot establish a fill, outcome or payout.
+Saved fill movement requires consecutive fresh live observations after
+the fill becomes visible.
+
+Choose **Previous** to see that round’s expiry, reference and settlement.
+**Earlier · stale** identifies a retained result. When a market status
+has an arrow, select it to read the notices. Press Escape to dismiss.
+
+Enter a USDC budget to see the minimum premium and order fee and compare
+estimated costs and gross payouts. This does not place an order.
 After selecting UP or DOWN, **Fixed terms** (**Fixed** in compact views)
 reopens that selection for copying even if the displayed round has changed.
 
 Other local programs can also request this public data. **Pause** stops
-public market updates. If an update fails, check that Sui MCP is running, then choose
-**Retry**. Reopen the view after changing the server port.
+public market and price updates. Choose **Resume** to restart them.
+If market reads fail, check that Sui MCP is running and choose
+**Retry market**. When both reads fail, **Retry** restarts
+both. If the endpoint cannot stream prices, market snapshots remain
+available. Choose **Retry prices** after a connection failure.
+Reopen the view after changing the server port.
 
 ### Show my games
 

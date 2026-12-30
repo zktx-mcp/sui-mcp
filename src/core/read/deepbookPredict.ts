@@ -12,6 +12,8 @@ import { formatRawAmount } from "./coinMetadata.js";
 import { DEFAULT_DEEPBOOK_SIMULATION_SENDER } from "./readServiceTypes.js";
 import { PREDICT_BUDGET_SYNTAX, predictObservationSchema, ordered, type PredictObservation } from "./predictObservation.js";
 
+import { differenceUsd, spotFreshness } from "./predictSpot.js";
+
 const btc = config.underlyings.BTC!;
 const minute = 60_000n;
 export const predictMinuteExpiry = (time:bigint) => (time / minute + 1n) * minute;
@@ -123,22 +125,29 @@ export function predictOutcome(settlement: bigint, reference: bigint) {
 
 const digits = z.string().regex(/^\d{1,20}$/).transform(BigInt);
 const spotDecimals = z.int().min(1).max(18);
-const feedSchema = z.object({
-  id: z.literal(btc.pythFeed), propbook_underlying_id: z.literal(btc.propbookUnderlyingId),
-  pyth_source_id: z.literal(1), lane: z.object({ latest: z.object({
+const nativeSpot = z.object({
     source_timestamp_ms: digits,
     value: z.object({
       pyth_source_id: z.literal(1), price_is_negative: z.literal(false), price_magnitude: digits,
       exponent_is_negative: z.literal(true), exponent_magnitude: spotDecimals,
       feed_update_timestamp_us: digits
     })
-  }) })
+  });
+const feedSchema = z.object({
+  id: z.literal(btc.pythFeed), propbook_underlying_id: z.literal(btc.propbookUnderlyingId),
+  pyth_source_id: z.literal(1), lane: z.object({ latest: nativeSpot })
 });
 
 function readSpot(json: unknown) {
   const feed = feedSchema.safeParse(json);
   if (!feed.success) return null;
-  const { source_timestamp_ms: time, value } = feed.data.lane.latest;
+  return checkedSpot(feed.data.lane.latest);
+}
+
+export function rawSpot(input:unknown) {
+  return checkedSpot(nativeSpot.parse(input));
+}
+function checkedSpot({source_timestamp_ms:time,value}:z.infer<typeof nativeSpot>) {
   // Propbook pyth_feed::new_raw_read rounds generation time up to a
   // millisecond. Exact settlement history uses a different envelope key.
   if (!time || time !== (value.feed_update_timestamp_us + 999n) / 1000n ||
@@ -162,6 +171,13 @@ export async function readMarketQueue(sdk: PredictClient, market: Market) {
   const q = await sdk.read.queue({ underlying: btc.symbol, marketId: market.id, expiryMs: market.expires });
   return q && q.marketId === market.id && q.expiryMs === market.expires && q.queueId === sdk.queueIdFor(market.id) &&
     q.desk.id === config.objects.orderDesk && q.minEntryProbability === market.min ? q : null;
+}
+
+export function predictProtocol(object:{objectId:string; type:string; content:Uint8Array}) {
+  if (object.objectId !== config.objects.protocolConfig ||
+      object.type !== config.packages.predictV1 + "::protocol_config::ProtocolConfig") return;
+  const protocol = protocolConfigMoveCalls.ProtocolConfig.parse(object.content);
+  return protocol.id === object.objectId ? protocol : undefined;
 }
 
 async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint, compare: boolean): Promise<Sample> {
@@ -205,10 +221,9 @@ async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint
     try {
       if (o.objectId === btc.pythFeed && o.type === config.packages.propbook + "::pyth_feed::PythFeed") {
         result.feed = o.json;
-      } else if (o.objectId === config.objects.protocolConfig &&
-          o.type === config.packages.predictV1 + "::protocol_config::ProtocolConfig") {
-        const protocol = protocolConfigMoveCalls.ProtocolConfig.parse(o.content);
-        if (protocol.id !== o.objectId) continue;
+      } else if (o.objectId === config.objects.protocolConfig) {
+        const protocol = predictProtocol(o);
+        if (!protocol) continue;
         result.freshness = protocol.pricing_config.pyth_spot_freshness_ms;
         result.noTrade = protocol.no_trade_window_ms;
         result.protocol = { tradingPaused: protocol.trading_paused, frozen: protocol.frozen };
@@ -222,15 +237,15 @@ async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint
   return result;
 }
 
-export function predictReadClient(url: string, signal: AbortSignal) {
+export function predictReadClient(url: string, signal: AbortSignal, redirect?: RequestRedirect) {
   return createMainnetGrpcClient(url, (input, init) => fetch(input, {
-    ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
+    ...init, ...(redirect ? {redirect} : {}), signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
   }));
 }
 
 export function mainnetPredictSource(url: string): PredictSource {
   return signal => {
-    const client = predictReadClient(url, signal);
+    const client = predictReadClient(url, signal, "error");
     return {
       clock: () => predictClock(client, signal),
       sample: (expiry, compare) => sample(client, signal, expiry, compare)
@@ -256,15 +271,11 @@ export function projectPredictSpot(spot: NonNullable<ReturnType<typeof readSpot>
   market: Pick<Market, "opens" | "reference"> | null): PredictObservation["spot"] {
   if (spot.time <= 0n || spot.time > now || spot.raw <= 0n || spot.raw > U64_MAX ||
       !spotDecimals.safeParse(spot.decimals).success || freshness != null && (freshness < 0n || freshness > U64_MAX)) return null;
-  const status = freshness == null ? "unknown" : now - spot.time <= freshness ? "fresh" : "stale";
-  let differenceFromReferenceUsd = null;
-  if (status === "fresh" && market?.reference != null && spot.time >= market.opens) {
-    const decimals = Math.max(precision, spot.decimals);
-    const delta = spot.raw * 10n ** BigInt(decimals - spot.decimals) - market.reference * 10n ** BigInt(decimals - precision);
-    const magnitude = amount(delta < 0n ? -delta : delta, decimals);
-    differenceFromReferenceUsd = { raw: String(delta), decimals, display: (delta < 0n ? "-" : "") + magnitude.display };
-  }
-  return { priceUsd: amount(spot.raw, spot.decimals), sourceTime: instant(spot.time), differenceFromReferenceUsd,
+  const status = spotFreshness(spot.time,now,freshness);
+  const priceUsd = amount(spot.raw,spot.decimals);
+  const differenceFromReferenceUsd = status === "fresh" && market?.reference != null && spot.time >= market.opens
+    ? differenceUsd(priceUsd,amount(market.reference,precision)) : null;
+  return { priceUsd, sourceTime: instant(spot.time), differenceFromReferenceUsd,
     freshnessLimitMs: freshness == null ? null : String(freshness), freshness: status };
 }
 

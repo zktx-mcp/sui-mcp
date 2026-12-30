@@ -1,4 +1,6 @@
 import "./view.css";
+import { SpotChart, type Price } from "./spot.js";
+import { differenceUsd, scaledPrice } from "../core/read/predictSpot.js";
 import { mountGames, recordedPosition } from "./games.js";
 import { signedRawToDisplay } from "../../review-app/src/format.js";
 import {
@@ -35,38 +37,46 @@ function dialog(id: string, title: string, content: string) {
 }
 
 byId("app").innerHTML = `
-<svg id="plot" role="img" aria-label="Observed BTC spot prices in this round, USD and UTC">
+<svg id="plot" role="img" aria-label="Observed BTC spot prices across rounds, USD and UTC">
   <defs>
     <linearGradient id="water" gradientUnits="userSpaceOnUse" x2="0">
       <stop stop-color="#26afff" stop-opacity=".45" />
       <stop offset=".6" stop-color="#169eff" stop-opacity=".16" />
       <stop offset="1" stop-color="#40caff" stop-opacity="0" />
     </linearGradient>
+    <clipPath id="reveal"><rect id="extent"/></clipPath>
+    <clipPath id="window"><rect id="bounds"/></clipPath>
   </defs>
-  <g id="marks"></g><g id="pulse"></g>
+  <g id="scale"></g>
+  <g clip-path="url(#window)"><g id="timeline"><g id="marks"></g><g id="pulse"></g></g></g>
 </svg>
 <div class="chart">
 <header id="round">
   <div class="toolbar">
     <h1><span class="coin" aria-hidden="true">₿</span> BTC/USD <small>1 min</small></h1>
-    <div class="previous"><span id="previousTitle">Previous</span> <b id="result">—</b></div>
+    <button class="previous" type="button" popovertarget="prior" aria-describedby="prior" aria-live="polite">
+      <span id="previousTitle">Previous</span> <b id="result">—</b>
+    </button>
+    <p id="prior" popover>Waiting for the previous round.</p>
     <span id="updates" role="status">Reading mainnet…</span>
     <div class="actions">
       <button id="toggle" type="button">Pause</button>
       <button id="show-games" type="button" aria-haspopup="dialog">Show my games</button>
       <button id="show-selection" type="button" aria-haspopup="dialog" aria-label="Fixed terms" hidden>Fixed<span class="extra"> terms</span></button>
-      <button id="show-details" type="button" aria-haspopup="dialog">Details<span id="noticeCount"></span></button>
+      <button id="retryMarket" type="button" hidden>Retry market</button>
+      <button id="retrySpot" type="button" hidden>Retry prices</button>
     </div>
   </div>
   <div class="market">
     <div class="spot">
-      <small><span class="extra">Pyth spot </span><span id="freshness"></span></small>
+      <small>Pyth<span class="extra"> spot</span> <span id="freshness"></span></small>
       <strong id="spot">—</strong>
       <div class="spot-status"><b id="difference"></b><span id="sample" role="status"></span></div>
     </div>
     <div class="reference">
       <div class="quote"><small>Ref<span class="extra">erence · USD</span></small><strong id="reference">—</strong></div>
-      <span id="phase" role="status">Reading market…</span>
+      <button type="button" id="phase" popovertarget="notes" aria-describedby="notes" aria-live="polite" disabled>Reading market…</button>
+      <p id="notes" popover></p>
     </div>
     <div class="times">
       <div><small>Cutoff</small><b id="untilCutoff"></b></div>
@@ -82,36 +92,23 @@ byId("app").innerHTML = `
 <section class="compare" aria-label="Compare outcomes">
   <div class="budget">
     <label for="amount">Budget <span>USDC</span></label>
-    <input id="amount" inputmode="decimal" autocomplete="off" placeholder="Amount" aria-describedby="hint validation" />
+    <input id="amount" inputmode="decimal" autocomplete="off" placeholder="Amount" aria-describedby="hint terms" />
     <button type="button" id="five" aria-label="Compare 5 USDC">5</button>
     <button type="button" id="ten" aria-label="Compare 10 USDC">10</button>
   </div>
   <div class="sides">${directions.map(side => `<section class="${side}">
-    <button type="button" id="select-${side}" aria-haspopup="dialog" aria-label="Select ${side.toUpperCase()}"
-      aria-describedby="${side}-rule ${side}" disabled>
+    <button type="button" id="select-${side}" aria-haspopup="dialog" aria-label="Select ${side.toUpperCase()} · settlement ${side === "up" ? "above" : "at or below"} reference"
+      aria-describedby="${side}" disabled>
       <span class="arrow" aria-hidden="true">${side === "up" ? "↑" : "↓"}</span> ${side.toUpperCase()}
       <span aria-hidden="true">${side === "up" ? "&gt;" : "≤"} ref</span>
     </button>
     <div id="${side}"></div>
   </section>`).join("")}</div>
-  <p id="hint" role="status">Estimates only. No orders.</p>
+  <div class="guidance">
+    <p id="terms"></p>
+    <p id="hint" role="status">Estimates only. No orders.</p>
+  </div>
 </section>
-${dialog("details", "Market and source details", `<div class="content" tabindex="0">
-  <p>DeepBook Predict · Sui mainnet · All times UTC</p>
-  <div id="error" role="alert"></div>
-  <p id="observed"></p><p id="spotTime"></p><p id="sampleTime"></p>
-  <p id="notes" role="status"></p>
-  <p>Preview <b id="preview">—</b> · Cutoff <b id="cutoff">—</b> · Expiry <b id="expiry">—</b></p>
-  <p>Preview pricing must precede the pricing cutoff. Countdown estimates can lag.</p>
-  <h3>Compare outcomes · USDC</h3>
-  <p><span id="up-rule">UP means settlement above the reference.</span>
-    <span id="down-rule">DOWN means settlement at or below the reference.</span>
-    Estimates can change.</p>
-  <p id="validation"></p><p id="comparisonStatus"></p>
-  <p id="terms"></p><p id="up-details"></p><p id="down-details"></p>
-  <h3 id="priorLabel">Previous round</h3><p id="priorDetails"></p>
-  <h3>Sources and samples</h3><div id="source"></div>
-</div>`)}
 ${dialog("fixed", "Fixed terms", '<div class="content" id="selection" tabindex="0"></div>')}
 ${dialog("games", "My Predict games", "")}`;
 
@@ -134,9 +131,7 @@ function bindDialog(id: string, trigger: string) {
   });
   return panel;
 }
-const details = bindDialog("details", "show-details");
 const fixed = bindDialog("fixed", "show-selection");
-byId("show-details").addEventListener("click", () => details.showModal());
 byId("show-selection").addEventListener("click", () => fixed.showModal());
 const games = mountGames(byId("show-games"), bindDialog("games", "show-games"), {
   changed: () => draw(),
@@ -156,11 +151,13 @@ function stopMotion() {
   pulse.replaceChildren();
   byId("result").setAttribute("data-confirmed", "false");
 }
-reducedMotion.addEventListener("change", stopMotion);
-type Price = NonNullable<PredictObservation["spot"]>["priceUsd"];
-const samples: { time: number; price: Price; gap: boolean }[] = [];
-let gap = false;
-let chartMarket: string | undefined;
+const chart = new SpotChart((added,reset) => {
+  if (reset) { baseline = undefined; stopMotion(); }
+  draw(added && !reset);
+});
+reducedMotion.addEventListener("change", () => { stopMotion(); draw(); });
+let animation = 0;
+let away = false;
 let last: PredictObservation | undefined;
 let requestStarted = 0;
 let received = 0;
@@ -176,29 +173,6 @@ let next = 0;
 let timer: number | undefined;
 let countdownTimer: number | undefined;
 
-function collect({ current, spot }: PredictObservation) {
-  if (!current) {
-    // An unverified slot does not establish that the market changed.
-    gap = true;
-    return false;
-  }
-  if (chartMarket !== current.marketId) {
-    samples.length = 0;
-    chartMarket = current.marketId;
-  }
-  const prior = samples.at(-1);
-  const time = spot && Date.parse(spot.sourceTime);
-  if (!spot || time == null || time < Date.parse(current.opensAt) ||
-      time >= Date.parse(current.expiresAt) || spot.freshness !== "fresh") {
-    gap = true;
-  } else if (!prior || time > prior.time) {
-    samples.push({ time, price: spot.priceUsd, gap: gap || !!prior && time - prior.time > 2 * PREDICT_POLL_MS });
-    gap = false;
-    return true;
-  }
-  return false;
-}
-
 function canPulse() {
   return !stale && !paused && last?.entry.status !== "paused" && !document.hidden && !reducedMotion.matches;
 }
@@ -206,11 +180,12 @@ function canPulse() {
 // A private read may discover a fill between price samples. Start there,
 // so a refresh or a resize cannot attribute earlier movement to that fill.
 let baseline: {key: string; time: number} | undefined;
-function position(data: PredictObservation, matches: boolean, scaled: (price: Price) => bigint) {
-  const saved = recordedPosition(games.current, data.current);
+function position(current:PredictObservation["current"], matches:boolean, scaled:(price:Price)=>bigint,
+  difference:Price|null) {
+  const samples = chart.samples;
+  const saved = recordedPosition(games.current,current);
   const latest = samples.at(-1), prior = samples.at(-2);
-  const difference = data.spot?.differenceFromReferenceUsd;
-  const ready = matches && !stale && !paused && !document.hidden && !gap && !failure;
+  const ready = chart.live && matches && !stale && !paused && !document.hidden && !failure && !away;
   let text = saved?.text ?? "", movement = "", relation = "", crossing = false, rising = false;
   if (!ready || !saved?.key || !difference || !latest) {
     if (baseline) pulse.replaceChildren();
@@ -227,7 +202,7 @@ function position(data: PredictObservation, matches: boolean, scaled: (price: Pr
     if (prior && prior.time >= baseline.time && !latest.gap) {
       const priorPrice = scaled(prior.price);
       const change = scaled(latest.price) - priorPrice;
-      const previous = priorPrice - scaled(data.current!.referencePriceUsd!);
+      const previous = priorPrice - scaled(current!.referencePriceUsd!);
       crossing = previous * delta < 0n;
       if (!change) text += " · flat";
       else {
@@ -244,133 +219,281 @@ function position(data: PredictObservation, matches: boolean, scaled: (price: Pr
   return {movement,crossing,rising};
 }
 
+// Preserve display progress across ticks and layout changes. These values
+// never enter the price, market or saved-position decisions.
+const pastMs = 84_000;
+const cent = 10n ** 16n;
+let axis: {center:bigint; span:bigint; time:number; stamp:number}|undefined;
+let reveal: {from:number; to:number; began:number; cursor:number}|undefined;
+function recovery() {
+  const retrySpot = !paused && chart.failed;
+  return {
+    toggle: paused ? "Resume" : failure && retrySpot ? "Retry" : "Pause",
+    retryMarket: !paused && !!failure && !retrySpot,
+    retrySpot
+  };
+}
+
 function draw(added = false) {
-  if (!last) return;
-  const { current, spot } = last;
-  marks.replaceChildren();
-  const latest = current && samples.at(-1);
-  const matches = latest && spot?.freshness === "fresh" && latest.time === Date.parse(spot.sourceTime)
-    && latest.price.display === spot.priceUsd.display;
-  if (!matches) pulse.replaceChildren();
+  if (animation) window.cancelAnimationFrame(animation);
+  animation = 0;
+  const samples = chart.samples, latest = samples.at(-1);
+  const now = chart.now();
+  const current = last?.current && now < Date.parse(last.current.expiresAt) ? last.current : null;
+  const spot = last?.spot;
+  const live = chart.live && latest;
+  const retainedEvent = !live && latest?.event && (!spot || latest.time >= Date.parse(spot.sourceTime));
+  const eventQuote = live || (retainedEvent ? latest : undefined);
+  const fresh = live ? chart.freshness() : spot?.freshness;
+  const matches = !!latest && fresh === "fresh" && (!!live || !retainedEvent && chart.snapshotCurrent && !stale && !!spot &&
+    latest.time === Date.parse(spot.sourceTime) && latest.price.display === spot.priceUsd.display);
   const reference = current?.referencePriceUsd;
-  const anchor = reference ?? (current && samples[0]?.price);
-  // Movement and plot geometry use the same exact USD scale.
-  const decimals = Math.max(anchor?.decimals ?? 0, ...samples.map(s => s.price.decimals));
-  const scaled = (p: Price) => BigInt(p.raw) * 10n ** BigInt(decimals - p.decimals);
-  const {movement,crossing,rising} = position(last, !!matches, scaled);
-  // The latest spot and the last accepted chart sample can differ. Qualify
-  // them with the quote before measuring the unobstructed plot rectangle.
+  const difference = matches && current && reference && latest && latest.time >= Date.parse(current.opensAt) &&
+    !stale ? differenceUsd(latest.price,reference) : null;
+  const referenceText = usd(reference);
+  show("reference",referenceText);
+  byId("reference").className = referenceText.length > 11 ? "long" : "";
+  const quote = eventQuote?.price ?? spot?.priceUsd;
+  const price = usd(quote);
+  show("spot",price);
+  byId("spot").className = price.length > 11 ? "long" : "";
+  show("difference", difference ? usd(difference,true)+" vs ref" : "");
+  const status = live ? fresh === "fresh" ? "Live" : "Last · "+fresh :
+    retainedEvent ? "Last · interrupted" : spot ? "Snapshot · "+fresh+" at read" : "Unavailable";
+  show("freshness",status);
+  byId("freshness").className = matches ? "" : "attention";
+  const actions = recovery();
+  show("toggle",actions.toggle);
+  byId("retrySpot").hidden = !actions.retrySpot;
+  byId("retryMarket").hidden = !actions.retryMarket;
+  const scale = byId("scale");
+  scale.replaceChildren();
+  marks.replaceChildren();
+  plot.setAttribute("data-stale",String(!matches));
+  if (!matches) pulse.replaceChildren();
+  const anchor = reference ?? latest?.price;
+  const decimals = 18;
+  const scaled = (p:Price) => scaledPrice(p,decimals);
+  const {movement,crossing,rising} = position(current,matches,scaled,difference);
   const retained = !matches && latest;
-  show("sample", retained ? "Retained chart sample" : anchor && !latest ? "Waiting for fresh spot" : "");
-  show("sampleTime", retained ? "Last plotted sample · " + utc(new Date(retained.time).toISOString()) + " UTC" : "");
-  show("empty", !current ? "No verified one-minute market" : !anchor ? "Waiting for a fresh spot sample" : "");
-  if (!current || !anchor) return;
+  show("sample",retained ? "Last point "+utc(new Date(retained.time).toISOString())+" UTC" :
+    anchor && !latest ? "Waiting for fresh spot" : live && chart.partial ? "Partial history" : "");
+  show("empty",anchor ? "" : "Waiting for a fresh spot sample");
+  if (!anchor) return;
 
   // The grid and tint span the viewport. The data, labels and markers use
   // the actual space between the floating controls, including any wrapping.
   const surface = plot.getBoundingClientRect(), space = field.getBoundingClientRect();
   const inset = space.left - surface.left, limit = space.right - surface.left;
   const ceiling = space.top - surface.top, floor = space.bottom - surface.top;
-  const start = Date.parse(current.opensAt), end = Date.parse(current.expiresAt);
+  const start = current ? Date.parse(current.opensAt) : now;
+  const end = current ? Date.parse(current.expiresAt) : now;
 
   function mark(tag: "line" | "circle" | "rect" | "text" | "path", attrs: Record<string, string | number>, style: string, text?: string) {
     const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
     for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, String(value));
     element.setAttribute("class", style);
     if (text) element.textContent = text;
-    marks.append(element);
+    (style === "scale" ? scale : marks).append(element);
     return element;
   }
 
-  // Only pixel ratios use Number. Tick labels keep the full USD precision.
-  const base = scaled(anchor);
-  let span = 10n ** BigInt(Math.max(0, decimals - 2));
-  for (const sample of samples) {
-    const delta = scaled(sample.price) - base;
-    const distance = delta < 0n ? -delta : delta;
-    if (distance > span) span = distance;
-  }
-  const step = 10n ** BigInt(Math.max(0, String(span).length - 2));
-  span = (span + step - 1n) / step * step;
-  const ticks = [base + span, base, base - span].map(level =>
-    mark("text", {}, "scale", usd({ display: signedRawToDisplay(String(level), decimals) })) as SVGTextElement);
-  const left = inset + Math.ceil(Math.max(...ticks.map(t => t.getComputedTextLength()))) + 16;
+  // Use outward-rounded cents for the display scale only. Keep a stable
+  // gutter even when the reference disappears or its precision changes.
+  const ticks = [0,1,2].map(() => mark("text",{},"scale","$888,888.88") as SVGTextElement);
+  const left = inset + Math.ceil(ticks[0]!.getComputedTextLength()) + 16;
   const right = limit - 14;
   const height = floor - ceiling;
-  const badge = height >= 190 && right - left >= 122;
-  const axis = height >= 128 && right - left >= 136;
-  const top = ceiling + (badge ? 38 : 12), bottom = floor - (axis ? 32 : 12), mid = (top + bottom) / 2;
+  const badge = height >= 190 && right - left >= 300;
+  const axisLabels = height >= 128 && right - left >= 136;
+  const top = ceiling + (badge ? 38 : 12), bottom = floor - (axisLabels ? 32 : 12), mid = (top + bottom) / 2;
   if (right - left < 24 || bottom - top < 14) {
     marks.replaceChildren();
+    scale.replaceChildren();
     pulse.replaceChildren();
-    show("empty", "Enlarge chart · Samples in Details");
+    show("empty", "Enlarge chart");
     return;
   }
-  const x = (ms: number) => left + (right - left) * (ms - start) / (end - start);
-  const y = (p: Price) => mid - Number(scaled(p) - base) / Number(span) * (bottom - top) / 2;
-  if (reference) {
-    mark("rect", { width: surface.width, height: mid }, "above");
-    mark("rect", { y: mid, width: surface.width, height: surface.height - mid }, "below");
-    if (mid - top >= 32) mark("text", { x: left - 14, y: mid - 11 }, "refLabel", "REF");
+  const animate = !paused && !document.hidden && !away && !reducedMotion.matches;
+  const began = performance.now();
+  const width = right-left, speed = width*.54/pastMs;
+  const x = (ms:number) => left+width*.54+(ms-now)*speed;
+  const bounds = byId("bounds");
+  for (const [key,value] of Object.entries({x:left,y:ceiling,width:width+12,height}))
+    bounds.setAttribute(key,String(value));
+  const extent = byId("extent");
+  extent.setAttribute("x",String(left));
+
+
+  // Include one observation before the viewport to preserve the entering
+  // curve. Older offscreen extrema must not flatten the current minute.
+  const offset = samples.findIndex(p => p.time >= now-pastMs);
+  const visible = samples.slice(offset < 0 ? -1 : Math.max(0,offset-(samples[offset]?.gap ? 0 : 1)));
+  const points = visible.map(sample => ({sample,px:x(sample.time),value:scaled(sample.price)}));
+  let low = scaled(anchor), high = low;
+  for (const {value} of points) {
+    if (value < low) low = value;
+    if (value > high) high = value;
   }
-  [top, mid, bottom].forEach((level, i) => {
+  const center = ((reference ? 2n*scaled(reference) : high+low)+cent)/(2n*cent)*cent;
+  const distance = high-center > center-low ? high-center : center-low;
+  const span = distance ? ((distance+cent-1n)/cent)*cent : cent;
+  const half = (bottom-top)/2;
+  const y = (value:bigint) => mid-Number(value-center)/Number(span)*half;
+  const priorAxis = animate ? axis : undefined;
+  const previousTime = priorAxis ? priorAxis.time+began-priorAxis.stamp : now;
+  const drift = now-previousTime;
+  const lag = drift > 0 && drift < 1000 ? drift : 0;
+  const above = reference && mark("rect",{x:x(start),width:x(end)-x(start)},"above");
+  const below = reference && mark("rect",{x:x(start),width:x(end)-x(start)},"below");
+  [top,mid,bottom].forEach((level,i) => {
     const label = ticks[i]!;
-    if (i === 1 && mid - top < 14) label.remove();
-    else {
-      label.setAttribute("x", String(left - 14));
-      label.setAttribute("y", String(level + 4));
-    }
-    mark("line", { x1: left, x2: right, y1: level, y2: level }, reference && i === 1 ? "guide" : "grid");
+    if (i === 1 && mid-top < 14) label.remove();
+    label.setAttribute("x",String(left-14));
+    label.setAttribute("y",String(level+4));
+    mark("line",{x1:left,x2:right+width,y1:level,y2:level},"grid");
   });
-  const divisions = right - left >= 480 ? 12 : 4;
-  for (let i = 0; i <= divisions; i++) {
-    const ms = start + (end - start) * i / divisions;
+  const guide = reference && mark("line",{x1:x(start),x2:x(end)},"guide");
+  const spacing = width >= 800 ? 15000 : width >= 420 ? 30000 : 60000;
+  for (let ms = Math.ceil((now-pastMs)/spacing)*spacing; ms < now+pastMs; ms += spacing) {
     const pos = x(ms);
-    if (i < divisions) mark("line", { x1: pos, x2: pos, y1: 0, y2: surface.height }, "grid");
-    if (axis && (i === 0 || i === divisions || (right - left >= 200 && i === divisions / 2) ||
-        (right - left >= 400 && i % (divisions / 4) === 0))) {
-      mark("text", { x: pos, y: floor - 5, "text-anchor": i === 0 ? "start" : i === divisions ? "end" : "middle" },
-        "axis", utc(new Date(ms).toISOString()));
-    }
+    mark("line",{x1:pos,x2:pos,y1:top,y2:bottom},"grid");
+    if (axisLabels && pos > left+32 && pos < right-32)
+      mark("text",{x:pos,y:floor-5,"text-anchor":"middle"},"axis",utc(new Date(ms).toISOString()));
   }
-  mark("line", { x1: right, x2: right, y1: badge ? ceiling + 21 : top - 9, y2: bottom + 9 }, "expiryLine");
-  if (badge) {
-    mark("rect", { x: right - 106, y: ceiling, width: 116, height: 22, rx: 6 }, "badge");
-    mark("text", { x: right - 48, y: ceiling + 15 }, "expiryLabel", utc(current.expiresAt) + " UTC");
+  if (current) {
+    const cutoff = last?.entry.pricingCutoff;
+    const vertical = (ms:number,style:string) => mark("line",{
+      x1:x(ms),x2:x(ms),y1:top-9,y2:bottom+9},style);
+    vertical(start,"opening");
+    if (cutoff) vertical(Date.parse(cutoff),"cutoffLine");
+    vertical(end,"expiryLine");
+    if (badge) {
+      mark("text",{x:x(end),y:ceiling+13},"expiryLabel","Expiry "+utc(current.expiresAt));
+      if (cutoff) mark("text",{x:x(Date.parse(cutoff)),y:ceiling+26},"cutoffLabel","Cutoff");
+    }
   }
   byId("water").setAttribute("y1", String(top));
   byId("water").setAttribute("y2", String(bottom));
-  // One continuous stroke and wash per uninterrupted run, beneath all points.
-  const points = samples.map(sample => ({ sample, px: x(sample.time), py: y(sample.price) }));
-  let first = 0, path = "";
-  points.forEach(({ sample, px, py }, i) => {
+
+  // Each cubic is linear in time and monotone in price. Horizontal
+  // tangents meet at the actual sample without introducing an extremum.
+  let first = 0, path = "", trace = "", wash = "", isolated = "";
+  points.forEach(({sample,px,value},i) => {
     if (sample.gap) first = i;
+    const py = y(value);
     if (first === i) path = `M${px},${py}`;
-    else path += ` L${px},${py}`;
-    if (i > first && (i === points.length - 1 || points[i + 1]!.sample.gap)) {
-      mark("path", { d: `${path} V${bottom} H${points[first]!.px} Z` }, "wash");
-      mark("path", { d: path }, "trace");
+    else {
+      const prev = points[i-1]!, third = (px-prev.px)/3;
+      path += ` C${prev.px+third},${y(prev.value)} ${px-third},${py} ${px},${py}`;
     }
+    if (i < points.length-1 && !points[i+1]!.sample.gap) return;
+    if (i > first) {
+      trace += path;
+      wash += path+` V${bottom} H${points[first]!.px} Z`;
+    } else if (sample !== latest) isolated += path+"h0";
   });
-  for (const { sample, px, py } of points) {
-    if (sample === latest) {
-      mark("circle", { cx: px, cy: py, r: 10 }, matches ? "halo" : "retained");
-      // The pulse lives outside the redrawn marks. A resize moves it without
-      // restarting it. Only a new sample surviving the request-age check starts it.
-      const radius = movement ? Math.min(28, px-left+12, limit-px-2, py-ceiling-(badge ? 24 : 0), floor-py-(axis ? 18 : 0)) : 12;
-      pulse.setAttribute("transform", `translate(${px} ${py}) scale(${Math.max(1,radius/12)})`);
-      if (added && canPulse()) {
-        const ring = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-        ring.setAttribute("r", "6");
-        ring.setAttribute("class", movement + (crossing ? " crossing" : ""));
-        pulse.replaceChildren(ring);
-      }
-    }
-    mark("circle", { cx: px, cy: py, r: sample === latest ? 5 : 2.5 }, "point");
-    if (sample === latest && movement) {
-      mark("path", { d:"M-4 -2 L0 2 L4 -2", transform:`translate(${px} ${py}) scale(1 ${rising ? -1 : 1})` }, "chevron "+movement);
+  const paths:SVGElement[] = [];
+  if (trace) {
+    paths.push(mark("path",{d:wash},"wash"),mark("path",{d:trace},"trace"));
+    for (const node of paths) node.setAttribute("clip-path","url(#reveal)");
+  }
+  if (isolated) paths.push(mark("path",{d:isolated,"clip-path":"url(#reveal)"},"isolated"));
+  if (current) mark("rect",{x:left,y:top,width:Math.max(0,x(start)-left),height:bottom-top},"past");
+  const tip = points.at(-1);
+  const moving:SVGElement[] = [];
+  let arrow:SVGElement|undefined;
+  if (tip) {
+    moving.push(mark("circle",{r:10},matches ? "halo" : "retained"),mark("circle",{r:5},"point"));
+    if (movement) arrow = mark("path",{d:"M-4 -2 L0 2 L4 -2"},"chevron "+movement);
+    if (added && canPulse()) {
+      const ring = document.createElementNS("http://www.w3.org/2000/svg","circle");
+      ring.setAttribute("r","6");
+      ring.setAttribute("class",movement+(crossing ? " crossing" : ""));
+      pulse.replaceChildren(ring);
     }
   }
+  if (!animate || !matches || !live || !tip || tip.sample.gap) reveal = undefined;
+  else if (reveal?.to !== tip.sample.time) {
+    const from = added ? reveal?.cursor ?? points.at(-2)?.sample.time ?? tip.sample.time : tip.sample.time;
+    reveal = {from,to:tip.sample.time,began,cursor:from};
+  }
+  const timeline = byId("timeline");
+  let segment = Math.max(0,points.length-2);
+  while (segment > 0 && points[segment]!.sample.time > (reveal?.from ?? now) && !points[segment]!.sample.gap)
+    segment--;
+  const motion = reveal;
+  let settled = false;
+  function advance() {
+    const stamp = performance.now(), elapsed = stamp-began;
+    const time = now+elapsed-lag*Math.exp(-elapsed/500);
+    timeline.setAttribute("transform",`translate(${(now-time)*speed} 0)`);
+    if (animate && (elapsed >= 3000 || current && now+elapsed >= end)) { draw(); return; }
+    if (animate) animation = window.requestAnimationFrame(advance);
+    if (settled && axis) {
+      axis.time = time;
+      axis.stamp = stamp;
+      return;
+    }
+    // Reveal the same curve used for the stroke and fill. Retarget from
+    // the displayed time on a burst instead of queuing animations.
+    let px = tip?.px ?? left, py = tip ? y(tip.value) : mid;
+    if (motion && tip && motion.cursor < motion.to) {
+      const progress = Math.min(1,(stamp-motion.began)/150);
+      motion.cursor = motion.from+(motion.to-motion.from)*progress;
+      while (segment+1 < points.length && points[segment+1]!.sample.time <= motion.cursor) segment++;
+      const a = points[segment]!, b = points[segment+1];
+      if (b && !b.sample.gap) {
+        const t = Math.max(0,(motion.cursor-a.sample.time)/(b.sample.time-a.sample.time));
+        px = a.px+(b.px-a.px)*t;
+        py = y(a.value)+(y(b.value)-y(a.value))*t*t*(3-2*t);
+      }
+    }
+    extent.setAttribute("width",String(Math.max(0,px-left)));
+    // Transform the sampled geometry once per frame. Price labels track
+    // the same interpolated range. Expand as needed to keep the tip visible.
+    const weight = priorAxis && elapsed < 1200 ? BigInt(Math.round(10000*Math.exp(-elapsed/250))) : 0n;
+    const blend = (target:bigint,prior:bigint) => target+(prior-target)*weight/10000n;
+    const c = blend(center,priorAxis?.center ?? center);
+    let range = blend(span,priorAxis?.span ?? span);
+    const revealed = tip && (!motion || motion.cursor === motion.to) ? tip.value : center+BigInt(Math.round((mid-py)/half*Number(span)));
+    for (const level of reference ? [revealed,scaled(reference)] : [revealed]) {
+      const delta = level > c ? level-c : c-level;
+      if (delta > range) range = delta;
+    }
+    axis = {center:c,span:range,time,stamp};
+    const ratio = Number(span)/Number(range);
+    const shift = mid*(1-ratio)+Number(c-center)/Number(range)*half;
+    extent.setAttribute("y",String((top-shift)/ratio));
+    extent.setAttribute("height",String((bottom-top)/ratio));
+    for (const node of paths) node.setAttribute("transform",`matrix(1 0 0 ${ratio} 0 ${shift})`);
+    [c+range,c,c-range].forEach((level,i) => {
+      const label = ticks[i]!;
+      const cents = (level+(level < 0n ? -cent : cent)/2n)/cent;
+      const text = usd({display:signedRawToDisplay(String(cents),2)});
+      if (label.textContent !== text) label.textContent = text;
+    });
+    if (guide && reference && above && below) {
+      const ref = y(scaled(reference))*ratio+shift;
+      guide.setAttribute("y1",String(ref));
+      guide.setAttribute("y2",String(ref));
+      above.setAttribute("height",String(ref));
+      below.setAttribute("y",String(ref));
+      below.setAttribute("height",String(surface.height-ref));
+    }
+    if (tip) {
+      py = py*ratio+shift;
+      for (const node of moving) {
+        node.setAttribute("cx",String(px));
+        node.setAttribute("cy",String(py));
+      }
+      arrow?.setAttribute("transform",`translate(${px} ${py}) scale(1 ${rising ? -1 : 1})`);
+      const radius = movement ? Math.min(28,px-left+12,limit-px-2,py-ceiling-(badge ? 24 : 0),floor-py-(axisLabels ? 18 : 0)) : 12;
+      pulse.setAttribute("transform",`translate(${px} ${py}) scale(${Math.max(1,radius/12)})`);
+    }
+    settled = c === center && range === span && (!motion || motion.cursor === motion.to);
+  }
+  advance();
 }
 
 function timing(data: PredictObservation) {
@@ -393,7 +516,8 @@ function timing(data: PredictObservation) {
 
 function countdown() {
   window.clearTimeout(countdownTimer);
-  if (!last || document.hidden) return;
+  if (paused) { show("untilCutoff",""); show("untilExpiry",""); }
+  if (!last || document.hidden || away || paused) return;
   const {untilStale,untilCutoff,untilExpiry,sinceReceipt,status} = timing(last);
   if (untilStale <= 0) stale = true;
   const remaining = (ms: number) =>
@@ -440,28 +564,28 @@ function comparison() {
   const estimated = results && directions.some(side => results[side].status === "estimated");
   const invalid = input.value && !amount;
   input.setAttribute("aria-invalid", String(!!invalid));
-  show("validation", invalid ? "Use a positive USDC amount up to 18446744073709.551615 with at most six decimal places." : "");
-  const hint = invalid ? "Invalid budget · See Details" :
+  const entry = last?.entry;
+  show("terms",input.value && entry ? (stale ? "Last read · " : "") +
+    "Min premium " + entry.minimumPremiumUsdc.display + " · Order fee " +
+    (entry.orderFeeUsdc?.display ?? "unavailable") + " · USDC" : "");
+  const sharedReason = entry?.status === "within_window" && results?.up.status === "unavailable" &&
+    results.down.status === "unavailable" && results.up.reason === results.down.reason ? results.up.reason : "";
+  const hint = invalid ? "Enter a positive USDC amount up to 18446744073709.551615 with at most 6 decimals." :
     !amount ? "Estimates only. No orders." : results ?
-      !estimated ? "No estimate at last read · No orders" :
+      !estimated ? sharedReason || "No estimate at last read · No orders" :
       (stale ? "Stale estimates" : "Estimates") + " incl. fees · Gas extra · No orders. Gross if filled and won." :
     failure ? "Retry to compare" : paused ? "Resume to compare" : "Waiting for the next observation…";
   show("hint", hint);
   byId("hint").className = invalid || results && (!estimated || stale) ? "attention" : "";
-  show("comparisonStatus", results ? hint + " · " + results.budgetUsdc.display + " USDC" : hint);
   input.className = input.value.length > 12 ? "long" : input.value.length > 7 ? "wide" : "";
   for (const side of directions) {
     (byId("select-" + side) as HTMLButtonElement).disabled = !selectable();
     const box = byId(side), estimate = results?.[side];
     box.replaceChildren();
-    const detail = side + "-details";
     if (estimate?.status === "unavailable") {
-      box.textContent = "Unavailable";
-      show(detail, side.toUpperCase() + " · " + estimate.reason);
+      box.textContent = !sharedReason && entry?.status === "within_window" ? estimate.reason : "Unavailable";
       continue;
     }
-    show(detail, estimate ? side.toUpperCase() + " · Premium " + estimate.premiumUsdc.display +
-      " · Trading fee " + estimate.tradingFeeUsdc.display + " · Subsidy " + estimate.subsidyUsdc.display : "");
     if (!estimate) continue;
     for (const [label, value] of [["Cost", estimate.estimatedCostUsdc], ["Gross", estimate.winningPayoutUsdc]] as const) {
       const row = document.createElement("div");
@@ -476,25 +600,7 @@ function comparison() {
 }
 
 function render(data: PredictObservation) {
-  const { entry, current, previous, spot, observation, source } = data;
-  const price = usd(spot?.priceUsd), reference = usd(current?.referencePriceUsd);
-  show("spot", price);
-  show("reference", reference);
-  byId("spot").className = price.length > 11 ? "long" : "";
-  byId("reference").className = reference.length > 11 ? "long" : "";
-  const difference = spot?.differenceFromReferenceUsd;
-  show("difference", difference ? usd(difference, true) + " vs ref" : "");
-  const freshness = spot ? spot.freshness + " at read" : "unavailable";
-  show("freshness", "· " + freshness);
-  show("spotTime", spot ? "Pyth spot · " + utc(spot.sourceTime) + " · " + freshness : "Spot unavailable");
-
-  show("cutoff", utc(entry.pricingCutoff));
-  show("preview", utc(entry.previewPricingTime));
-  show("expiry", utc(current?.expiresAt));
-  show("notes", data.notices.join(" "));
-  show("terms", "Minimum premium " + entry.minimumPremiumUsdc.display + " USDC · Order fee " +
-    (entry.orderFeeUsdc ? entry.orderFeeUsdc.display + " USDC" : "unavailable"));
-  show("observed", "Observed " + observation!.observedAt.replace("T", " ").replace("Z", ""));
+  const { previous, observation } = data;
   // Only a newly confirmed outcome after an earlier observation gets emphasis.
   const confirmed = !!(previous?.outcome && priorRound &&
     (previous.marketId !== priorRound.marketId || !priorRound.outcome));
@@ -507,41 +613,37 @@ function render(data: PredictObservation) {
   show("previousTitle", earlier ? "Earlier · stale" : "Previous");
   show("result", result);
   byId("result").className = priorRound?.outcome?.toLowerCase() ?? "";
-  const expiry = utc(priorRound?.expiresAt), ref = usd(priorRound?.referencePriceUsd), settlement = usd(priorRound?.settlementPriceUsd);
-  show("priorLabel", earlier ? "Earlier · stale as of " + utc(priorObserved) : "Previous round");
-  show("priorDetails", result + " · Expiry " + expiry + " · Reference " + ref + " · Settlement " + settlement);
-  const added = collect(data);
-  show("source", [
-    "Separate public reads · checkpoints " + observation!.startCheckpoint + " to " + observation!.endCheckpoint,
-    "Started " + observation!.startedAt, "Market " + (current?.marketId ?? "unavailable"),
-    ...(current ? ["Round " + current.opensAt + " – " + current.expiresAt] : []),
-    "Queue " + (entry.queueId ?? "unavailable"), "Displayed prior market " + (priorRound?.marketId ?? "unavailable"),
-    "BTC/USD · Pyth " + source.pythFeed, "USDC " + source.quoteCoinType,
-    source.estimateMethod, ...(current ? samples.map(s => utc(new Date(s.time).toISOString()) + "  " + usd(s.price)) : [])
-  ].join("\n"));
-  return { added, confirmed };
+  show("prior", priorRound ? [
+    earlier ? "Earlier · stale as of " + utc(priorObserved) + " UTC" : "Previous round",
+    result, "Expiry " + priorRound.expiresAt.replace("T"," ").replace(".000Z"," UTC"),
+    "Reference " + usd(priorRound.referencePriceUsd), "Settlement " + usd(priorRound.settlementPriceUsd)
+  ].join(" · ") : "Previous round unavailable.");
+  chart.snapshot(data);
+  return { confirmed };
 }
 
 function updateStatus() {
   if (!canPulse()) stopMotion();
   games.checkDraft();
-  if (stale && baseline) draw();
-  plot.setAttribute("data-stale", String(stale));
+  if (stale) draw();
   byId("updates").className = failure || stale || paused ? "attention" : "";
   if (last) {
     show("phase", (stale ? "At last read · " : "") + statusLabels[last.entry.status]);
     byId("phase").className = stale || last.entry.status !== "within_window" ? "attention" : "";
-    byId("freshness").className = stale || last.spot?.freshness !== "fresh" ? "attention" : "";
+
   } else {
     show("phase", failure ? "Market unavailable" : paused ? "Not read" : "Reading market…");
-    show("empty", failure ? "Read failed · See Details" : paused ? "Updates paused" : "Waiting for market data");
+    if (!chart.samples.length) show("empty", failure ? "Market read failed" : paused ? "Updates paused" : "Waiting for market data");
   }
-  const state = failure ? "Update failed" : paused ? "Paused" : stale && last ? "Waiting" : !last ? "Reading mainnet…" : "Auto-refresh";
-  show("updates", last && stale ? "Stale · " + state : state);
-  const notices = (last?.notices.length ?? 0) + Number(!!failure);
-  show("noticeCount", notices ? " (" + notices + ")" : "");
-  show("toggle", failure ? "Retry" : paused ? "Resume" : "Pause");
-  show("error", failure + (last && stale ? " Stale observation from " + utc(last.observation?.observedAt) + " UTC." : ""));
+  show("updates",paused ? "Paused" : failure ? "Market failed" : last && stale ? "Market stale" :
+    !last ? "Reading market…" : "Auto-refresh");
+  const notes = [failure, last && (stale || last.notices.length) ? (stale ? "Stale market read" : "Market read") +
+    " at " + utc(last.observation?.observedAt) + " UTC." : "",
+    ...(last?.notices ?? [])].filter(Boolean).join(" ");
+  const phase = byId("phase") as HTMLButtonElement;
+  phase.disabled = !notes;
+  if (!notes) byId("notes").hidePopover();
+  show("notes",notes);
 }
 
 function schedule() {
@@ -549,12 +651,12 @@ function schedule() {
   countdown();
   updateStatus();
   comparison();
-  if (!controller && !failure && !paused && !document.hidden)
+  if (!controller && !failure && !paused && !document.hidden && !away)
     timer = window.setTimeout(refresh, Math.max(0, next - performance.now()));
 }
 
 async function refresh() {
-  if (paused || failure || document.hidden || controller) return;
+  if (away || paused || failure || document.hidden || controller) return;
   controller = new AbortController();
   const signal = controller.signal;
   const amount = budget();
@@ -570,7 +672,7 @@ async function refresh() {
     if (response.status === 429) {
       stale = true;
       next = Math.max(next, performance.now() + Number(response.headers.get("retry-after")) * 1000);
-      gap = true;
+      chart.miss();
       return;
     }
     if (response.status === 400 && amount) {
@@ -593,7 +695,7 @@ async function refresh() {
     }
     if (last?.observation?.observedAt === stamp.observedAt) {
       stale = true;
-      gap = true;
+      chart.miss();
       return;
     }
     requestStarted = started;
@@ -607,11 +709,11 @@ async function refresh() {
     if (!signal.aborted) failure = "Could not read the market. Check the local server and retry.";
   } finally {
     controller = undefined;
-    if (failure) stale = gap = true;
+    if (failure) { stale = true; chart.miss(); }
     schedule();
     if (changes) {
       byId("result").setAttribute("data-confirmed", String(changes.confirmed && canPulse()));
-      draw(changes.added);
+      draw();
     }
   }
 }
@@ -620,17 +722,37 @@ input.addEventListener("input", () => {
   requestedBudget = "";
   comparison();
 });
-byId("toggle").addEventListener("click", () => {
-  paused = !failure && !paused;
+byId("retrySpot").addEventListener("click",() => {
+  if (away || document.hidden || !recovery().retrySpot) return;
+  void chart.start();
+  draw();
+});
+byId("retryMarket").addEventListener("click",() => {
+  if (away || document.hidden || !recovery().retryMarket) return;
   failure = "";
-  stale = gap = true;
+  schedule();
+});
+byId("toggle").addEventListener("click", () => {
+  const action = recovery().toggle;
+  paused = action === "Pause";
+  failure = "";
+  stale = true; chart.miss();
   controller?.abort();
+  if (paused) chart.stop(); else if (action === "Retry" || !chart.failed) void chart.start();
   schedule();
 });
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { stale = gap = true; controller?.abort(); }
+function visibility() {
+  if (document.hidden || away) {
+    stale = true;
+    controller?.abort();
+    chart.stop();
+    stopMotion();
+  } else if (!paused && !chart.failed) void chart.start();
   schedule();
-});
+}
+document.addEventListener("visibilitychange",visibility);
+window.addEventListener?.("pagehide",() => { away = true; visibility(); });
+window.addEventListener?.("pageshow",() => { away = false; visibility(); });
 for (const id of ["five", "ten"]) byId(id).addEventListener("click", () => {
   input.value = byId(id).textContent!;
   input.dispatchEvent(new Event("input"));
@@ -639,4 +761,5 @@ const resize = new ResizeObserver(() => draw());
 resize.observe(plot);
 resize.observe(field);
 resize.observe(byId("round"));
+void chart.start();
 schedule();

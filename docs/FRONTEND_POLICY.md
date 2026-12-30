@@ -714,7 +714,12 @@ Show proposals as pending. Settings confirms changes and Review retains
 its separate wallet approval. HTTP cannot trigger these effects.
 Closing a screen neither ends a game nor proves chat termination.
 
-Plot only this round's verified spot samples against a labelled USD scale.
+Plot only verified BTC spot samples against a labelled USD scale. Keep
+recent history visible across round changes and periods without a
+one-minute market. Distinguish earlier history from the current round.
+Keep each reference, cutoff, expiry, selection, fill and result tied to
+its own round. History and display interpolation cannot establish a new
+observation, trigger personal effects or change any decision or permission.
 Separate the reference, spot difference and recorded settlement. Mark retained
 facts stale after interruption until a newer observation arrives. Show gaps
 across missing reads. Provide keyboard access, text for direction

@@ -59,8 +59,8 @@ p, #updates, .previous, #phase {
 #plot { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #plot text { font: 600 clamp(11px, min(2.6vw, 1.9dvh), 13px) ui-monospace, monospace; }
 .scale, .axis { fill: #c6ded8; }
-.scale, .refLabel { text-anchor: end; }
-.refLabel { fill: var(--gold); }
+.scale { text-anchor: end; }
+.trace, .isolated { vector-effect: non-scaling-stroke; }
 .guide { stroke: #ffda82; stroke-width: 1.5; stroke-dasharray: 6 5; }
 .grid { stroke: #beddd320; }
 .above { fill: #fa77540d; }
@@ -71,6 +71,7 @@ p, #updates, .previous, #phase {
   filter: drop-shadow(0 0 2px #008fff) drop-shadow(0 0 7px #0baaffc9);
 }
 .wash { fill: url(#water); }
+.isolated { stroke: #b2f5ff; stroke-width: 5; stroke-linecap: round; }
 .point { fill: #b2f5ff; }
 .halo { fill: #009fff91; stroke: #76eaff; stroke-width: 1.5; filter: drop-shadow(0 0 7px #00caff); }
 .halo + .point { fill: #fff; stroke: #baffff; stroke-width: 2; }
@@ -124,8 +125,11 @@ p, #updates, .previous, #phase {
   from { opacity: .95; transform: scale(2); }
   to { opacity: 0; transform: scale(.85); }
 }
-.badge { fill: var(--gold); }
-#plot .expiryLabel { text-anchor: middle; fill: #152a23; font-size: 11px; }
+#plot .expiryLabel { text-anchor: end; fill: var(--gold); font-size: 11px; }
+#plot .cutoffLabel { text-anchor: end; fill: #ffc09e; font-size: 11px; }
+.cutoffLine { stroke: #ffc09e; stroke-dasharray: 6 4; }
+.opening { stroke: #a2bec9; stroke-dasharray: 3 5; }
+.past { fill: #021f1d66; }
 .expiryLine { stroke: #ffda82; stroke-dasharray: 2 4; stroke-width: 2; }
 #field { display: grid; place-items: center; text-align: center; }
 #empty:not(:empty) { background: var(--glass); padding: .4em .8em; border-radius: 20px; color: #f1e6cc; }
@@ -168,13 +172,20 @@ h1 small { color: var(--muted); letter-spacing: 0; }
   font-size: max(12px, .84rem); font-weight: 550; padding-inline: min(1vw, 10px);
   overflow-wrap: normal;
 }
-.actions #show-details { border-color: var(--rule); color: var(--gold); background: var(--glass); }
+.actions :is(#retrySpot, #retryMarket) { border-color: var(--rule); color: var(--gold); background: var(--glass); }
 .actions button:hover { border-color: var(--gold); color: white; background: #15573d; }
-#noticeCount:not(:empty) { color: white; }
 #round .attention, #hint.attention { color: #ffc09e; font-weight: 700; }
 
-/* Size the live quote and the supporting quote from their own shares of
-   the same row. Absolute UTC times belong with the preview in Details. */
+#phase { background: transparent; border: none; padding: 0; text-align: inherit; font-weight: inherit; }
+#phase:disabled { cursor: default; min-height: 0; }
+.previous::after, #phase:enabled::after { content: " ▾"; color: var(--gold); }
+#round [popover] {
+  width: min(92vw, 26rem); max-height: 80dvh; padding: .8rem;
+  text-align: left; line-height: 1.45; overflow: auto;
+  margin: auto; color: white; background: #042a23; border: 1px solid var(--gold); border-radius: 10px;
+}
+
+/* Size each quote from its own share of the row. */
 .market {
   display: grid; align-items: center; gap: var(--gap); margin-top: var(--gap);
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) min(30%, 390px);
@@ -221,7 +232,9 @@ h1 small { color: var(--muted); letter-spacing: 0; }
 #amount.long { font: 12px ui-monospace, monospace; padding-inline: 2px; letter-spacing: -.035em; }
 #amount::placeholder { color: var(--muted); }
 #amount[aria-invalid=true] { border-color: #ffad8c; }
-#hint { grid-column: 1 / -1; text-align: center; font-size: max(12px, .81rem); text-wrap: balance; }
+.guidance { grid-column: 1 / -1; text-align: center; text-wrap: balance; }
+.guidance p { font-size: max(12px, .81rem); }
+#terms { color: #ffdfa3; }
 .sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
 .sides section {
   display: flex; align-items: stretch; gap: var(--gap); border-radius: 12px;
@@ -287,7 +300,7 @@ h1 small { color: var(--muted); letter-spacing: 0; }
   .sides button { padding: 0 1px; }
   .sides button span:last-child { display: inline; }
   .sides section > div:not(:empty) { gap: 0; }
-  #hint { line-height: 1.15; }
+  .guidance { line-height: 1.15; }
 }
 /* The quote includes any sample warning. Its full intrinsic height and
    the comparison together determine the space for the plot and position. */
@@ -364,7 +377,7 @@ h1 small { color: var(--muted); letter-spacing: 0; }
      another line, independently of the length of the amount being edited. */
   .sides section > div > div { column-gap: 2px; max-width: 100%; }
   .sides section > div:empty { display: none; }
-  #hint { line-height: 1.1; }
+  .guidance { line-height: 1.1; }
 }
 /* Give the exact entry the label's width first, then the shortcuts'
    width if even that cannot hold the full precision. */
@@ -398,8 +411,6 @@ dialog::backdrop { background: #001711bc; }
 .content h3 { font-size: 1.12em; color: #fff1c2; }
 .content button, .content input, .content textarea { margin: 4px 4px 4px 0; padding: 7px 10px; }
 #selection { user-select: text; }
-#terms, #notes, #validation, #error { color: #ffdfa3; }
-#source { white-space: pre-wrap; }
 summary { cursor: pointer; width: fit-content; min-height: 24px; }
 summary:hover, summary:active { color: var(--gold); }
 #games textarea { display: block; width: 100%; min-height: 6rem; user-select: text; font: 14px/1.5 ui-monospace,monospace; }
