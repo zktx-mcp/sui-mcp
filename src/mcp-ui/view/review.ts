@@ -1,3 +1,4 @@
+import { predictDeployment } from "../../core/read/predictDeployment.js";
 import { predictExposureRows } from "../../../review-app/src/ui/predictExposureView.js";
 import { displayPredictUsdc } from "../../core/read/predictUnits.js";
 import { isInitialChainObservation, lookupFailureMessages, receiptObservationMessages } from "../../core/session/transactionRequest.js";
@@ -162,7 +163,26 @@ function reviewedConditions(data: ReviewFacts): HTMLElement {
   const address = displayedReviewAccount(data);
   const receivesHere = human?.recipients.some((item) => item.role === "output_recipient" && item.address === address);
   node.append(row(review.account ? receivesHere ? "Send and receive account" : "Reviewed account" : "Account to review", address ? monoShort(address) : "Not selected"), row("Network", t.common.mainnet));
-  if (human?.kind === "predict_funding_review") {
+  if (human?.kind === "predict_order_review") {
+    const order = human.order, s = order.selection, p = order.preparation, q = order.quote;
+    const usdc = (value: string) => displayPredictUsdc(value) + " USDC";
+    const instant = (value: string) => new Date(Number(value)).toISOString();
+    node.append(row("Direct approval","WalletConnect · this order only"),
+      row("BTC " + s.side, (s.side === "UP" ? "Above " : "At or below ") + rawToDisplay(s.referenceRaw,predictDeployment.referenceDecimals) + " USD"),
+      row("Expiry",timeValue(s.expiresAt)), row("Maximum total debit",usdc(s.budgetRaw)),
+      row("Estimated total cost",usdc(String(BigInt(q.cost) + BigInt(order.feeRaw)))),
+      row("Quoted gross payout on win",usdc(q.quantity)), row("Payout slippage",rawToDisplay(String(s.slippageBps),2) + "%"),
+      row("Minimum gross payout on a winning fill",usdc(order.minQuantityRaw)),
+      element("p","ui-note","A losing fill can pay zero. A refund can retain the order fee. Slippage applies to payout size. It does not measure the chance of winning. SUI gas is separate."),
+      row("Order fee cap",usdc(order.feeRaw)), row("Maximum fill cost",usdc(order.maxCostRaw)),
+      row("Estimated premium",usdc(q.premium)), row("Trading fee",usdc(q.tradingFee)), row("Subsidy",usdc(q.subsidy)),
+      row("Inventory impact",usdc(q.impact)), row("Penalty",usdc(q.penalty)), row("Builder fee",usdc(q.builderFee)),
+      row("Available at review",usdc(order.balanceRaw)), row("Retained at placement",usdc(p.retainedRaw)),
+      row("Game loss capacity at review",usdc(order.capacityRaw)), row("Game",p.preparationId + " · revision " + p.revision),
+      row("Pricing must precede",instant(order.cutoffMs)), row("Pricing preview",instant(order.tauMs)),
+      row("Reference ticks",order.lowerTick + " – " + order.higherTick), row("Market",mono(s.marketId)),
+      row("Queue",mono(order.queueId)), row("Predict wrapper",mono(p.wrapperId)),row("Predict account",mono(p.accountId)));
+  } else if (human?.kind === "predict_funding_review") {
     const t = human.funding;
     node.append(row("Predict wrapper", mono(t.wrapperId)), row("Predict account", mono(t.accountId)), ...predictExposureRows(human.exposure));
     if (t.movement !== "create") node.append(row("Amount", displayPredictUsdc(t.amountRaw) + " USDC"),
@@ -244,7 +264,11 @@ function pendingReviewDecision(snapshot: CardSnapshot, data: ReviewView, act?: (
   const review = data.review!, proposal = review.plan.reviewModel;
   const checks = review.state?.checks ?? review.plan.preliminaryChecks ?? [];
   const decision = element("div", "workflow-decision");
-  const status = row("Status", review.preparing ? "Updating review…" : reviewSessionLabels[review.status]);
+  const obsolete = data.nextStep.reason === "order_review_unavailable";
+  if (data.checkedGameCapacityRaw !== undefined) {
+    decision.append(row("Game loss capacity at last check", displayPredictUsdc(data.checkedGameCapacityRaw) + " USDC"));
+  }
+  const status = row("Status", obsolete ? "Order unavailable" : review.preparing ? "Updating review…" : reviewSessionLabels[review.status]);
   if (!proposal) status.classList.add("review-status");
   status.setAttribute("role", "status"); decision.append(status);
   if (!proposal && data.walletAvailability.status !== "available") decision.append(element("p", "ui-note", data.walletAvailability.message));
@@ -260,7 +284,7 @@ function pendingReviewDecision(snapshot: CardSnapshot, data: ReviewView, act?: (
     if (!proposal && act && data.mode === "review" && snapshot.state === "ready" && review.state?.refreshReason === "review_evidence_stale" && check.id === "private_review_artifacts_refresh_required") continue;
     feedback.append(element("p", proposal && check.status === "fail" ? "ui-error" : "ui-note", `${check.label}: ${check.message}`));
   }
-  for (const gap of (review.state?.humanReadableReview?.requiredUserChoices ?? []).filter((item) => item.id !== "wallet_authorization_later")) decision.append(row(gap.label, gap.reason));
+  if (!obsolete) for (const gap of (review.state?.humanReadableReview?.requiredUserChoices ?? []).filter((item) => item.id !== "wallet_authorization_later")) decision.append(row(gap.label, gap.reason));
   if (!review.plan.reviewModel && data.mode !== "review_manage") {
     if (context?.automaticPaused && snapshot.state === "ready") decision.append(element("p", "ui-note", "Automatic review updates are paused in this card."));
   }
@@ -295,8 +319,9 @@ function liveReviewView(initial: CardSnapshot, initialData: ReviewView, act: (in
       detail.body.replaceChildren(body); detailsRendered = true;
     };
     const renderControls = () => {
-      materialStatus.dataset.previous = String(drawing || data.review!.preparing || materialKey(data) !== shownKey || data.review!.status !== "ready_for_wallet_review");
-      materialStatus.dataset.currentLabel = "Current estimates";
+      materialStatus.dataset.previous = String(data.nextStep.reason === "order_review_unavailable" || drawing || data.review!.preparing || materialKey(data) !== shownKey || data.review!.status !== "ready_for_wallet_review");
+      materialStatus.dataset.currentLabel = shown.review!.state?.humanReadableReview?.kind === "predict_order_review"
+        ? "Estimates at review" : "Current estimates";
       materialStatus.dataset.previousLabel = shown.review!.state?.humanReadableReview ? "Previous estimates · not current" : "Amounts not checked yet";
       materialStatus.textContent = materialStatus.dataset.previous === "true" ? materialStatus.dataset.previousLabel : materialStatus.dataset.currentLabel;
       controls.replaceChildren(pendingReviewDecision(snapshot, data, action, context, !drawing));
@@ -349,9 +374,33 @@ function liveReviewView(initial: CardSnapshot, initialData: ReviewView, act: (in
   } catch (error) { dispose(); throw error; }
 }
 
+function orderFacts(request: TransactionRequest) {
+  const order = request.predictOrder;
+  if (!order) return [];
+  const e = order.evidence, unavailable = "Unavailable";
+  const show = (raw: string | null | undefined) => raw == null ? unavailable : displayPredictUsdc(raw) + " USDC";
+  return [row("Order at last check",order.status.replaceAll("_"," ")), row("Record",e.enqueue?.recordId ?? unavailable),
+    row("Queue checked through checkpoint",e.throughCheckpoint ?? unavailable),
+    row("Latest observed checkpoint",e.observedTip ?? unavailable),
+    row("Market result",order.outcome ?? "Unconfirmed"),
+    row("Filled position result",order.won === null ? unavailable : order.won ? "Won" : "Lost"),
+    row("Escrow debit",show(order.escrowDebitRaw)),
+    row("Fill cost",show(order.fillCostRaw)), row("Order fee retained",show(order.retainedFeeRaw)),
+    row("Change before parking",show(order.changeRaw)), row("Refund before parking",show(order.refundRaw)),
+    row("Parked at last covered checkpoint",show(order.parkedRaw)), row("Verified payout",show(order.payoutRaw)),
+    row("Outstanding risk",show(order.outstandingRiskRaw)), row("Observed balance before",show(order.terms.balanceRaw)),
+    row("Observed balance after",show(e.balanceAfter?.availableRaw)), row("Balance checkpoint",e.balanceAfter?.checkpoint ?? unavailable),
+    row("Click reported by card",e.clientClickAt ?? unavailable), row("Request admitted",request.createdAt),
+    row("Signing requested",e.signingRequestedAt ?? unavailable),row("Wallet response",e.walletRespondedAt ?? unavailable),
+    row("Signature verified",request.signatureVerifiedAt ?? unavailable),row("Submission admitted",request.submissionAdmittedAt ?? unavailable),
+    row("Placed on Sui",e.enqueue ? new Date(Number(e.enqueue.placedAtMs)).toISOString() : unavailable),
+    ...e.events.map(event => row(event.kind,mono(event.digest + " · event " + event.eventIndex))),
+    element("p","ui-note","Transaction success alone does not establish a fill or payment. Ask in chat to check this attempt again.")];
+}
+
 function transactionFacts(request: TransactionRequest, recordedMessage?: string): HTMLElement {
   const facts = section();
-  facts.append(row("Transaction hash", mono(request.transactionDigest)));
+  facts.append(row("Transaction hash", mono(request.transactionDigest)), ...orderFacts(request));
   if (request.lastObservation) {
     const message = receiptObservationMessages[request.lastObservation.kind];
     if (message !== recordedMessage) facts.append(row("Last saved observation", message));
@@ -384,6 +433,7 @@ function reviewView(snapshot: CardSnapshot, display?: CardReceiptDisplay, act?: 
     const data = closedReviewCardSchema.parse(snapshot.data), node = element("div", "workflow-card"), review = data.review;
     if (data.request?.execution && data.receipt && typeof data.receipt === "object" && "status" in data.receipt && data.receipt.status === "found") {
       const history = section("Reviewed conditions");
+      history.append(...orderFacts(data.request));
       if (review) history.append(reviewedConditions(data), reviewDetails(review, true));
       return receiptView(receiptForCard(snapshot, display), history);
     }
@@ -426,6 +476,7 @@ function reviewView(snapshot: CardSnapshot, display?: CardReceiptDisplay, act?: 
       const historical = section("Reviewed conditions");
       historical.append(reviewedConditions(data), reviewDetails(review, true), element("p", "ui-note", data.boundary));
       if (data.receipt && typeof data.receipt === "object" && "status" in data.receipt && data.receipt.status === "found") {
+        historical.append(...orderFacts(request));
         const rendered = receiptView(receiptForCard(snapshot, display), historical);
         return { ...rendered, dispose: () => { disposed = true; rendered.dispose(); } };
       } else {
@@ -513,7 +564,8 @@ function appendReviewActions(node: HTMLElement, feedback: HTMLElement, data: Rev
   if (canApprove || canPrepare) {
     const action = canApprove ? "request_signature" : "prepare_review";
     const label = canApprove ? "Request wallet approval" : automaticPaused ? "Continue review" : review.state || review.error ? "Retry review" : "Update review";
-    const control = button(label, () => act({ action, connectionId: target!.connectionId, account: target!.account,
+    const control = button(label, () => act({ action,
+      ...(canApprove && review.state?.humanReadableReview?.kind === "predict_order_review" ? { clientClickAt: new Date().toISOString() } : {}), connectionId: target!.connectionId, account: target!.account,
       walletRunId: data.walletAvailability.walletRunId, reviewRevision: review.reviewRevision }), "primary");
     control.dataset.cardAction = action; control.classList.add("review-primary-action"); slot.append(control);
   }

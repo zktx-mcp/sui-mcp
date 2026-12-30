@@ -104,9 +104,18 @@ const CURRENT_SCHEMA_SQL = `
       updated_at TEXT NOT NULL,
       signature_verified_at TEXT,
       submission_admitted_at TEXT,
+      predict_order_json TEXT,
       observation_json TEXT,
       UNIQUE (review_session_id, review_revision)
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_submitted_predict_order ON review_requests(transaction_digest)
+      WHERE predict_order_json IS NOT NULL AND submission_admitted_at IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_predict_order_record ON review_requests(
+      json_extract(predict_order_json,'$.enqueue.marketId'), json_extract(predict_order_json,'$.enqueue.recordId'))
+      WHERE predict_order_json IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_predict_game_history ON review_requests(
+      json_extract(review_state_json,'$.humanReadableReview.order.selection.preparationId'), created_at DESC, attempt_id DESC)
+      WHERE predict_order_json IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_review_requests_session ON review_requests(review_session_id, created_at);
     CREATE TABLE IF NOT EXISTS review_executions (
       attempt_id TEXT PRIMARY KEY REFERENCES review_requests(attempt_id) ON DELETE RESTRICT,
@@ -214,16 +223,24 @@ const CURRENT_SCHEMA_SQL = `
       ON external_activity_transactions(digest);
 
     CREATE TABLE IF NOT EXISTS predict_preparations (
-      preparationId TEXT PRIMARY KEY,
+      preparationId TEXT NOT NULL,
       account TEXT NOT NULL,
       wrapperId TEXT NOT NULL,
       accountId TEXT NOT NULL,
       principalRaw TEXT NOT NULL,
       allowanceRaw TEXT NOT NULL,
+      retainedRaw TEXT NOT NULL,
       revision INTEGER NOT NULL CHECK (revision > 0),
       status TEXT NOT NULL CHECK (status IN ('open','ended')),
       updatedAt TEXT NOT NULL,
-      imported INTEGER NOT NULL CHECK (imported IN (0,1))
+      imported INTEGER NOT NULL CHECK (imported IN (0,1)),
+      PRIMARY KEY(preparationId,revision)
+    );
+    CREATE INDEX IF NOT EXISTS idx_predict_preparations_account ON predict_preparations(account,updatedAt DESC,preparationId);
+    CREATE TABLE IF NOT EXISTS predict_game_totals (
+      preparationId TEXT PRIMARY KEY,
+      confirmedNetRaw TEXT NOT NULL,
+      outstandingRiskRaw TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS local_settings (
       key TEXT PRIMARY KEY,

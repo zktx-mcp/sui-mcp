@@ -1,4 +1,4 @@
-import { predictFundingIntent, predictFundingPlan } from "../../../adapters/deepbook/predictFundingReview.js";
+import { predictOrderIntent, predictOrderPlan, predictFundingIntent, predictFundingPlan } from "../../../adapters/deepbook/predictFundingReview.js";
 import { cardMetadata, cardUnavailableResult, createdWorkflowCardResult, supportsCards } from "../../../mcp-ui/tools.js";
 import { cardSnapshotSchema } from "../../../mcp-ui/contracts.js";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -13,6 +13,7 @@ import type { ActionPlan, McpActionResponse, ReviewCheck } from "../../../core/a
 import { externalProposalToActionPlan } from "../../../core/proposal/externalProposalReview.js";
 import { externalProposalSchema } from "../../../core/proposal/schemas.js";
 import {
+  isPredictOrderPlan,
   prepareActionReviewUserAnswerUse,
   prepareExternalProposalReviewUserAnswerUse
 } from "../../responseGuidance.js";
@@ -29,9 +30,9 @@ export function registerActionTools(server: McpServer, deps: Pick<McpServerDeps,
     TOOL_NAMES.actionStartReview,
     {
       title: "Start transaction review",
-      description: "Review a supported swap or an explicit Predict account creation, USDC deposit or withdrawal. Creation requires confirmed account absence. Returns the Review card.",
+      description: "Open a Review card for a supported swap or a Predict BTC one-minute order, account creation, USDC deposit or withdrawal. Creation requires confirmed account absence.",
       inputSchema: z.object({
-        intent: z.union([swapIntentInputSchema, predictFundingIntent])
+        intent: z.union([swapIntentInputSchema, predictFundingIntent, predictOrderIntent])
       }).strict(),
       outputSchema: successOutputSchema({
         reviewSessionId: z.string(),
@@ -48,6 +49,7 @@ export function registerActionTools(server: McpServer, deps: Pick<McpServerDeps,
       const now = new Date();
       let plan: ActionPlan;
       if (intent.type === "predict_funding") plan = predictFundingPlan(intent, now);
+      else if (intent.type === "predict_order") plan = predictOrderPlan(intent, now);
       else {
         const { protocol: protocolSlug, ...swapIntent } = intent;
         const resolution = resolveIntentPlanFactory(INTENT_PLAN_FACTORIES, swapIntent.type, protocolSlug);
@@ -87,7 +89,7 @@ export function registerActionTools(server: McpServer, deps: Pick<McpServerDeps,
           reviewSessionId: session.id,
           plans: session.plans,
           preliminaryChecks,
-          userAnswerUse: prepareActionReviewUserAnswerUse({ hasBlockingPreliminaryChecks })
+          userAnswerUse: prepareActionReviewUserAnswerUse({ hasBlockingPreliminaryChecks, orderPlan: session.plans.some(isPredictOrderPlan) })
         };
         return createdWorkflowCardResult(card, payload);
       } catch (error) {

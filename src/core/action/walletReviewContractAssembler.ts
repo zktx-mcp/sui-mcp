@@ -1,4 +1,5 @@
-import { predictUsdcDecimals } from "../read/predictUnits.js";
+import { orderMinimum } from "./predictOrder.js";
+import { predictUsdc, predictUsdcDecimals } from "../read/predictUnits.js";
 import { SUI_DECIMALS } from "@mysten/sui/utils";
 import { assertTransactionFundingMatches } from "./transactionFunding.js";
 import {
@@ -363,6 +364,7 @@ export function assembleTransactionReviewData(
     return { status: "declined", reason: `gas evidence unsupported: ${gas.reason}` };
   }
   const expiry = input.quotePolicy ? mapSwapQuotePolicyExpiryToContractDraft(input.quotePolicy, input.now)
+    : review.kind === "predict_order_review" ? mapExpiry(input.humanReadableReview.expiresAt, input.now, "predict_order", "Approval window for one BTC order")
     : mapExpiry(input.humanReadableReview.expiresAt, input.now, "predict_funding", "Validity of the reviewed funding transaction");
   const human = mapHumanReadableReviewEvidenceToContractDraft(input.humanReadableReview);
 
@@ -417,7 +419,7 @@ export function assembleTransactionReviewData(
       minOutRaw: quote.minimumOutput.raw,
       policySource: "adapter_policy_from_quote_evidence",
       policyEvidenceClaimId: "swap_quote_slippage_policy_claim"
-    } : { status: "not_required_for_action" },
+    } : review.kind === "predict_order_review" ? orderMinimum(review.order,input.reviewedTransactionDigest) : { status: "not_required_for_action" },
     objectOwnership: pool.objectOwnership,
     simulation: simulation.simulation,
     humanReadableReview: human.humanReadableReview,
@@ -441,11 +443,36 @@ function draftFundingPool(input: WalletReviewContractAssemblyInput): WalletRevie
   const r = input.humanReadableReview.review;
   const owner = mapTransactionObjectOwnershipEvidenceToContractDraft(input.objectOwnership);
   const budget = input.reviewTimeSimulation.transaction.gasBudgetRaw;
-  if (owner.status !== "mapped" || r.kind !== "predict_funding_review" || !budget) return { status: "declined", reason: "Missing funding evidence" };
+  if (owner.status !== "mapped" || r.kind === "swap_human_readable_review" || !budget) return { status: "declined", reason: "Missing funding evidence" };
   const sourceReferences: AdapterSourceOfTruth[] = [owner.sourceReferences];
   const evidenceClaims: AdapterEvidenceClaim[] = [...owner.evidenceClaims];
   const rawQuantities: AdapterRawQuantity[] = [];
   const checked = input.humanReadableReview.derivedAt;
+  if (r.kind === "predict_order_review") {
+    const t = r.order, digest = input.reviewedTransactionDigest, min = orderMinimum(t,digest);
+    const asset = { coinType: predictUsdc, symbol: "USDC" };
+    const base = { network: "sui:mainnet", verifiedAt: checked } as const;
+    const sourceField = "Predict mainnet quote coin decimals";
+    sourceReferences.push(
+      { ...base, id: "order_request", kind: "validated_request_fact", source: "Proposed MCP budget and payout tolerance",
+        fields: ["maxSlippageBps","rawAmount","asset","amountRole"] },
+      { ...base, id: "order_quote", kind: "quote_evidence", source: "Account exact-cost quote and lot-rounded conditional payout",
+        fields: ["quoteEvidenceId","minOutRaw","maxSlippageBps","rawAmount","asset","amountRole"] },
+      { ...base, id: "order_unit", kind: "pinned_sdk_registry", source: sourceField, fields: ["coinType","decimals"] });
+    evidenceClaims.push(
+      { id: min.quoteEvidenceClaimId, sourceEvidenceId: "order_quote", factKind: "quote_min_out", quoteEvidenceId: digest, minOutRaw: min.minOutRaw },
+      { id: min.policyEvidenceClaimId, sourceEvidenceId: "order_quote", factKind: "slippage_policy", minOutRaw: min.minOutRaw, maxSlippageSource: min.maxSlippageSource,
+        maxSlippageBps: min.maxSlippageBps, policySource: min.policySource },
+      { id: "order_unit_claim", sourceEvidenceId: "order_unit", factKind: "unit_metadata", source: "pinned_sdk_metadata", coinType: predictUsdc, decimals: predictUsdcDecimals });
+    for (const [role,rawAmount] of [["input",t.selection.budgetRaw],["expected_output",t.quote.quantity],["minimum_output",t.minQuantityRaw]] as const) {
+      const amountClaimId = role + "_claim";
+      evidenceClaims.push({ id: amountClaimId, sourceEvidenceId: role === "input" ? "order_request" : "order_quote",
+        factKind: "raw_quantity_amount", role, asset, rawAmount });
+      rawQuantities.push({ id: role, role, rawAmount, asset, amountClaimId, unit: { decimals: predictUsdcDecimals,
+        source: "pinned_sdk_metadata", sourceField, unitClaimId: "order_unit_claim" } });
+    }
+    return { status: "drafted", sourceReferences, evidenceClaims, rawQuantities, objectOwnership: owner.objectOwnership, gasObjectOwnershipLinks: owner.gasObjectOwnershipLinks };
+  }
   const transfer = r.funding.movement !== "create";
   const role = transfer ? "funding_amount" : "gas_budget";
   const asset = transfer ? { coinType: r.funding.coinType, symbol: "USDC" } : { coinType: SUI_GAS_COIN_TYPE };

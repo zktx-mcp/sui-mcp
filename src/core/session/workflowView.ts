@@ -3,6 +3,7 @@ export type { ConnectionView, WorkflowAction } from "./workflowState.js";
 import { z } from "zod";
 import { suiAddressStringSchema } from "../suiAddress.js";
 import { actionPlanSchema, internalSessionStatusSchema, reviewStateOutputSchema } from "../action/schemas.js";
+import { orderTermsSchema } from "../action/predictOrder.js";
 import { walletConnectionSchema, walletAvailabilitySchema, workflowProgressSchema, WALLET_CONNECTION_POLL_SECONDS, connectionChainStateSchema } from "./walletConnection.js";
 import { REQUEST_PROGRESS, requestProgress, transactionRequestSchema } from "./transactionRequest.js";
 import { workflowProgress } from "./walletConnection.js";
@@ -25,7 +26,8 @@ const reviewAction = z.object({ action: z.enum(["prepare_review", "request_signa
   walletRunId: walletRunIdSchema, account: suiAddressStringSchema, reviewRevision: z.number().int().nonnegative() }).strict();
 const simpleAction = z.object({ action: z.enum(["cancel", "stop_waiting", "read_result"]) }).strict();
 const stopConnectionAction = z.object({ action: z.literal("stop_connection"), operationId: z.string().uuid() }).strict();
-export const workflowActionSchema = z.union([walletConnectionActionSchema, stopConnectionAction, reviewAction, simpleAction]);
+export const workflowActionSchema = z.union([walletConnectionActionSchema, stopConnectionAction, reviewAction.extend({ action: z.literal("prepare_review") }),
+  reviewAction.extend({ action: z.literal("request_signature"), clientClickAt: z.iso.datetime().optional() }), simpleAction]);
 export const automaticWorkflowActionSchema = z.union([walletConnectionActionSchema.options[0], reviewAction.extend({ action: z.literal("prepare_review") })]);
 export function parseWorkflowAction(input: unknown) {
   const action = workflowActionSchema.parse(input);
@@ -68,6 +70,8 @@ const reviewPayloadSchema = z.object({
 const reviewTargetSchema = z.object({ connectionId: z.string(), account: suiAddressStringSchema }).strict();
 const netGasSchema = z.string().regex(/^-?[0-9]+$/).optional();
 export const reviewViewSchema = z.object({ ...liveFields, kind: z.literal("review"), mode: z.enum(["review", "review_manage"]),
+  checkedGameCapacityRaw: orderTermsSchema.shape.capacityRaw.optional(),
+  orderApprovalRemainingMs: z.int().nonnegative().optional(),
   allowedActions: z.array(z.enum(["prepare_review", "request_signature", "read_result", "stop_waiting", "cancel"])),
   // The one effect `stop_waiting` commits on this card, present only while it
   // is offered: `approval_wait` ends the approval request, `result_observation`
@@ -167,6 +171,10 @@ export function projectReviewView(input: EvaluatedWorkflowState): ReviewView {
   const readAfter = nextStateRead(input);
   return reviewViewSchema.parse({ kind: "review", mode: record.scope === "review_manage" ? "review_manage" : "review",
     allowedActions: input.allowedActions, actionRemainingMs: input.actionRemainingMs, observe: progress.status === "waiting", progress, walletAvailability,
+    ...(!request && input.checkedGameCapacityRaw !== undefined ? { checkedGameCapacityRaw: input.checkedGameCapacityRaw } : {}),
+    ...(displayedReview?.humanReadableReview?.kind === "predict_order_review" && input.allowedActions.includes("request_signature")
+      ? { orderApprovalRemainingMs: Math.max(0,Math.min(input.actionRemainingMs, Date.parse(session.expiresAt) - Date.parse(input.evaluatedAt),
+        Date.parse(displayedReview.humanReadableReview.order.approvalDeadline) - Date.parse(input.evaluatedAt))) } : {}),
     ...(input.stopEffect && input.allowedActions.includes("stop_waiting") ? { stopEffect: input.stopEffect } : {}),
     reviewTarget: input.reviewTarget, nextStep: input.nextStep,
     walletName: input.connection?.connectionId === input.reviewTarget?.connectionId ? input.connection?.walletName : undefined,
@@ -178,7 +186,7 @@ export function projectReviewView(input: EvaluatedWorkflowState): ReviewView {
     netGasMist: gas ? (BigInt(gas.computationCostRaw) + BigInt(gas.storageCostRaw) - BigInt(gas.storageRebateRaw)).toString() : undefined,
     review: { reviewSessionId: session.id, plan: session.plans[0], reviewRevision: boundReview && request ? request.reviewRevision : session.reviewRevision,
       status: session.status, account: boundReview?.account ?? session.account,
-      ...(!request && !session.plans[0]?.reviewModel && input.busyForAccount ? { accountRequestPending: true } : {}),
+      ...(!request && !input.orderReviewIssue && !session.plans[0]?.reviewModel && input.busyForAccount ? { accountRequestPending: true } : {}),
       preparing: !boundReview && !!session.preparationId,
       error: !boundReview ? [input.preparationIssue && `Review target: ${input.preparationIssue}`,
         session.preparationError && `Earlier review message: “${session.preparationError}”`].filter(Boolean).join("\n\n") || undefined : undefined,

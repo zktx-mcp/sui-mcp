@@ -1,8 +1,12 @@
+import { PREDICT_ORDER } from "../core/action/predictOrder.js";
+import type { ActionPlan } from "../core/action/types.js";
+import type { reviewStatusResponse } from "../core/session/status.js";
+import { canCheckOrderResult, type TransactionRequest } from "../core/session/transactionRequest.js";
 import type { UserAnswerUse } from "../core/evidence/userAnswerUse.js";
 import { EXTERNAL_PROPOSAL_SETTLEMENT_TOKEN_SELECTION_UNSUPPORTED_CLAIM_ID, type ExternalProposal } from "../core/proposal/types.js";
 import { TOOL_NAMES } from "./toolNames.js";
 
-export function interactionStatusUserAnswerUse(hasWalletObservation = false, reconciliationRequired = false): UserAnswerUse {
+export function interactionStatusUserAnswerUse(hasWalletObservation = false, reconciliationRequired = false, hasOrder = false): UserAnswerUse {
   return {
     canAnswer: [
       "stored_active_account_read_context",
@@ -11,6 +15,7 @@ export function interactionStatusUserAnswerUse(hasWalletObservation = false, rec
       "pending_local_wallet_connection_interactions",
       ...(reconciliationRequired ? ["unrecorded_service_connection_requires_wallet_removal_and_confirmed_absence"] : []),
       "pending_local_review_interactions",
+      ...(hasOrder ? [...orderTermRules, "Use session_get_review_status with the matching reviewSessionId for order details. Pending interactions do not establish payment."] : []),
       "wallet_operation_availability_separate_from_stored_transaction_facts"
     ],
     cannotAnswer: [
@@ -45,15 +50,64 @@ export function interactionStatusUserAnswerUse(hasWalletObservation = false, rec
   };
 }
 
+export function isPredictOrderPlan(plan: ActionPlan) {
+  return plan.actionKind === PREDICT_ORDER.actionKind;
+}
+
+type ReviewResponse = ReturnType<typeof reviewStatusResponse>;
+
+export function hasOrderTerms(review: ReviewResponse) {
+  return review.plans.some(isPredictOrderPlan) || review.reviewState?.humanReadableReview?.kind === "predict_order_review" ||
+    !!review.orderReviewIssue || !!review.request?.predictOrder;
+}
+
+const orderTermRules = [
+  "On a predict_order plan, adapterData contains proposed terms only. Its budgetRaw is in millionths of USDC including the order fee. A proposal establishes no reviewed quote, approval or payment.",
+  "For Sui mainnet BTC orders, referenceRaw and settlement.priceRaw are billionths of USD per BTC. tickSize uses that price scale. lowerTick and higherTick are tick indices.",
+  "Raw order amounts, balances, fees, quote components and winning quantities including minQuantityRaw use millionths of USDC. Display amounts use USDC. selection.budgetRaw includes the order fee. SUI gas is separate.",
+  "In reviewed order terms, capacityRaw and balanceRaw are review snapshots. For the latest local loss capacity use preparations[].ledger.capacityRaw from read_list_predict_preparations for the same account and preparationId.",
+  "slippageBps is tolerance in basis points (100 = 1%) of the quoted gross winning payout. The quote and winning floor are conditional. A losing fill can pay zero.",
+  "Reviewed terms alone cannot authorize an order. If orderReviewIssue is present, follow its recovery message even when the stored review was ready."
+];
+
+export const orderAnswerRules = [
+  ...orderTermRules,
+  "enqueue.budgetRaw excludes the order fee. Use escrowDebitRaw for the actual debit including that fee.",
+  "outcome describes the market. Only a filled position with a known outcome can have won. Only non-null payoutRaw confirms payment, including zero. Ignore skipped event amounts.",
+  "refundRaw and changeRaw are before parking. Subtract parkedRaw from returns for delivery. Null means unknown. Balance observations can include outside activity.",
+  "Queue facts extend only through evidence.throughCheckpoint. Missing coverage or a later observedTip leaves a gap. A final transaction can still await payment.",
+  "For local submitting, awaiting_chain_result or outcome_unknown requests, session_get_execution_result can check the digest and save a receipt. With order status not_submitted this cannot attribute submission or payment.",
+  "Only a submitted order with locally verified successful execution can advance payment evidence on that call. Use the same reviewSessionId and attemptId. Imported attempts are history only."
+];
+export const orderFollowUp = {
+  tool: TOOL_NAMES.sessionGetExecutionResult, inputFields: ["reviewSessionId","attemptId"],
+  answerFields: ["requestStatus","executionResult","orderCheck","request.predictOrder.status","request.predictOrder.payoutRaw"],
+  reason: "Check the exact local attempt for a receipt or later order evidence. Status and wait reads do not advance payment evidence."
+};
+
+function orderResultFollowUp(request: TransactionRequest | undefined) {
+  return request && canCheckOrderResult(request) ? orderFollowUp : undefined;
+}
+
+function sessionOrderRules(review?: ReviewResponse) {
+  if (review?.request?.predictOrder) return orderAnswerRules;
+  return review && hasOrderTerms(review) ? orderTermRules : [];
+}
+
 export function executionResultUserAnswerUse(
-  fields: { hasExecutionResult?: boolean; hasWaitOutcome?: boolean; hasRequest?: boolean; hasRequestProgress?: boolean; hasLookupIssue?: boolean; reconciliationRequired?: boolean; proposalReview?: boolean } = {}
+  fields: { review?: ReviewResponse;
+    hasExecutionResult?: boolean; hasWaitOutcome?: boolean; hasRequest?: boolean; hasRequestProgress?: boolean; hasLookupIssue?: boolean; reconciliationRequired?: boolean; proposalReview?: boolean } = {}
 ): UserAnswerUse {
+  const review = fields.review;
+  const hasOrder = !!review?.request?.predictOrder;
   const hasExecutionResult = fields.hasExecutionResult ?? false;
   const hasWaitOutcome = fields.hasWaitOutcome ?? false;
 
   return {
     canAnswer: [
       "current_local_execution_polling_status",
+      ...sessionOrderRules(review),
+      ...(review?.orderCheck ? ["Read orderCheck.tip, placement, queue, market and balance separately for this call. unavailable, incomplete or more_available leaves uncertainty. persistence describes storage only. unchanged can accompany success or failure. For not_saved report only durable request.predictOrder facts."] : []),
       "whether_user_action_or_chain_polling_is_still_pending",
       "wallet_operation_availability_separate_from_stored_transaction_facts",
       ...(hasExecutionResult ? ["recorded_review_execution_result"] : []),
@@ -91,6 +145,13 @@ export function executionResultUserAnswerUse(
       // requestStatus is the recorded status; requestProgress says whether its
       // work still runs here or only a local record remains to be saved.
       ...(fields.hasRequest && fields.hasRequestProgress ? ["requestProgress"] : []),
+      ...(review?.orderReviewIssue ? ["orderReviewIssue"] : []),
+      ...(review?.reviewState?.humanReadableReview?.kind === "predict_order_review" ? ["reviewState.humanReadableReview.order"] : []),
+      ...(hasOrder ? ["request.predictOrder.status","request.predictOrder.outcome","request.predictOrder.won",
+        "request.predictOrder.escrowDebitRaw","request.predictOrder.fillCostRaw","request.predictOrder.retainedFeeRaw",
+        "request.predictOrder.refundRaw","request.predictOrder.changeRaw","request.predictOrder.parkedRaw",
+        "request.predictOrder.payoutRaw","request.predictOrder.outstandingRiskRaw","request.predictOrder.terms","request.predictOrder.evidence.balanceAfter"] : []),
+      ...(review?.orderCheck ? ["orderCheck"] : []),
       ...(hasExecutionResult ? ["executionResult"] : [])
     ],
     conclusionRuleFields: [
@@ -100,8 +161,8 @@ export function executionResultUserAnswerUse(
       "pollingHint.userActionRequiredStatuses",
       "pollingHint.nonTerminalStatuses"
     ],
-    diagnosticOnlyFields: [],
-    followUp: {
+    diagnosticOnlyFields: hasOrder ? ["request.predictOrder.evidence.events[].payoutRaw"] : [],
+    followUp: hasOrder ? orderResultFollowUp(review?.request) : {
       tool: TOOL_NAMES.sessionGetReviewStatus,
       inputFields: ["reviewSessionId"],
       answerFields: ["pollingStatus", "statusCategory", "reviewState"],
@@ -113,17 +174,20 @@ export function executionResultUserAnswerUse(
 export function reviewStatusUserAnswerUse(
   hasReviewState: boolean,
   hasAdapterLifecycle = false,
-  humanKind: false | "swap_human_readable_review" | "predict_funding_review" = false,
+  humanKind: false | "swap_human_readable_review" | "predict_funding_review" | "predict_order_review" = false,
   hasSimulation = false,
   reconciliationRequired = false,
   hasLookupIssue = false,
   proposalReview = false,
   hasRequestProgress = false,
-  hasRequest = false
+  hasRequest = false,
+  review?: ReviewResponse
 ): UserAnswerUse {
+  const hasOrder = !!review?.request?.predictOrder;
   return {
     canAnswer: [
       "current_local_review_session_status",
+      ...sessionOrderRules(review),
       "current_review_checks_when_reviewState_is_present",
       ...(hasAdapterLifecycle ? ["current_adapter_review_lifecycle_stage_status"] : []),
       ...(humanKind ? ["current_human_readable_review_facts_projected_from_verified_review_evidence"] : []),
@@ -149,6 +213,7 @@ export function reviewStatusUserAnswerUse(
     answerFields: [
       "walletAvailability", "progress",
       ...(hasLookupIssue ? ["lookupIssue"] : []),
+      ...(review?.orderReviewIssue ? ["orderReviewIssue"] : []),
       // The admitted request's stored facts: its own reason, the latest saved
       // node observation and the latest lookup failure stay separate fields.
       ...(hasRequest ? ["attemptId", "requestStatus", "request"] : []),
@@ -179,7 +244,7 @@ export function reviewStatusUserAnswerUse(
             "reviewState.humanReadableReview",
             "reviewState.humanReadableReview.kind",
             "reviewState.humanReadableReview.proposedAction",
-            ...(humanKind === "predict_funding_review" ? ["reviewState.humanReadableReview.funding", "reviewState.humanReadableReview.exposure"] :
+            ...(humanKind === "predict_order_review" ? ["reviewState.humanReadableReview.order"] : humanKind === "predict_funding_review" ? ["reviewState.humanReadableReview.funding", "reviewState.humanReadableReview.exposure"] :
               ["reviewState.humanReadableReview.assetFlow", "reviewState.humanReadableReview.targets"]),
             "reviewState.humanReadableReview.evidenceUsed",
             "reviewState.humanReadableReview.missingEvidence",
@@ -206,8 +271,8 @@ export function reviewStatusUserAnswerUse(
         : []),
       "lastActivityAt"
     ],
-    diagnosticOnlyFields: [],
-    followUp: {
+    diagnosticOnlyFields: hasOrder ? ["request.predictOrder.evidence.events[].payoutRaw"] : [],
+    followUp: hasOrder ? orderResultFollowUp(review?.request) : {
       tool: TOOL_NAMES.sessionGetExecutionResult,
       inputFields: ["reviewSessionId"],
       answerFields: ["executionResult"],
@@ -265,7 +330,7 @@ export function reviewFunnelUserAnswerUse(): UserAnswerUse {
 }
 
 export function prepareActionReviewUserAnswerUse(
-  fields: { hasBlockingPreliminaryChecks?: boolean } = {}
+  fields: { hasBlockingPreliminaryChecks?: boolean; orderPlan?: boolean } = {}
 ): UserAnswerUse {
   const hasBlockingPreliminaryChecks = fields.hasBlockingPreliminaryChecks ?? false;
   return {
@@ -273,6 +338,7 @@ export function prepareActionReviewUserAnswerUse(
       "internal_review_card_for_user_review",
       "preliminary_check_results_for_proposed_plan",
       "proposed_plan_asset_flow_preview",
+      ...(fields.orderPlan ? orderTermRules : []),
       ...(hasBlockingPreliminaryChecks ? ["why_signing_is_currently_blocked_for_this_review"] : [])
     ],
     cannotAnswer: [
@@ -396,22 +462,26 @@ export function prepareExternalProposalReviewUserAnswerUse(proposal: ExternalPro
 // review for this history's account and plan; restored or imported history
 // never hands off to a current status read on its own.
 export function reviewSessionDetailUserAnswerUse(options: {
-  hasCurrentRequest: boolean; hasCurrentExecution: boolean; hasHistoricalExecution: boolean; liveReviewForAccount?: boolean;
+  hasOrders?: boolean; orderPlan?: boolean; checkableOrder?: boolean; currentCheckable?: boolean; hasCurrentRequest: boolean; hasCurrentExecution: boolean; hasHistoricalExecution: boolean; liveReviewForAccount?: boolean;
   // requestProgress is present only while the current request still waits or settles.
   hasRequestProgress?: boolean;
 } = { hasCurrentRequest: false, hasCurrentExecution: false, hasHistoricalExecution: false }): UserAnswerUse {
   const hasExecution = options.hasCurrentExecution || options.hasHistoricalExecution;
   return {
     canAnswer: ["stored_local_review_session_plan_and_lifecycle_detail", "stored_review_state_snapshots", "stored_transaction_request_history",
-      ...(hasExecution ? ["stored_review_chain_execution_result"] : [])],
+      ...(options.hasOrders ? [...orderAnswerRules, ...(options.liveReviewForAccount ? [] : ["These stored attempts cannot be updated here."])] : options.orderPlan ? orderTermRules : []), ...(hasExecution ? ["stored_review_chain_execution_result"] : [])],
     cannotAnswer: ["sui_wallet_transaction_history", "complete_wallet_history", "transaction_execution_guarantee", "absolute_safety_verdict",
       "route_quality", "wallet_custody_or_authorization", "transaction_building", "signing_data_or_readiness", "profit_or_pnl",
       ...(hasExecution ? [] : ["chain_execution_result_without_execution_field"])],
     answerFields: ["session", "planJson", "intentJson", "stateSnapshots", "transitions", "requests",
       ...(options.hasCurrentRequest ? ["request"] : []), ...(options.hasCurrentRequest && options.hasRequestProgress ? ["requestProgress"] : []),
       ...(options.hasCurrentExecution ? ["request.execution"] : [])],
-    diagnosticOnlyFields: ["dataScope", "accountSource", "lowSampleWarning", "lowSampleThreshold", "truncated", "requestCount"],
-    ...(options.liveReviewForAccount ? {
+    diagnosticOnlyFields: ["dataScope", "accountSource", "lowSampleWarning", "lowSampleThreshold", "truncated", "requestCount",
+      ...(options.hasOrders ? ["requests[].predictOrder.evidence.events[].payoutRaw",
+        ...(options.hasCurrentRequest ? ["request.predictOrder.evidence.events[].payoutRaw"] : [])] : [])],
+    ...(options.liveReviewForAccount && (options.checkableOrder || options.currentCheckable) ? {
+      followUp: { ...orderFollowUp, inputFields: options.checkableOrder ? ["requests[].reviewSessionId","requests[].attemptId"] : ["request.reviewSessionId","request.attemptId"] }
+    } : options.liveReviewForAccount ? {
       followUp: { tool: TOOL_NAMES.sessionGetReviewStatus, inputFields: ["session.reviewSessionId"],
         answerFields: ["status", "pollingStatus", "reviewState"],
         reason: "Read the current DB review and request status for this live review. Stored history, including imported history, is not an active approval." }

@@ -1,4 +1,5 @@
-import { verifyFundingBalanceChanges } from "../action/predictFunding.js";
+import { reviewedOrder, orderMinimum } from "../action/predictOrder.js";
+import { verifyPredictBalanceChanges } from "../action/predictFunding.js";
 import { simulationWithinSwapLimits } from "../action/swapSimulationLimits.js";
 import { safeErrorDiagnostic } from "../errorDiagnostic.js";
 import { canTransitionReview, reviewStatusAfterBinding } from "./reviewTransitions.js";
@@ -152,7 +153,7 @@ export type InMemorySessionStoreOptions = {
     error(message: string, meta?: Record<string, unknown>): void;
   };
   verifySwapMinimum?: VerifySwapMinimum;
-  verifyFunding?: import("../action/humanReadableReviewProjectionVerifier.js").VerifyFundingProjection;
+  verifyPredict?: import("../action/humanReadableReviewProjectionVerifier.js").VerifyPredictProjection;
   validateAdapterLifecycle: AdapterLifecycleValidator;
 };
 
@@ -177,7 +178,7 @@ export class LocalSessionStore implements SessionStore {
     "deleteReviewSessionTransactionMaterials" | "deleteTransactionMaterial" | "getTransactionMaterial"
   > | undefined;
   private readonly logger: InMemorySessionStoreOptions["logger"];
-  private readonly verifyFunding: LocalSessionStoreOptions["verifyFunding"];
+  private readonly verifyPredict: LocalSessionStoreOptions["verifyPredict"];
   private readonly verifyMinimum: VerifySwapMinimum | undefined;
   private readonly validateAdapterLifecycle: InMemorySessionStoreOptions["validateAdapterLifecycle"];
 
@@ -191,7 +192,7 @@ export class LocalSessionStore implements SessionStore {
     this.activityStore = options.activityStore;
     this.transactionMaterialStore = options.transactionMaterialStore;
     this.logger = options.logger;
-    this.verifyFunding = options.verifyFunding;
+    this.verifyPredict = options.verifyPredict;
     this.verifyMinimum = options.verifySwapMinimum;
     this.validateAdapterLifecycle = options.validateAdapterLifecycle;
   }
@@ -388,7 +389,7 @@ export class LocalSessionStore implements SessionStore {
     if (this.sessions.hasUnsettledRequest(id, now)) {
       throw new SessionStoreError("invalid_session_transition", "The previous wallet request is still being settled.");
     }
-    const expiry = privateArtifacts?.swapQuotePolicy?.expiresAt;
+    const expiry = reviewedOrder(state)?.approvalDeadline ?? privateArtifacts?.swapQuotePolicy?.expiresAt;
     if (!preparation || !expiry) return this.recordReviewStateInternal(id, state, privateArtifacts, now, preparation);
 
     if (now.getTime() < Date.parse(expiry)) {
@@ -505,8 +506,7 @@ export class LocalSessionStore implements SessionStore {
     if (state.account !== parseSuiAddress(account)) throw new SessionStoreError("input_invalid", "Reviewed transaction account does not match the reviewed account");
     const material = candidate.material;
     if (!material) throw new SessionStoreError("handoff_unavailable", "Reviewed transaction material is unavailable.");
-    if (material.review.reviewState?.transactionReviewData?.slippageOrMinOut.status === "required_and_verified" &&
-        !material.artifacts.swapQuotePolicy?.enforcement) {
+    if (!verifiedTransactionMinimum(material)) {
       throw new SessionStoreError("handoff_unavailable", "A new review with a verified transaction minimum is required.");
     }
     if (material.reviewedTransactionDigest !== state.transactionReviewData.reviewedTransactionDigest) {
@@ -774,7 +774,7 @@ export class LocalSessionStore implements SessionStore {
     const humanReadableReview = privateArtifacts.humanReadableReview
       ? verifySupportedHumanReadableReviewEvidence({
           transactionData: parsed.transactionData,
-          verifyFunding: this.verifyFunding,
+          verifyPredict: this.verifyPredict,
           planData: this.sessions.get(reviewSessionId)?.plans.find(p => p.id === state.planId)?.adapterData,
           transactionMaterial: parsed.transactionMaterial,
           transactionMaterialDigest: parsed.transactionMaterialDigest,
@@ -791,10 +791,15 @@ export class LocalSessionStore implements SessionStore {
           now
         })
       : undefined;
+    if (humanReadableReview?.review.kind === "predict_order_review") {
+      if (!reviewTimeSimulation || !transactionObjectOwnership || !state.transactionReviewData)
+        throw new ReviewEvidenceMismatch("Order requires simulation and ownership evidence.");
+      verifyPredictBalanceChanges(humanReadableReview.review.order, reviewTimeSimulation);
+    }
     if (humanReadableReview?.review.kind === "predict_funding_review") {
       if (!reviewTimeSimulation || !state.transactionReviewData || state.transactionReviewData.slippageOrMinOut.status !== "not_required_for_action")
         throw new ReviewEvidenceMismatch("Funding requires a verified simulation and custody contract.");
-      verifyFundingBalanceChanges(humanReadableReview.review.funding, reviewTimeSimulation);
+      verifyPredictBalanceChanges(humanReadableReview.review.funding, reviewTimeSimulation);
     }
     if (reviewTimeSimulation && swapQuotePolicy?.enforcement && !simulationWithinSwapLimits(reviewTimeSimulation, swapQuotePolicy)) {
       throw new ReviewEvidenceMismatch("Stored simulation differs from the reviewed amount limits");
@@ -813,6 +818,14 @@ export class LocalSessionStore implements SessionStore {
       throw new ReviewEvidenceMismatch(error instanceof Error ? error.message : "Private review evidence does not match.");
     }
   }
+}
+
+export function verifiedTransactionMinimum(material: ValidatedReviewMaterial) {
+  const state = material.review.reviewState, t = reviewedOrder(state);
+  if (t) return material.artifacts.humanReadableReview?.review.kind === "predict_order_review" &&
+    isDeepStrictEqual(material.artifacts.humanReadableReview.review.order,t) &&
+    isDeepStrictEqual(state?.transactionReviewData?.slippageOrMinOut,orderMinimum(t,material.reviewedTransactionDigest));
+  return state?.transactionReviewData?.slippageOrMinOut.status !== "required_and_verified" || !!material.artifacts.swapQuotePolicy?.enforcement;
 }
 
 // In-memory session store: the orchestration above with Map-backed record and

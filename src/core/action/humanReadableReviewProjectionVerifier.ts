@@ -1,3 +1,4 @@
+import { PREDICT_ORDER } from "./predictOrder.js";
 import { isDeepStrictEqual } from "node:util";
 import type { TransactionData } from "@mysten/sui/transactions";
 import { PREDICT_FUNDING } from "./predictFunding.js";
@@ -10,12 +11,12 @@ import type {
   LocalTransactionMaterialHandle
 } from "../session/transactionMaterialStore.js";
 
-export type VerifyFundingProjection = (data: TransactionData, evidence: HumanReadableReviewEvidence, ownership: TransactionObjectOwnershipEvidence) => void;
+export type VerifyPredictProjection = (data: TransactionData, evidence: HumanReadableReviewEvidence, ownership: TransactionObjectOwnershipEvidence) => void;
 
 export function verifySupportedHumanReadableReviewEvidence(input: {
   transactionMaterial: LocalTransactionMaterialHandle;
   transactionMaterialDigest: LocalTransactionMaterialDigestCommitment;
-  verifyFunding?: VerifyFundingProjection | undefined;
+  verifyPredict?: VerifyPredictProjection | undefined;
   transactionData?: TransactionData;
   planData?: Record<string, unknown> | undefined;
   swapQuotePolicy?: SwapQuotePolicyEvidence | undefined;
@@ -25,14 +26,23 @@ export function verifySupportedHumanReadableReviewEvidence(input: {
 }): HumanReadableReviewEvidence {
   const evidence = verifyHumanReadableReviewEvidence(input);
   switch (evidence.review.kind) {
+    case "predict_order_review": {
+      const { order } = evidence.review;
+      if (!input.transactionData || !input.transactionObjectOwnership || input.transactionMaterial.kind !== "deepbook_predict_order_transaction_data" ||
+          input.swapQuotePolicy || !isDeepStrictEqual(input.planData,order.selection) || order.preparation.account !== input.transactionMaterial.account ||
+          evidence.adapterId !== PREDICT_ORDER.adapterId || evidence.actionKind !== PREDICT_ORDER.actionKind ||
+          evidence.protocol !== PREDICT_ORDER.protocol || !input.verifyPredict) throw Error("Unbound order review.");
+      input.verifyPredict(input.transactionData,evidence,input.transactionObjectOwnership);
+      return evidence;
+    }
     case "predict_funding_review": {
       const { funding } = evidence.review;
       if (!input.transactionData || !input.transactionObjectOwnership || input.transactionMaterial.kind !== "deepbook_predict_funding_transaction_data" ||
           input.swapQuotePolicy || !isDeepStrictEqual(input.planData, { movement: funding.movement, amountRaw: funding.amountRaw }) ||
           funding.account !== input.transactionMaterial.account || evidence.adapterId !== PREDICT_FUNDING.adapterId ||
           evidence.protocol !== PREDICT_FUNDING.protocol || evidence.actionKind !== PREDICT_FUNDING.actionKind) throw Error("Unbound funding review.");
-      if (!input.verifyFunding) throw Error("A funding projection verifier is required.");
-      input.verifyFunding(input.transactionData, evidence, input.transactionObjectOwnership);
+      if (!input.verifyPredict) throw Error("A funding projection verifier is required.");
+      input.verifyPredict(input.transactionData, evidence, input.transactionObjectOwnership);
       return evidence;
     }
     case "swap_human_readable_review":

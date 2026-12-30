@@ -51,7 +51,7 @@ The package targets Node.js `>=22`. Node 22 or 24 LTS is recommended.
 
 The default data directory name is `sui-mcp` on each supported operating
 system. Sui MCP uses the `SUI_MCP_DATA_DIR` override and the
-`sui-mcp.local-data.4` format identifier. Material source enum values
+`sui-mcp.local-data.5` format identifier. Material source enum values
 `sui_mcp_built` and `sui_mcp_verified` identify backend-built or
 backend-verified material. The database, a backup file and the shared server all
 carry the same format identifier, and any other value is refused. This installation
@@ -521,9 +521,13 @@ updates preserve the original operation result and card input lifetime.
 
 The runtime accepts one current SQLite structure, checked against its table, column, constraint, index and trigger definitions before writes. There is no migration registry or older-format decoder. All clients sharing a data directory must use the same package release and format.
 
-Game preparations retain their wallet and canonical Predict identities, starting principal, allowed loss, revision and ended state. A restored preparation is historical. Reconnecting the same wallet grants no permission to change it. Successful funding receipts preserve observed custody events and the wallet balance changes used to verify a withdrawal. The verified execution is saved before a later balance read. A new result card can show that observation with its own time. A card closed earlier retains the facts it displayed.
+Each confirmation appends an immutable `predict_preparations` revision. It records the wallet and canonical Predict identities, starting principal, allowed loss, retained USDC and open or ended state. The latest local open revision governs admission. Changing the game stops unsubmitted approvals. Each order attempt retains that revision and its exact terms in `review_requests.review_state_json`. Only one submitted order can own a transaction digest.
 
-A current backup carries `format`, `network`, `exportedAt` and its product data. Its `format` must be exactly `sui-mcp.local-data.4`. Import rejects a different format, unknown or missing fields, invalid references or invalid raw quantities. Missing settings or activity arrays are not filled from defaults. Supported `function_scan` provenance remains part of the current format. A file is offered for download only when the same rules accept it for import. Validation failure leaves current data intact.
+The request’s `predict_order_json` holds timing, market settlement, queue coverage, attributable events and a separate balance observation. A unique index binds each market and record ID to one placement. The local `predict_game_totals` projection applies changes in reconciled net results and outstanding risk in the same transaction as each request change. Admission reads these totals for the current game without loading its history. Backups exclude the projection. Restoration rebuilds it from the validated attempts across all revisions. Unresolved submissions remain reserved. Parked funds cannot increase spending capacity. Backup validation checks revision references, digest ownership, event identities and order relationships. Replacement counts include game revisions and order attempts within transaction requests. A replacement can remove records of unresolved exposure without changing anything on Sui.
+
+A restored preparation is historical. Reconnecting the same wallet grants no permission to change it. Successful funding receipts preserve observed custody events and the wallet balance changes used to verify a withdrawal. The verified execution is saved before a later balance read. A new result card can show that observation with its own time. A card closed earlier retains the facts it displayed.
+
+A current backup carries `format`, `network`, `exportedAt` and its product data. Its `format` must be exactly `sui-mcp.local-data.5`. Import rejects a different format, unknown or missing fields, invalid references or invalid raw quantities. Missing settings or activity arrays are not filled from defaults. Supported `function_scan` provenance remains part of the current format. A file is offered for download only when the same rules accept it for import. Validation failure leaves current data intact.
 
 A failed execution leaves in the backup as it was observed. A backup that states `minimumReceiveFailure`, an execution `origin` or another derived conclusion is rejected. After import, the same rule derives the cause from the restored review and observation, and the result is marked `imported`. A scan keeps the endpoint host and a hash of the full endpoint URL, so a restored page can be continued only against the endpoint that returned it. A restored scan completes a window only when its pages, their recorded order and their source bounds prove it.
 

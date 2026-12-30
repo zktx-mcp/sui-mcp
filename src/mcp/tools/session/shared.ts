@@ -1,3 +1,4 @@
+import { orderCheckSchema } from "../../../core/action/predictOrderHistory.js";
 import type { McpServerDeps } from "../../server.js";
 import type { ReviewSnapshot } from "../../../core/session/status.js";
 import { walletObservationSchema } from "../../../core/session/walletRuntime.js";
@@ -19,6 +20,7 @@ export function executionStatusCategorySchema() { return z.enum(EXECUTION_STATUS
 export const timeoutInputSchema = z.number().int().min(1).max(MAX_WAIT_TIMEOUT_MS).default(DEFAULT_WAIT_TIMEOUT_MS).optional();
 export function waitExecutionInputSchema() { return { reviewSessionId: z.string().min(1), timeoutMs: timeoutInputSchema }; }
 export const reviewStatusResponseShape = {
+  orderReviewIssue: z.string().optional(), orderCheck: orderCheckSchema.optional(),
   connectionReconciliationRequired: z.literal(true).optional(), lookupIssue: z.string().optional(),
   walletAvailability: walletAvailabilitySchema, walletObservation: walletObservationSchema.optional(), progress: workflowProgressSchema,
   reviewSessionId: z.string(), status: internalSessionStatusSchema, reviewRevision: z.number().int().nonnegative(),

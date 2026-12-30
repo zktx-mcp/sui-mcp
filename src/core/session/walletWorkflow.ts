@@ -1,3 +1,5 @@
+import type { PredictOrderTerms } from "../action/predictOrder.js";
+import { unavailableOrderCheck, type OrderCheck, type OrderResult, type OrderEvidence } from "../action/predictOrderHistory.js";
 import { requiredWrapperStatus, type PredictFundingTerms } from "../action/predictFunding.js";
 import { SUI_DECIMALS, SUI_TYPE_ARG } from "@mysten/sui/utils";
 import { randomUUID } from "node:crypto";
@@ -19,7 +21,7 @@ import type { CardRecord, CardPreparation, ReceiptDisplay, WalletDisplay } from 
 import { SqliteWalletWorkflowStore, WorkflowConflict, type ConnectionResponseOwner, type RetainedSignatureOutcome } from "./sqliteWalletWorkflowStore.js";
 import { connectedAssetReadTarget, isManagedConnectedWallet, WalletUserRejectedError, WalletUnavailableError,
   type WalletAvailability, type WalletRecoveryImpact, type WalletSession } from "./walletConnection.js";
-import { isInitialChainObservation, lookupFailureMessages, requestProgress, type LookupFailureReason, type RequestWorkFacts, type TransactionRequest } from "./transactionRequest.js";
+import { isInitialChainObservation, canReadReceipt, canObserveOrder, lookupFailureMessages, requestProgress, type LookupFailureReason, type RequestWorkFacts, type TransactionRequest } from "./transactionRequest.js";
 import { projectConnectionView, projectReviewView, parseWorkflowAction, type WorkflowView } from "./workflowView.js";
 
 import { WalletRunInterruptedError, WalletCommandNotSentError, WalletSignNotDispatchedError, type WalletRuntime, type WalletRun, type WalletRuntimeEvent,
@@ -101,7 +103,7 @@ export type WalletOperationReadPurpose = "exact_operation" | "creation";
 // wait's own schedule (see WaitReadPurpose): "wait_regular" as "status",
 // "settle_only" settles local records only. No purpose starts signing,
 // submission or Connect cleanup.
-export type ReviewReadPurpose = { kind: "status" } | { kind: "explicit_result"; attemptId?: string | undefined } | WaitReadPurpose;
+export type ReviewReadPurpose = { kind: "status" } | { kind: "explicit_result"; attemptId?: string | undefined; signal?: AbortSignal | undefined } | WaitReadPurpose;
 // The retained-session scope of a review read (see synchronizeWalletState).
 function reviewReadScope(purpose: ReviewReadPurpose): "checks" | "local" {
   return purpose.kind === "status" || purpose.kind === "wait_regular" ? "checks" : "local";
@@ -117,6 +119,7 @@ export class WalletWorkflow {
   private readonly pairings = new Map<string, WalletDisplay>();
   // `explicit` is the purpose of the in-flight read; a direct request joining
   // an automatic read upgrades it so its result is kept after a stop.
+  private readonly orderReads = new Map<string,Promise<OrderCheck>>();
   private readonly observing = new Map<string, { explicit: boolean; result: Promise<void> }>();
   // Sign commands still with the SDK child. A stop, deadline or connection
   // change that closes an attempt asks the child not to dispatch it.
@@ -150,6 +153,8 @@ export class WalletWorkflow {
     sessions: SessionStore; ownerId: string;
     runtime: WalletRuntime;
     computation: ReviewComputationDeps;
+    confirmOrder?(terms: PredictOrderTerms, signal: AbortSignal): Promise<boolean>;
+    observeOrder?(order: OrderResult, digest: string, signal: AbortSignal): Promise<{ evidence: OrderEvidence; check: OrderCheck }>;
     checkPredictWrapper?(account: string, signal: AbortSignal): Promise<"absent" | "existing" | "unavailable">;
     readPostFundingBalance?(account: string, signal: AbortSignal): Promise<NonNullable<import("../action/suiChainReceiptEvidence.js").SuiChainReceiptObservation["postFundingBalance"]> | undefined>;
     verifyReceipt(input: VerifySuiChainReceiptInput): Promise<SuiChainReceiptVerificationResult>;
@@ -802,6 +807,38 @@ export class WalletWorkflow {
   // that attempt. A regular wait read's limits are checked when the lookup
   // decision is made, after the evaluation's awaits: once they have passed,
   // the read only settles.
+  private async checkOrder(terms: PredictOrderTerms) {
+    if (!await this.options.confirmOrder?.(terms,this.owner.signal))
+      throw new WorkflowConflict("The selected market, account balance or pricing window is no longer verified. Nothing was submitted.");
+  }
+
+  private async refreshOrder(request: TransactionRequest & { predictOrder: OrderResult }, signal?: AbortSignal) {
+    const read = this.options.observeOrder, order = request.predictOrder;
+    const id = request.attemptId;
+    if (!read) return unavailableOrderCheck();
+    const joined = this.orderReads.get(id);
+    if (joined) return joined;
+    const lifetime = signal ? AbortSignal.any([this.owner.signal,signal]) : this.owner.signal;
+    const work = Promise.resolve().then(async () => {
+      lifetime.throwIfAborted();
+      const { evidence, check } = await read(order,request.transactionDigest,lifetime);
+      lifetime.throwIfAborted();
+      this.assertCurrent();
+      try {
+        check.persistence = this.options.records.saveOrderObservation(request,evidence);
+      } catch {
+        check.persistence = "not_saved";
+        this.report("order_observation_save");
+      }
+      return check;
+    }).catch(() => {
+      if (!lifetime.aborted) this.report("order_observation");
+      return unavailableOrderCheck();
+    }).finally(() => this.orderReads.delete(id));
+    this.orderReads.set(id,work);
+    return work;
+  }
+
   async readReview(id: string, purpose: ReviewReadPurpose): Promise<ReviewSnapshot | undefined> {
     const explicitResult = purpose.kind === "explicit_result", settleOnly = purpose.kind === "settle_only";
     const fixedAttemptId = purpose.kind === "status" ? undefined : purpose.attemptId;
@@ -830,6 +867,14 @@ export class WalletWorkflow {
         state = await this.evaluateReview(id, scope, undefined, attempt);
       }
     }
+    let orderCheck: OrderCheck | undefined;
+    if (explicitResult && state.request && canObserveOrder(state.request)) {
+      const attempt = state.request.attemptId;
+      orderCheck = await this.refreshOrder(state.request,purpose.signal);
+      purpose.signal?.throwIfAborted();
+      this.assertCurrent();
+      state = await this.evaluateReview(id,scope,undefined,attempt);
+    }
     if (!state.session) return undefined;
     const { request, authority, boundReview, walletAvailability } = state;
     // The saved revision belongs to the attempt. Expiration is a live session
@@ -839,7 +884,8 @@ export class WalletWorkflow {
     // The same time as the evaluation that read this request and its record.
     const progress = request ? requestProgress(request.requestStatus,
       attemptWorkFacts(authority, this.options.ownerId, this.lookupWork(request.attemptId)), new Date(state.evaluatedAt)) : undefined;
-    const snapshot: ReviewSnapshot = { session, request, ...(progress ? { requestProgress: progress } : {}), hasReviewInput: !boundReview && state.hasReviewInput,
+    const snapshot: ReviewSnapshot = { session, request,
+      ...(!request && state.hasReviewInput && state.orderReviewIssue ? { orderReviewIssue: state.orderReviewIssue } : {}), ...(orderCheck ? { orderCheck } : {}), ...(progress ? { requestProgress: progress } : {}), hasReviewInput: !boundReview && state.hasReviewInput,
       walletAvailability, walletObservation: this.observation(), lookupIssue: state.lookupIssue,
       connectionReconciliationRequired: state.connectionReconciliationRequired,
       progress: reviewProgress(!boundReview && !!session.preparationId, request, walletAvailability, progress),
@@ -963,6 +1009,7 @@ export class WalletWorkflow {
         const reviewed = material.review.reviewState?.humanReadableReview;
         const funding = reviewed?.kind === "predict_funding_review" ? reviewed.funding : undefined;
         if (funding) await this.assertFundingTarget(funding);
+        if (reviewed?.kind === "predict_order_review") await this.checkOrder(reviewed.order);
         this.assertWalletAvailable(run);
         let admitted;
         try { admitted = this.options.records.admitRequest(record, action, material, connection, run.runId); }
@@ -1077,7 +1124,11 @@ export class WalletWorkflow {
   }
   // Reads stored authority only after a committed write, so a write that was
   // rolled back never cancels a current attempt.
-  private cancelStaleSignatureDispatches(): void {
+  stopGameApprovals(preparationId: string, now: Date): void {
+    this.options.records.stopGameApprovals(preparationId, now);
+  }
+
+  cancelStaleSignatureDispatches(): void {
     for (const [attemptId, dispatch] of this.signatureDispatches) {
       if (dispatch.cancelSent) continue;
       let closed: boolean;
@@ -1136,10 +1187,20 @@ export class WalletWorkflow {
       // connection while its live signing authority still holds, with the
       // original deadline that same decision checked; it travels with the
       // command, and the child never restarts it.
+      if (request.predictOrder) {
+        await this.checkOrder(request.predictOrder.terms);
+        this.assertWalletAvailable(run);
+      }
       const { topic, deadlineAt } = this.options.records.signatureDispatch(request, connectionId, run.runId);
       handedToRun = true;
       const signing = run.sign({ topic, account: request.account, transactionBytesBase64: bytesBase64, deadlineAt,
-        chainId: SUI_MAINNET_WALLET_CHAIN, lifecycleRevision: checkedWallet.observed.lifecycleRevision, grantRevision: checkedWallet.observed.grantRevisions[SUI_MAINNET_WALLET_CHAIN] }, request.attemptId);
+        chainId: SUI_MAINNET_WALLET_CHAIN, lifecycleRevision: checkedWallet.observed.lifecycleRevision, grantRevision: checkedWallet.observed.grantRevisions[SUI_MAINNET_WALLET_CHAIN] }, request.attemptId,
+        request.predictOrder ? (field,at) => {
+          try {
+            this.assertCurrent();
+            this.options.records.recordSigningTime(request.attemptId,run.runId,field,at);
+          } catch { this.report("order_signing_time"); }
+        } : undefined);
       // No await separates the authority check, the IPC send and this record,
       // so every later stop finds the command here.
       this.signatureDispatches.set(request.attemptId, { run, cancelSent: false });
@@ -1184,6 +1245,7 @@ export class WalletWorkflow {
       // checks itself, then applies the deadline, stop, owner, run, Settings
       // and connection checks in one transaction with this run's proof.
       if (funding) await this.assertFundingTarget(funding);
+      if (request.predictOrder) await this.checkOrder(request.predictOrder.terms);
       if (!await this.options.records.admitSubmission(verified, this.owner.signal)) { this.endClosedReply(request.attemptId); return; }
     } catch (error) {
       // SDK verification can itself depend on a remote source. An exception is
@@ -1220,7 +1282,7 @@ export class WalletWorkflow {
     }
     if (!card) {
       const current = this.options.records.request(id);
-      if (!current || !(isInitialChainObservation(current.requestStatus) || explicit && current.requestStatus === "outcome_unknown")) return;
+      if (!current || !canReadReceipt(current.requestStatus, explicit)) return;
     }
     // Starting another lookup needs its own previous callback to be settled.
     // Stored terminal facts above never depend on this write succeeding.

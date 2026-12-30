@@ -4,6 +4,8 @@ import { workflowProgress, type WalletAvailability, type WorkflowProgress } from
 import type { WalletObservation } from "./walletRuntime.js";
 
 export type ReviewSnapshot = {
+  orderReviewIssue?: string;
+  orderCheck?: import("../action/predictOrderHistory.js").OrderCheck;
   session: ReviewSession;
   request?: TransactionRequest | undefined;
   // The attempt's current work, as classified by `requestProgress` for this
@@ -119,11 +121,13 @@ export function executionPollingHint(current?: ExecutionPollingStatus, progress?
     recommendedIntervalSeconds: EXECUTION_POLLING_INTERVAL_SECONDS
   };
 }
-export function reviewStatusResponse({ session, request, requestProgress, walletAvailability, walletObservation, progress, connectionReconciliationRequired, lookupIssue, hasReviewInput }: ReviewSnapshot) {
+export function reviewStatusResponse({ session, orderReviewIssue, orderCheck, request, requestProgress, walletAvailability, walletObservation, progress, connectionReconciliationRequired, lookupIssue, hasReviewInput }: ReviewSnapshot) {
   const pollingStatus = getExecutionPollingStatus(session, request);
   const statusCategory = reviewStatusCategory({ session, request, progress, hasReviewInput, walletAvailability });
   return {
     walletAvailability, walletObservation, progress, connectionReconciliationRequired, ...(lookupIssue ? { lookupIssue } : {}),
+    ...(orderReviewIssue ? { orderReviewIssue } : {}),
+    ...(orderCheck ? { orderCheck } : {}),
     reviewSessionId: session.id, status: session.status, reviewRevision: session.reviewRevision,
     account: session.account, plans: session.plans, reviewState: session.reviewState,
     pollingStatus, statusCategory, pollingHint: executionPollingHint(pollingStatus, progress, statusCategory),

@@ -7,7 +7,7 @@ import { mergeActivityDetails } from "./transactionActivityDetails.js";
 import { readStoredTransactionRequest } from "../session/sqliteTransactionRequest.js";
 import { publicConnectionOperation } from "../session/walletConnectionOperations.js";
 import { decideReviewEvaluation, needsReviewMaterial, type ReviewEvaluationCandidate, type ReviewEvaluation } from "../session/reviewValidity.js";
-import { accountBusyConsumed, fixedReviewTarget, workflowEligibility, type WorkflowEvaluationInput, type EvaluatedWorkflowState } from "../session/workflowState.js";
+import { fixedReviewTarget, workflowEligibility, type WorkflowEvaluationInput, type EvaluatedWorkflowState } from "../session/workflowState.js";
 import { SessionStoreError } from "../session/sessionErrors.js";
 import { z } from "zod";
 import { requestProgress, TRANSACTION_REQUEST_STATUSES, transactionRequestStatusSchema, type RequestWorkFacts, type TransactionRequest,
@@ -161,7 +161,15 @@ export class SqliteActivityStore implements ActivityStore {
   readonly chainAccounts: SqliteAccountStore;
   private readonly validateAdapterLifecycle: AdapterLifecycleValidator;
 
-  listPredictPreparations(account: string) { return new SqlitePredictPreparations(this.db).list(account); }
+  listPredictPreparations(account: string, page: import("../session/sqlitePredictPreparations.js").GamePage = {}) {
+    const games = new SqlitePredictPreparations(this.db);
+    return this.db.transaction(() => games.list(account,page).map(p => ({ ...p, ledger: games.ledger(p,page.orderOffset) })))();
+  }
+  predictGame(account: string, selection: import("../action/predictOrder.js").OrderSelection) {
+    const game = this.db.transaction(() => new SqlitePredictPreparations(this.db).game(account,selection))();
+    if (!game) throw Error("Game revision or loss allowance unavailable.");
+    return game;
+  }
 
   constructor(options: SqliteActivityStoreOptions) {
     this.validateAdapterLifecycle = options.validateAdapterLifecycle;
@@ -1146,7 +1154,6 @@ export class SqliteActivityStore implements ActivityStore {
       const operationRecord = ["connect", "disconnect"].includes(record?.scope ?? "") && record ? records.cardOperation(record) : undefined;
       const operation = operationRecord && publicConnectionOperation(operationRecord);
       const connectionFacts = records.readConnectionFacts(now), reviewTarget = session ? fixedReviewTarget(session, record?.state.input) : undefined;
-      const targetAccount = reviewTarget?.account;
       if (record?.scope === "connect" || record?.scope === "disconnect") record = records.reconcileWalletCard(record, connectionFacts);
       if (record?.scope === "review" && record.state.state === "ready") {
         const expired = session?.status === "expired" || !!session && Date.parse(session.expiresAt) <= now.getTime();
@@ -1170,7 +1177,7 @@ export class SqliteActivityStore implements ActivityStore {
         // binds it while no newer review revision or update has replaced it.
         boundReview: request && (record?.operationId || record?.scope === "review_manage" || input.purpose === "review" && input.fixedAttemptId ||
           !record && session?.reviewRevision === request.reviewRevision && !session.preparationId) ? records.requestReview(request.attemptId) : undefined,
-        busyForAccount: !!targetAccount && accountBusyConsumed({ record, session, request }) && records.busyForAccount(targetAccount, now),
+        ...records.reviewInputFacts(record, session, request, now),
         // The workflow owner's in-process lookup facts for the bound attempt.
         lookupWork: request ? input.lookupWork?.(request.attemptId) : undefined,
         // The running owner's in-memory fact that the wallet replied for this attempt.

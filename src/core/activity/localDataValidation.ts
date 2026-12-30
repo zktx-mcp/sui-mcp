@@ -1,3 +1,6 @@
+import { reviewedOrder } from "../action/predictOrder.js";
+import { orderEvidenceSchema } from "../action/predictOrderHistory.js";
+import { reconcileOrder } from "../session/predictOrderAccounting.js";
 import { predictAccountIdentity } from "../read/predictAccountIdentity.js";
 import { predictPreparationSchema } from "../session/predictPreparation.js";
 import { scanContinuitySchema, scanPageFollows, validScanPageBounds, windowCompletion } from "./transactionActivityScanPolicy.js";
@@ -124,7 +127,7 @@ const reviewRequestRowSchema: z.ZodType<ReviewRequestExportRow> = z.object({
   review_revision: z.number().int().nonnegative(), account_id: z.number().int().positive(), transaction_digest: z.string().min(1),
   review_state_json: z.string(), request_status: transactionRequestStatusSchema, revision: z.number().int().nonnegative(),
   reason: nullableString, created_at: isoTimestamp, updated_at: isoTimestamp,
-  signature_verified_at: isoTimestamp.nullable(), submission_admitted_at: isoTimestamp.nullable(), observation_json: nullableString
+  signature_verified_at: isoTimestamp.nullable(), submission_admitted_at: isoTimestamp.nullable(), predict_order_json: nullableString, observation_json: nullableString
 }).strict();
 
 const externalActivityScanRowSchema: z.ZodType<ExternalActivityScanExportRow> = z.object({
@@ -264,11 +267,17 @@ function validatePayloadSemantics(
   data: LocalDataPayload,
   validateAdapterLifecycle: AdapterLifecycleValidator
 ): void {
+  const revisions = new Map(data.predictPreparations.map(row => [row.preparationId + "/" + row.revision, row]));
   for (const prep of data.predictPreparations) {
+    const prior = revisions.get(prep.preparationId + "/" + (prep.revision - 1));
+    if (prep.revision === 1 ? prep.status !== "open" :
+        !prior || prior.status !== "open" || prior.account !== prep.account || prior.principalRaw !== prep.principalRaw ||
+        (prep.status === "ended" && (prior.allowanceRaw !== prep.allowanceRaw || prior.retainedRaw !== prep.retainedRaw)))
+      throw invalidBackup("invalid_predict_revision");
     const identity = predictAccountIdentity(prep.account);
     if (identity.wrapperId !== prep.wrapperId || identity.accountId !== prep.accountId) throw invalidBackup("invalid_predict_account_binding");
   }
-  ensureUnique(data.predictPreparations.map(row => row.preparationId), "duplicate_predict_preparation");
+  ensureUnique(data.predictPreparations.map(row => row.preparationId + "/" + row.revision), "duplicate_predict_preparation");
   ensureUnique(data.accounts.map((row) => row.id), "duplicate_account_id");
   ensureUnique(data.accounts.map((row) => `${row.chain_id}:${row.address}`), "duplicate_account_address");
   ensureUnique(data.reviewSessions.map((row) => row.id), "duplicate_review_session_id");
@@ -322,6 +331,7 @@ function validatePayloadSemantics(
         state.status !== row.status || (state.blockedReason ?? null) !== row.blocked_reason ||
         (state.refreshReason ?? null) !== row.refresh_reason || state.updatedAt !== row.updated_at) throw invalidBackup("invalid_review_snapshot_identity");
   }
+  const orderDigests = new Set<string>(), orderEvents = new Set<string>(), records = new Set<string>();
   const requestsById = new Map(data.reviewRequests.map((row) => [row.attempt_id, row]));
   const latestBySession = new Map<string, LocalDataPayload["reviewRequests"][number]>();
   const executionsById = new Map(data.reviewExecutions.map((row) => [row.attempt_id, row]));
@@ -347,6 +357,30 @@ function validatePayloadSemantics(
       throw invalidBackup("invalid_review_admission_time");
     }
     const result = resultsById.get(row.attempt_id);
+    const terms = reviewedOrder(state);
+    if (terms) {
+      const plan = validateJsonColumn(session.plan_json, "plan_json", actionPlanSchema);
+      const prep = revisions.get(terms.selection.preparationId + "/" + terms.selection.revision);
+      if (!row.predict_order_json || !isDeepStrictEqual(terms.selection, plan.adapterData) || !isDeepStrictEqual(terms.preparation,prep) ||
+          (row.submission_admitted_at && (orderDigests.has(row.transaction_digest) || row.submission_admitted_at >= terms.approvalDeadline)))
+        throw invalidBackup("invalid_order_binding");
+      if (row.submission_admitted_at) orderDigests.add(row.transaction_digest);
+      const evidence = validateJsonColumn(row.predict_order_json,"predict_order_json",orderEvidenceSchema);
+      try {
+        reconcileOrder(terms,evidence,row.transaction_digest,row.request_status === "awaiting_signature",!!row.submission_admitted_at,result?.status);
+      } catch { throw invalidBackup("invalid_order_evidence"); }
+      if (evidence.enqueue) {
+        const key = evidence.enqueue.marketId + "/" + evidence.enqueue.recordId;
+        if (records.has(key)) throw invalidBackup("duplicate_predict_record");
+        records.add(key);
+      }
+      for (const event of [evidence.enqueue,...evidence.events]) {
+        if (!event) continue;
+        const key = event.digest + "/" + event.eventIndex;
+        if (orderEvents.has(key)) throw invalidBackup("duplicate_order_event");
+        orderEvents.add(key);
+      }
+    } else if (row.predict_order_json !== null) throw invalidBackup("unexpected_order_evidence");
     if (state.humanReadableReview?.kind === "predict_funding_review") {
       const t = state.humanReadableReview.funding;
       const plan = validateJsonColumn(session.plan_json, "plan_json", actionPlanSchema);
@@ -788,6 +822,7 @@ export function invalidBackup(reason: string, details: Record<string, unknown> =
 export function countsForPayload(data: LocalDataPayload): LocalDataCounts {
   return {
     predictPreparations: data.predictPreparations.length,
+    predictOrderAttempts: data.reviewRequests.filter(row => row.predict_order_json !== null).length,
     accounts: data.accounts.length,
     reviewSessions: data.reviewSessions.length,
     reviewStateSnapshots: data.reviewStateSnapshots.length,

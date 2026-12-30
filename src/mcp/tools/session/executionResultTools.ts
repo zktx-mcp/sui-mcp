@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { waitForExecutionResult, WAIT_OUTCOMES } from "../../../core/session/wait.js";
-import { isNonSignableReview, reviewStatusResponse } from "../../../core/session/status.js";
+import { reviewStatusResponse, type ReviewSnapshot } from "../../../core/session/status.js";
 import type { McpServerDeps } from "../../server.js";
 import { errorToolResult, okToolResult } from "../../result.js";
 import { successOutputSchema } from "../../schemas.js";
@@ -11,18 +11,26 @@ import { executionResultUserAnswerUse } from "../../responseGuidance.js";
 import { userAnswerUseSchema } from "../read/commonSchemas.js";
 import { reviewStatusResponseShape, waitExecutionInputSchema, readCurrentReview } from "./shared.js";
 
-export function registerExecutionResultTools(server: McpServer, deps: McpServerDeps): void {
+function resultResponse(state: ReviewSnapshot, hasWaitOutcome = false) {
+  const review = reviewStatusResponse(state);
+  return { ...review, userAnswerUse: executionResultUserAnswerUse({
+    review, reconciliationRequired: !!review.connectionReconciliationRequired, hasLookupIssue: !!review.lookupIssue,
+    hasRequest: !!review.request, hasRequestProgress: !!review.requestProgress,
+    hasExecutionResult: !!review.executionResult, proposalReview: review.reviewKind === "proposal_review", hasWaitOutcome
+  }) };
+}
+
+export function registerExecutionResultTools(server: McpServer, deps: Pick<McpServerDeps, "sessions" | "workflow" | "logger">): void {
   server.registerTool(TOOL_NAMES.sessionGetExecutionResult, {
-    title: "Get transaction request result", description: "Read one review session's transaction request and any observed chain result.",
-    inputSchema: z.object({ reviewSessionId: z.string().min(1) }),
+    title: "Get transaction request result", description: "Read a request and chain result by reviewSessionId and optional attemptId. Can check the market and queue for payment after locally verified Predict order execution succeeds.",
+    inputSchema: z.object({ reviewSessionId: z.string().min(1), attemptId: z.string().min(1).optional() }),
     outputSchema: successOutputSchema({ ...reviewStatusResponseShape, userAnswerUse: userAnswerUseSchema }),
     annotations: { readOnlyHint: false, openWorldHint: true, destructiveHint: false }
-  }, async ({ reviewSessionId }) => {
+  }, async ({ reviewSessionId, attemptId }, extra) => {
     try {
-      const state = await readCurrentReview(deps, reviewSessionId, { kind: "explicit_result" });
+      const state = await readCurrentReview(deps, reviewSessionId, { kind: "explicit_result", attemptId, signal: extra.mcpReq.signal });
       if (!state) return errorToolResult({ kind: "session_not_found", details: { reviewSessionId } });
-      const request = state.request;
-      return okToolResult({ ...reviewStatusResponse(state), userAnswerUse: executionResultUserAnswerUse({ reconciliationRequired: !!state.connectionReconciliationRequired, hasLookupIssue: !!state.lookupIssue, hasRequest: !!request, hasRequestProgress: !!state.requestProgress, hasExecutionResult: !!request?.execution, proposalReview: isNonSignableReview(state.session) }) });
+      return okToolResult(resultResponse(state));
     } catch (error) { return sessionStoreToolError(error, deps.logger); }
   });
   server.registerTool(TOOL_NAMES.sessionWaitExecutionResult, {
@@ -34,8 +42,7 @@ export function registerExecutionResultTools(server: McpServer, deps: McpServerD
     try {
       const result = await waitForExecutionResult((id, _now, purpose) => readCurrentReview(deps, id, purpose), reviewSessionId, { timeoutMs, signal: extra.mcpReq.signal,
         ...(deps.workflow ? { lookupEnded: (attemptId: string) => deps.workflow!.lookupEnded(attemptId) } : {}) });
-      return okToolResult({ waitOutcome: result.waitOutcome, ...reviewStatusResponse(result),
-        userAnswerUse: executionResultUserAnswerUse({ reconciliationRequired: !!result.connectionReconciliationRequired, hasLookupIssue: !!result.lookupIssue, hasRequest: !!result.request, hasRequestProgress: !!result.requestProgress, hasExecutionResult: !!result.request?.execution, hasWaitOutcome: true, proposalReview: isNonSignableReview(result.session) }) });
+      return okToolResult({ waitOutcome: result.waitOutcome, ...resultResponse(result, true) });
     } catch (error) { return sessionStoreToolError(error, deps.logger); }
   });
 }

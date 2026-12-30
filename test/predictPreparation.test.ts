@@ -25,7 +25,7 @@ it("confirms and revises one connected wallet's game, rejects a stale card, then
       return result.structuredContent;
     }
     const { connection } = await f.wallet.approve();
-    const start = await f.create({ predictPreparation: { kind: "start", principalRaw: "100000000", allowanceRaw: "30000000" } });
+    const start = await f.create({ predictPreparation: { kind: "start", retainedRaw: "0", principalRaw: "100000000", allowanceRaw: "30000000" } });
     const view = start.snapshot.data as SettingsView;
     const confirm = (card: typeof start) => f.act(card, { action: "settings_confirm_predict_preparation", operationId: (card.snapshot.data as SettingsView).operationId });
     const read = () => f.wallet.run(() => f.wallet.activity.listPredictPreparations(f.wallet.account));

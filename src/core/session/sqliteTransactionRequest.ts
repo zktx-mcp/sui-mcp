@@ -1,3 +1,5 @@
+import { reviewedOrder } from "../action/predictOrder.js";
+import { reconcileOrder } from "./predictOrderAccounting.js";
 import { reconcileFunding } from "../action/predictFunding.js";
 import type { SqliteDatabase } from "../activity/sqliteActivityStoreTypes.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
@@ -12,7 +14,7 @@ type RequestRow = {
   attempt_id: string; review_session_id: string; plan_id: string; review_revision: number;
   account: string; transaction_digest: string; review_state_json: string; request_status: TransactionRequestStatus;
   revision: number; created_at: string; updated_at: string; reason: string | null;
-  observation_json: string | null; signature_verified_at: string | null; submission_admitted_at: string | null;
+  predict_order_json: string | null; observation_json: string | null; signature_verified_at: string | null; submission_admitted_at: string | null;
   result_json: string | null; origin: ExecutionOrigin | null;
 };
 
@@ -31,7 +33,7 @@ export function admittedReview(row: Pick<RequestRow, "review_session_id" | "plan
 // the attempt's own approved review and the stored observation, so a restored
 // record explains a failure by the same rule and never by a saved conclusion.
 export function publicTransactionExecution(stored: StoredTransactionExecution, origin: ExecutionOrigin, admitted: ReviewState | undefined): TransactionExecutionSummary {
-  const chainReceipt = publicReceiptEvidence(stored.chainReceipt, admitted?.transactionReviewData?.slippageOrMinOut.enforcement);
+  const chainReceipt = publicReceiptEvidence(stored.chainReceipt, admitted?.humanReadableReview?.kind === "predict_order_review" ? undefined : admitted?.transactionReviewData?.slippageOrMinOut.enforcement);
   const review = admitted?.humanReadableReview;
   if (review?.kind === "predict_funding_review" && chainReceipt.effectsStatus.success) {
     chainReceipt.funding = reconcileFunding(review.funding, stored.chainReceipt.fundingEvents, stored.chainReceipt.accountBalanceChanges);
@@ -51,7 +53,10 @@ export function readStoredTransactionRequest(db: SqliteDatabase, id: string): Tr
   // that cause on read.
   const reason = row.request_status === "completed" ? undefined : row.reason;
   const stored = row.result_json === null ? undefined : storedTransactionExecutionSchema.parse(JSON.parse(row.result_json));
-  const execution = stored && publicTransactionExecution(stored, row.origin!, admittedReview(row));
+  const review = admittedReview(row);
+  const execution = stored && publicTransactionExecution(stored, row.origin!, review);
+  const terms = reviewedOrder(review);
+  if (!!terms !== !!row.predict_order_json) throw Error("Missing or misplaced order observations.");
   const result = transactionRequestSchema.parse({ attemptId: row.attempt_id, reviewSessionId: row.review_session_id,
     planId: row.plan_id, reviewRevision: row.review_revision, account: row.account, transactionDigest: row.transaction_digest,
     requestStatus: row.request_status, revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at,
@@ -60,6 +65,8 @@ export function readStoredTransactionRequest(db: SqliteDatabase, id: string): Tr
     ...(reason ? { reason } : {}),
     ...(row.signature_verified_at === null ? {} : { signatureVerifiedAt: row.signature_verified_at }),
     ...(row.submission_admitted_at === null ? {} : { submissionAdmittedAt: row.submission_admitted_at }),
+    ...(terms ? { predictOrder: reconcileOrder(terms,JSON.parse(row.predict_order_json!),row.transaction_digest,
+      row.request_status === "awaiting_signature",!!row.submission_admitted_at,execution?.status) } : {}),
     ...(execution ? { execution } : {}) });
   assertNoForbiddenMcpFields(result);
   return result;

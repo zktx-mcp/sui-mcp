@@ -1,3 +1,4 @@
+import { SqlitePredictPreparations } from "../session/sqlitePredictPreparations.js";
 import { DEFAULT_WALLET_CHAINS } from "../session/chainAccounts.js";
 import type { ExecutionOrigin } from "../session/transactionRequest.js";
 import { SETTINGS_DOWNLOAD_FILE_SQL, SETTINGS_FILE_CLEANUP_SQL } from "../session/settingsFileIdentity.js";
@@ -92,8 +93,8 @@ export class SqliteLocalDataService implements LocalDataService {
         network: LOCAL_DATA_NETWORK,
         exportedAt: now.toISOString(),
         data: {
-          predictPreparations: this.db.prepare(`SELECT preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,revision,status,updatedAt
-            FROM predict_preparations ORDER BY preparationId`).all() as LocalDataPayload["predictPreparations"],
+          predictPreparations: this.db.prepare(`SELECT preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,retainedRaw,revision,status,updatedAt
+            FROM predict_preparations ORDER BY preparationId,revision DESC`).all() as LocalDataPayload["predictPreparations"],
           accounts: this.selectAll<AccountExportRow>("accounts"),
           reviewSessions: this.selectAll<ReviewSessionExportRow>("review_sessions"),
           reviewStateSnapshots: this.selectAll<ReviewStateSnapshotExportRow>("review_state_snapshots"),
@@ -141,8 +142,8 @@ export class SqliteLocalDataService implements LocalDataService {
     this.resetLocalDataTables(preserveCardId);
     if (envelope) {
       const importedPreparation = this.db.prepare(`INSERT INTO predict_preparations
-        (preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,revision,status,updatedAt,imported)
-        VALUES (@preparationId,@account,@wrapperId,@accountId,@principalRaw,@allowanceRaw,@revision,@status,@updatedAt,1)`);
+        (preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,retainedRaw,revision,status,updatedAt,imported)
+        VALUES (@preparationId,@account,@wrapperId,@accountId,@principalRaw,@allowanceRaw,@retainedRaw,@revision,@status,@updatedAt,1)`);
       for (const preparation of envelope.data.predictPreparations) importedPreparation.run(preparation);
       this.insertAccounts(envelope.data.accounts);
       this.insertReviewSessions(envelope.data.reviewSessions);
@@ -150,6 +151,9 @@ export class SqliteLocalDataService implements LocalDataService {
       this.insertReviewRequests(envelope.data.reviewRequests);
       this.insertReviewStatusTransitions(envelope.data.reviewStatusTransitions);
       this.insertReviewExecutions(envelope.data.reviewExecutions);
+      const games = new SqlitePredictPreparations(this.db);
+      for (const p of envelope.data.predictPreparations) if (p.revision === 1) games.initialize(p.preparationId);
+      for (const request of envelope.data.reviewRequests) if (request.predict_order_json) games.restore(request.attempt_id);
       this.insertExternalActivityScans(envelope.data.externalActivityScans);
       this.insertExternalActivityTransactions(envelope.data.externalActivityTransactions);
       const insertObservation = this.db.prepare("INSERT INTO external_activity_observations(scan_id,account_id,digest,detail_status) VALUES(?,?,?,?)");
@@ -193,6 +197,7 @@ export class SqliteLocalDataService implements LocalDataService {
       "review_executions",
       "review_requests",
       "review_sessions",
+      "predict_game_totals",
       "predict_preparations",
       "coin_metadata_cache",
       "accounts",
@@ -216,6 +221,7 @@ export class SqliteLocalDataService implements LocalDataService {
   getDataCountsSync(): LocalDataCounts {
     return {
       predictPreparations: this.count("predict_preparations"),
+      predictOrderAttempts: (this.db.prepare("SELECT COUNT(*) AS count FROM review_requests WHERE predict_order_json IS NOT NULL").get() as CountRow).count,
       accounts: this.count("accounts"),
       reviewSessions: this.count("review_sessions"),
       reviewStateSnapshots: this.count("review_state_snapshots"),
@@ -312,9 +318,9 @@ export class SqliteLocalDataService implements LocalDataService {
   private insertReviewRequests(rows: ReviewRequestExportRow[]): void {
     const insert = this.db.prepare(`INSERT INTO review_requests
       (attempt_id,review_session_id,plan_id,review_revision,account_id,transaction_digest,review_state_json,request_status,
-       revision,reason,created_at,updated_at,signature_verified_at,submission_admitted_at,observation_json)
+       revision,reason,created_at,updated_at,signature_verified_at,submission_admitted_at,predict_order_json,observation_json)
       VALUES (@attempt_id,@review_session_id,@plan_id,@review_revision,@account_id,@transaction_digest,@review_state_json,@request_status,
-       @revision,@reason,@created_at,@updated_at,@signature_verified_at,@submission_admitted_at,@observation_json)`);
+       @revision,@reason,@created_at,@updated_at,@signature_verified_at,@submission_admitted_at,@predict_order_json,@observation_json)`);
     for (const row of rows) insert.run(row);
   }
 

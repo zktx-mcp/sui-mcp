@@ -19,13 +19,13 @@ const pageLabels: Record<Page, string> = { overview: "Settings", address: "Addre
   troubleshooting: "Troubleshooting", advanced: "Advanced settings" };
 const menuDescriptions = { address: "Clear the saved address used for implicit asset reads.", networks: "Choose the networks to request when connecting a wallet.", records: "Back up, restore or delete records saved on this computer.",
   troubleshooting: "Check or restart the wallet connection service.", advanced: "Change the Sui network addresses used to retrieve data and send transactions." };
-const recordScope = "Local records are game preparations, saved addresses, reviews, transaction and activity records, wallet network choices, and Sui network settings on this computer. They do not include wallet keys, wallet connections or wallet approvals.";
+const recordScope = "Local records are game budgets, order and payout history, saved addresses, reviews, transaction and activity records, wallet network choices, and Sui network settings on this computer. They do not include wallet keys, wallet connections or wallet approvals.";
 const restartApps = "Fully quit every app using Sui MCP, then reopen them. Closing a window or quitting only one app may leave Sui MCP running.";
 const serviceLabels = { available: "Ready", initializing: "Starting", recovering: "Restarting", unavailable: "Unavailable" };
 const sourceLabels = { environment: "App launch settings", local_db: "Saved in Sui MCP", builtin_default: "Built-in default" };
 const connectionLabels: Record<WalletConnection["status"], string> = { connected: "Connected", awaiting_approval: "Waiting for wallet approval",
   rejected: "Rejected", failed: "Failed", expired: "Expired", stopped: "Stopped", disconnected: "Disconnected" };
-const recordLabels = [["predictPreparations", "Game preparations"], ["accounts", "Saved addresses"], ["reviewSessions", "Reviews"], ["reviewRequests", "Transaction requests"],
+const recordLabels = [["predictPreparations", "Game preparation revisions"], ["predictOrderAttempts", "Predict order attempts within requests"], ["accounts", "Saved addresses"], ["reviewSessions", "Reviews"], ["reviewRequests", "Transaction requests"],
   ["outcomeUnknownRequests", "Transaction requests with unconfirmed results"], ["externalActivityTransactions", "Activity records"], ["localSettings", "Saved network settings"]] as const;
 const titles: Record<SettingsDraft["kind"], string> = {
   set_endpoint: "Save network address?", restore_endpoint: "Use default network address?", set_wallet_networks: "Save selected networks?", clear_read_address: "Clear saved read address",
@@ -419,8 +419,9 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
         ...(change === "end" ? [] : predictExposureRows(state.predictPreparation.exposure ?? null)),
         row("Starting principal", budget.startingPrincipalUsdc + " USDC"), row("Allowed loss", previous && change === "update" ?
           predictBudgetDisplay(previous).allowedLossUsdc + " USDC" + " → " + budget.allowedLossUsdc + " USDC" : budget.allowedLossUsdc + " USDC"),
+        row("Retain in Predict account", (previous && change === "update" ? predictBudgetDisplay(previous).retainedUsdc + " → " : "") + budget.retainedUsdc + " USDC"),
         row("Remaining baseline", budget.remainingBaselineUsdc + " USDC"),
-        element("p", "ui-note", "This setting records your budget. Funds stay where they are."));
+        element("p", "ui-note", "Changing or ending a game stops pending approvals for that game. Submitted orders remain active. Funds stay where they are. Each order checks retention at placement. External activity can spend these funds. SUI gas is separate."));
       if (available && act) content.append(action(change === "end" ? "End preparation" : "Confirm budget",
         { action: "settings_confirm_predict_preparation", operationId: state.operationId }, "primary"));
       else content.append(element("p", "ui-note", state.predictPreparation.unavailableMessage ?? "Confirmation is unavailable. Read the current preparation in chat."));
@@ -505,6 +506,7 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
       }
       if (state.draft.kind === "reset_local_data") content.append(element("p", "ui-note", recordScope));
       if (state.draft.kind === "reset_local_data" || state.draft.kind === "import_local_data") {
+        content.append(element("p", "ui-note", "Replacing local records can remove the history used to track outstanding Predict risk. Orders on Sui continue. Imported games and order results are historical even after reconnecting the same wallet."));
         if (readyRestore) {
           content.append(element("p", "ui-error", "Restoring replaces local records and saved network settings, including records with unconfirmed transaction results. You cannot undo this from this card. Other open cards will no longer work; open new cards after restoring."),
             element("p", "ui-note", "Wallet keys and approvals are not restored. Transactions on Sui are not cancelled."));

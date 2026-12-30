@@ -65,7 +65,9 @@ byId("app").innerHTML = `
       <h3>${side === "up" ? "↑ UP" : "↓ DOWN"}</h3>
       <span>${side === "up" ? "Above reference" : "At or below"}</span>
       <div id="${side}"></div>
+      <button type="button" id="select-${side}" disabled>Select ${side.toUpperCase()}</button>
     </section>`).join("")}</div>
+    <div id="selection" role="status" tabindex="0"></div>
     <p id="terms"></p>
     <p>USDC estimates include the order fee. Gross payout assumes a winning fill. Actual pricing can change. Gas excluded.</p>
   </section>
@@ -248,6 +250,20 @@ function budget() {
   return input.value !== rejectedBudget && PREDICT_BUDGET_SYNTAX.test(input.value) ? input.value : "";
 }
 
+function selectable() {
+  const round = last?.current, amount = budget();
+  if (!amount || requestedBudget !== amount || !last?.comparison || !round?.referencePriceUsd ||
+      last.entry.status !== "within_window" || stale || paused || failure || document.hidden) return;
+  return { marketId: round.marketId, expiresAt: round.expiresAt, referenceRaw: round.referencePriceUsd.raw,
+    budgetUsdc: last.comparison.budgetUsdc.display };
+}
+for (const side of directions) byId("select-" + side).addEventListener("click", () => {
+  const choice = selectable();
+  if (!choice) return;
+  show("selection","Copy these fixed terms to chat for review. This selection stays on this round. " +
+    JSON.stringify({ ...choice, side: side.toUpperCase() }));
+});
+
 function comparison() {
   const amount = budget();
   const results = amount && requestedBudget === amount ? last?.comparison : null;
@@ -259,6 +275,7 @@ function comparison() {
       (!estimated ? "No estimate at last read · " : stale ? "Stale estimate · " : "Comparing ") + results.budgetUsdc.display + " USDC · No orders" :
     paused || failure ? "Resume updates for this amount." : "Waiting for the next observation…");
   for (const side of directions) {
+    (byId("select-" + side) as HTMLButtonElement).disabled = !selectable();
     const box = byId(side), estimate = results?.[side];
     box.replaceChildren();
     if (estimate?.status === "unavailable") box.textContent = estimate.reason;

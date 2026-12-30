@@ -34,6 +34,12 @@ The pinned account SDK supplies the mainnet registry and the Move type tags for 
 
 The pinned Predict SDK builds creation with `tx.createManager()`, deposit with `tx.deposit(owner, amount, { create })`, and withdrawal with `tx.withdraw(owner, amount)`. The amount is a USDC decimal string. Reconciliation uses the admitted digest and typed `AccountCreated`, `Deposited` and `Withdrawn` events. Withdrawal also requires the reviewed wallet's actual USDC increase. See the [account API](https://docs.sui.io/onchain-finance/deepbook/deepbook-predict-sdk/accounts).
 
+## Direct Predict orders
+
+Use the mainnet Predict registry, `binaryRangeTicks` and the account-specific `quote_mint_exact_cost_for_account` simulation with integer USDC units. `queueTx.assertOrderFeeAtMost`, the account balance and `queueTx.enqueueExactCost` share one owner transaction. The returned record ID goes into `queue::order`. Checked subtraction enforces the balance threshold and a pricing time strictly before the reviewed cutoff.
+
+The original package event types identify withdrawals and queue events across upgrades. Use `GetTransaction` for the submitted digest, checkpoint and placement events. Obtain the within-checkpoint index from the matching `ListTransactions` item before attributing later events. Read queue transactions in checkpoint, transaction and event order. Pass watermark cursors back unchanged. Ledger positions and checkpoint coverage establish progress. Match the account, market, record and filled position. `cost.decodeOrderRange` checks the position and `cost.settledPayout` checks an observed payout against known settlement. A calculation alone cannot establish delivery.
+
 ## Package Versions
 
 - `@modelcontextprotocol/ext-apps`: `2.0.3`

@@ -9,6 +9,8 @@ export const predictDeployment = {
   accountRegistry: account.accountRegistry,
   wrapperKeyType: accountRegistryMoveCalls.AccountWrapperKey.typeTag(keyPackage),
   accountKeyType: accountRegistryMoveCalls.AccountKey.typeTag(keyPackage),
+  positionLotSize: MAINNET_CONFIG.units.positionLotSize,
+  referenceDecimals: Math.log10(MAINNET_CONFIG.units.fixedPointScale),
   quoteCoinType: MAINNET_CONFIG.quoteCoinType,
   quoteCoinDecimals: MAINNET_CONFIG.units.quoteCoinDecimals
 };

@@ -79,7 +79,7 @@ it("withholds a budget proposal when its saved read address is cleared before or
   const { connection } = await f.wallet.approve();
   const clear = await workflowClient(f);
   const propose = (principalRaw: string) => f.call(TOOL_NAMES.settingsCreateLocalSettingsSession, {
-    predictPreparation: { kind: "start", principalRaw, allowanceRaw: "20000" }
+    predictPreparation: { kind: "start", retainedRaw: "0", principalRaw, allowanceRaw: "20000" }
   });
   const cards = () => f.wallet.run(() => f.records.db.prepare("SELECT id FROM live_read_cards ORDER BY id").all());
   const before = cards();
@@ -108,7 +108,7 @@ it.each(["wallet_unavailable", "connection_state_unconfirmed"] as const)(
     const f = await fixture(true, { readPredictExposure });
     const { connection } = await f.wallet.approve();
     const propose = () => f.call(TOOL_NAMES.settingsCreateLocalSettingsSession, {
-      predictPreparation: { kind: "start", principalRaw: "100000000", allowanceRaw: "30000000" }
+      predictPreparation: { kind: "start", retainedRaw: "0", principalRaw: "100000000", allowanceRaw: "30000000" }
     });
     const created = await propose(), snapshot = card(created);
     const reference = created._meta![CARD_METADATA_KEY] as { cardId: string; permission: string };

@@ -1,3 +1,4 @@
+import { orderResultSchema } from "../action/predictOrderHistory.js";
 import { z } from "zod";
 import { suiAddressStringSchema, suiTransactionDigestSchema } from "../suiAddress.js";
 import { suiChainReceiptEvidenceSchema, suiChainReceiptObservationSchema } from "../action/suiChainReceiptEvidence.js";
@@ -113,6 +114,7 @@ export const transactionRequestSchema = z.object({
   signatureVerifiedAt: z.string().datetime().optional(),
   submissionAdmittedAt: z.string().datetime().optional(),
   reason: z.string().optional(),
+  predictOrder: orderResultSchema.optional(),
   execution: transactionExecutionSummarySchema.optional()
 }).strict().superRefine((request, context) => {
   if (request.lastObservation && (["awaiting_signature","stopped","request_failed","completed"].includes(request.requestStatus) ||
@@ -133,6 +135,21 @@ export const transactionRequestSchema = z.object({
   }
 });
 export type TransactionRequest = z.infer<typeof transactionRequestSchema>;
+
+export function canReadReceipt(status: TransactionRequestStatus, explicit: boolean): boolean {
+  return isInitialChainObservation(status) || explicit && status === "outcome_unknown";
+}
+
+// A digest lookup after interruption can establish execution without proving
+// this attempt submitted the order. Only the submitting attempt owns payment.
+export function canObserveOrder(request: TransactionRequest): request is TransactionRequest & { predictOrder: NonNullable<TransactionRequest["predictOrder"]> } {
+  return !!request.predictOrder && !!request.submissionAdmittedAt &&
+    request.execution?.origin === "verified_here" && request.execution.status === "success";
+}
+
+export function canCheckOrderResult(request: TransactionRequest): boolean {
+  return !!request.predictOrder && (canReadReceipt(request.requestStatus, true) || canObserveOrder(request));
+}
 
 export function isRequestWaiting(status: TransactionRequestStatus): boolean {
   return status === "awaiting_signature" || isInitialChainObservation(status);

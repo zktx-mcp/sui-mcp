@@ -1,7 +1,7 @@
 import type { ReviewSession, ReviewState } from "../action/types.js";
 import type { CardRecord, ReceiptDisplay } from "./cardSession.js";
 import { CONNECTION_RECONCILIATION_MESSAGE, walletConnectionEligibility, usableWalletConnection, connectionHasSuiSigningScope, projectWalletConnection, type WalletAvailability, type ConnectionView, type AssetReadAccount, type WalletConnectionPresence } from "./walletConnection.js";
-import { isInitialChainObservation, userStopEffect, SIGN_DISPATCH_DECISION_GRACE_MS, type RequestWorkFacts, type TransactionRequest, type TransactionRequestStatus,
+import { canReadReceipt, userStopEffect, SIGN_DISPATCH_DECISION_GRACE_MS, type RequestWorkFacts, type TransactionRequest, type TransactionRequestStatus,
   type UserStopEffect } from "./transactionRequest.js";
 import type { RequestAuthority } from "./sqliteWalletWorkflowStore.js";
 import type { ReviewEvaluationCandidate } from "./reviewValidity.js";
@@ -51,7 +51,7 @@ export function cardSelectionEffects(record: CardRecord, status: TransactionRequ
     : effect !== "result_observation" ? undefined
     : !observationStopped ? effect
     : !cardObservationStopped(record, observationStopped) ? "card_wait" : undefined;
-  return { stop, lookup: record.scope === "review_manage" && (isInitialChainObservation(status) || status === "outcome_unknown") };
+  return { stop, lookup: record.scope === "review_manage" && canReadReceipt(status, true) };
 }
 export const workflowNextSteps = ["none", "wait", "check_status", "open_settings", "request_disconnect", "request_review"] as const;
 export const SIGNING_SCOPE_MISSING_MESSAGE = "This wallet connection can read the fixed address but did not approve transaction signing (the sui_signTransaction method with account and network change events). Ask in chat for a Disconnect card, connect again approving signing, then ask for a new transaction review.";
@@ -199,6 +199,7 @@ export type WorkflowEligibilityFacts = ConnectionFacts & {
   connection?: ConnectionView | undefined;
   session?: ReviewSession | undefined; request?: TransactionRequest | undefined;
   authority?: RequestAuthority | undefined; busyForAccount: boolean;
+  orderReviewIssue?: string | undefined;
   operation?: WalletConnectionOperation | undefined;
   // Without these facts a held reservation is treated as unproven.
   lookupWork?: LookupWork | undefined;
@@ -206,6 +207,7 @@ export type WorkflowEligibilityFacts = ConnectionFacts & {
   walletReplyReceived?: boolean | undefined;
 };
 export type WorkflowFacts = WorkflowEligibilityFacts & {
+  checkedGameCapacityRaw?: string;
   walletAvailability: WalletAvailability;
   walletObservation?: WalletObservation | undefined;
   hasReviewInput: boolean;
@@ -301,7 +303,7 @@ export function workflowEligibility(facts: WorkflowEligibilityFacts) {
   }
   if (session && inputAvailable && record?.scope === "review" && session.status !== "expired" && Date.parse(session.expiresAt) > at && !session.preparationId) {
     allowedActions.push("cancel");
-    if (walletAvailability.status === "available" && reviewConnection && !session.plans[0]?.reviewModel) {
+    if (!facts.orderReviewIssue && walletAvailability.status === "available" && reviewConnection && !session.plans[0]?.reviewModel) {
       if (!facts.busyForAccount && session.reviewState?.blockedReason !== "below_minimum_order") allowedActions.push("prepare_review");
       if (!facts.busyForAccount && connectionHasSuiSigningScope(reviewConnection, targetAccount!) && session.status === "ready_for_wallet_review" && session.reviewState?.transactionReviewData &&
           (!request || request.reviewRevision !== session.reviewRevision)) allowedActions.push("request_signature");
@@ -348,7 +350,9 @@ export function workflowEligibility(facts: WorkflowEligibilityFacts) {
   const nextRead = readDelays.length ? Math.min(...readDelays) : undefined;
   if (session) {
     nextStep = { kind: "none" };
-    if (!session.plans[0]?.reviewModel && !request) {
+    if (facts.orderReviewIssue) {
+      nextStep = { kind: "request_review", reason: "order_review_unavailable", message: facts.orderReviewIssue };
+    } else if (!session.plans[0]?.reviewModel && !request) {
       if (walletAvailability.status !== "available") nextStep = walletServiceNextStep(walletAvailability.status);
       else if (facts.connectionPresence.unrecorded) nextStep = { kind: "check_status", reason: "connection_state_unconfirmed", message: CONNECTION_RECONCILIATION_MESSAGE };
       else if (facts.pendingOperation) nextStep = { kind: "check_status", reason: "operation_busy", message: "Wait for the current wallet operation and its cleanup to finish, then check this review's status." };

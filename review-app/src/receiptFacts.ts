@@ -1,3 +1,4 @@
+import { orderEnqueueSchema } from "../../src/core/action/predictOrderHistory.js";
 import { fundingReconciliationSchema } from "../../src/core/action/predictFunding.js";
 import { postFundingBalanceSchema } from "../../src/core/action/suiChainReceiptEvidence.js";
 import type {
@@ -75,6 +76,8 @@ export function parseReceipt(value: unknown): PublicChainReceipt | null {
   if (!ptbGraph.ok) {
     return null;
   }
+  const order = orderEnqueueSchema.optional().safeParse(r.orderEnqueue);
+  if (!order.success || order.data && (!effectsStatus.success || order.data.digest !== r.txDigest || order.data.sender !== r.sender || r.funding)) return null;
   const funding = fundingReconciliationSchema.optional().safeParse(r.funding);
   const balance = postFundingBalanceSchema.optional().safeParse(r.postFundingBalance);
   if (!funding.success || !balance.success) return null;
@@ -82,6 +85,7 @@ export function parseReceipt(value: unknown): PublicChainReceipt | null {
   if (balance.data && (!funding.data || balance.data.account !== funding.data.terms.account ||
       balance.data.wrapperId !== funding.data.terms.wrapperId)) return null;
   return {
+    ...(order.data && { orderEnqueue: order.data }),
     ...(funding.data && { funding: funding.data }),
     ...(balance.data && { postFundingBalance: balance.data }),
     txDigest: r.txDigest,

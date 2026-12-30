@@ -1,0 +1,534 @@
+import { Client, InMemoryTransport, type CallToolResult } from "@modelcontextprotocol/client";
+import { McpServer } from "@modelcontextprotocol/server";
+import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
+import { registerActionTools } from "../src/mcp/tools/action/prepareSuiActionReview.js";
+import { join } from "node:path";
+import { registerSessionStatusTools } from "../src/mcp/tools/session/statusTools.js";
+import { registerExecutionResultTools } from "../src/mcp/tools/session/executionResultTools.js";
+import { cardSnapshotSchema, CARD_METADATA_KEY } from "../src/mcp-ui/contracts.js";
+import { randomUUID } from "node:crypto";
+import { expect, it, vi } from "vitest";
+import { bcs } from "@mysten/sui/bcs";
+import { GrpcTypes } from "@mysten/sui/grpc";
+import { normalizeSuiAddress, SUI_TYPE_ARG } from "@mysten/sui/utils";
+import { AccountWrapper, accountEvents, getAccountConfig } from "@mysten/deepbook-v3/account";
+import { MAINNET_CONFIG as cfg, deriveQueueId, delayedExecutionConfigMoveCalls,
+  expiryMarketMoveCalls, queueEvents, POS_INF_TICK } from "@mysten/deepbook-v3/predict";
+import { predictReviewComputer, predictOrderIntent, predictOrderPlan } from "../src/adapters/deepbook/predictFundingReview.js";
+import { verifyPredictOrder } from "../src/adapters/deepbook/predictOrderCommands.js";
+import { validateSupportedAdapterLifecycle } from "../src/adapters/adapterLifecycleValidators.js";
+import { createTransactionObjectOwnershipProducer } from "../src/core/action/transactionObjectOwnershipProducer.js";
+import { createReviewTimeSimulationProducer } from "../src/core/action/reviewTimeSimulationEvidence.js";
+import { minimumWinningQuantity, reviewedOrder } from "../src/core/action/predictOrder.js";
+import { validateBackupBytes } from "../src/core/activity/localDataValidation.js";
+import * as markets from "../src/core/read/deepbookPredict.js";
+import { addressFundingSource } from "../src/core/read/walletBalance.js";
+import { predictAccountIdentity } from "../src/core/read/predictAccountIdentity.js";
+import { observePredictOrder } from "../src/core/read/predictOrderHistory.js";
+import { confirmOrderWindow } from "../src/core/read/predictOrder.js";
+import { GAME_PAGE_SIZE, SqlitePredictPreparations } from "../src/core/session/sqlitePredictPreparations.js";
+import { commitLocalTransactionMaterial } from "../src/core/session/transactionMaterialStore.js";
+import { WalletUserRejectedError } from "../src/core/session/walletConnection.js";
+import { reconcileOrder } from "../src/core/session/predictOrderAccounting.js";
+import type { SettingsView } from "../src/core/session/settingsOperation.js";
+import { settingsWorkflowFixture, confirmSettingsRecords, connectPredictReads } from "./fixtures/settingsWorkflow.js";
+import { deferred, walletWorkflowFixture } from "./fixtures/walletWorkflow.js";
+import { predictFixture } from "./fixtures/predict.js";
+import { BUILD_CHAIN, createDeepbookBuildClient } from "./fixtures/deepbookBuildClient.js";
+import { createSuccessfulReviewTimeSimulationClient } from "./fixtures/reviewTimeSimulation.js";
+import { reviewRenderer } from "../src/mcp-ui/view/review.js";
+import { installCardDocument } from "./fixtures/cardDom.js";
+
+it("requires explicit tolerance and rounds a conditional floor upward in whole lots", () => {
+  expect(minimumWinningQuantity(10_010_000n,123)).toBe(9_890_000n);
+  expect(minimumWinningQuantity(10_010_000n,0)).toBe(10_010_000n);
+  expect(minimumWinningQuantity(10_010_000n,9999)).toBe(10_000n);
+  const intent = { type: "predict_order", preparationId: randomUUID(), revision: 1, marketId: predictFixture().market.id,
+    side: "DOWN", budgetUsdc: "5", referenceRaw: "45000000000000", expiresAt: new Date(120000).toISOString() };
+  expect(predictOrderIntent.safeParse(intent).success).toBe(false);
+  expect(predictOrderIntent.safeParse({ ...intent, slippageBps: 0 }).success).toBe(true);
+});
+
+const { orderDesk, queueRegistry, protocolConfig, oracleRegistry } = cfg.objects;
+const btc = cfg.underlyings.BTC;
+if (!orderDesk || !queueRegistry || !btc || !cfg.packages.predictOrdersV1 || !cfg.packages.predictOrders) {
+  throw Error("Missing mainnet BTC order deployment");
+}
+const queuePrefix = cfg.packages.predictOrdersV1 + "::queue_events::";
+const accountConfig = getAccountConfig("mainnet");
+const marketId = predictFixture().market.id, queueId = deriveQueueId(queueRegistry,marketId);
+const registry = [orderDesk,protocolConfig,oracleRegistry,btc.pythFeed,btc.blockScholesValueStore,
+  btc.blockScholesSviStore,normalizeSuiAddress("0x6"),normalizeSuiAddress("0xacc")];
+const policy = delayedExecutionConfigMoveCalls.DelayedExecutionPolicy.serialize({
+  delay_ms: 800n, stall_timeout_ms: 5000n, stuck_threshold_ms: 1500n, gap_wait_ms: 2000n, pyth_price_buffer_ms: 0n,
+  pyth_channel: 3, svi_max_age_ms: 60000n, mint_capacity: 100n, sell_capacity: 100n, per_account_cap: 5n,
+  order_fee: 20000n, min_sell_quantity: 10000n, settle_refund_batch: 450n, settle_payout_batch: 900n
+}).toBytes();
+const quote = expiryMarketMoveCalls.MintQuote.serialize({ quantity: 10010000n, entry_probability: 490000000n, premium: 4904900n,
+  trading_fee: 80000n, fee_incentive_subsidy: 10000n, builder_fee: 0n, penalty_fee: 0n, inventory_impact_charge: 2000n, all_in_cost: 4976900n }).toBytes();
+
+function event(eventType: string, sender: string, value: Uint8Array) { return { eventType, sender, contents: { value } }; }
+function transaction(digest: string, checkpoint: bigint, sender: string, events: ReturnType<typeof event>[]) {
+  return { digest, checkpoint, transactionIndex: 1n, transaction: { sender },
+    effects: { status: { success: true }, transactionDigest: digest, eventsDigest: "present" }, events: { events } };
+}
+function placement(account: string, digest: string) {
+  const { accountId } = predictAccountIdentity(account);
+  const zero = { magnitude: 0n, is_negative: false };
+  const placed = queueEvents.OrderEnqueued.serialize({ expiry_market_id: marketId, record_id: 7n, account_id: accountId, kind: 2,
+    request: { lower_tick: 45000n, higher_tick: POS_INF_TICK, quantity: 0n, max_premium: 0n, max_cost: 4980000n, min_quantity: 9890000n,
+      max_probability: 0n, min_probability: 0n, min_proceeds: 0n },
+    position: { order_id: 0n, root_id: 0n, opened_at_ms: 0n },
+    timing: { placed_at_ms: 64000n, earliest_price_ms: 64800n, tau_ms: 64800n, deadline_ms: 69800n, cutoff_ms: 105000n, pyth_channel: 3 },
+    vol: { pyth_source_id: 1, bs_spot: 1n, bs_forward: 1n, svi_a: zero, svi_b: 1n, svi_rho: zero, svi_m: zero,
+      svi_sigma: 1n, bs_spot_source_timestamp_ms: 63000n, bs_forward_source_timestamp_ms: 63000n, svi_source_timestamp_ms: 63000n },
+    budget: 4980000n, order_fee: 20000n, cash_need: 0n, subsidy_bound: 0n, builder_code_id: null, referrer_account_id: null,
+    source_record_id: null, market_cash: 0n, required_cash: 0n, waiting_cash_need: 0n, onchain_timestamp_ms: 64000n }).toBytes();
+  const debit = accountEvents.Withdrawn.serialize({ account_id: accountId, coin_type: cfg.quoteCoinType.slice(2), amount: 5000000n, new_balance: 2000000n }).toBytes();
+  return transaction(digest,6n,account,[event(accountConfig.accountPackageId + "::account_events::Withdrawn",account,debit),
+    event(queuePrefix + "OrderEnqueued",account,placed)]);
+}
+
+it.each(["payment","refund","declined","late","settings","revised","balance","fee","unknown","obsolete","interrupted"] as const)(
+  "binds a direct order from reviewed bytes to the recorded game and keeper evidence (%s)", async scenario => {
+  let client: ReturnType<typeof createDeepbookBuildClient>;
+  const f = await walletWorkflowFixture({ confirmOrder: (t,signal) => confirmOrderWindow(client,t,signal),
+    observeOrder: (o,d,signal) => observePredictOrder(client,o,d,signal) });
+  const mcp = new McpServer({ name: "predict-fixture", version: "1" });
+  const host = new Client({ name: "predict-host", version: "1" },
+    { capabilities: { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } });
+  try {
+    const { account } = f, identity = predictAccountIdentity(account), { wrapperId,accountId } = identity;
+    const mutableSharedIds = [marketId, queueId, wrapperId];
+    const shared = [...registry, ...mutableSharedIds];
+    client = createDeepbookBuildClient({ expectedChainIdentifier: BUILD_CHAIN, sharedObjectIds: shared, mutableSharedIds });
+    const { connection } = await f.approve(), connectionId = connection.connectionId;
+    const games = new SqlitePredictPreparations(f.run(() => f.activity.createSettingsWorkflowStore(f.ownerId)).db);
+    const preparationId = randomUUID();
+    const prepare = (change: Parameters<typeof games.confirm>[0]["change"]) =>
+      f.run(() => games.confirm({ ...identity, connectionId, change }, preparationId,f.now()));
+    const prep = prepare({ kind: "start",principalRaw: "100000000", allowanceRaw: "30000000", retainedRaw: "2000000" });
+    const update = () => prepare({ kind: "update", preparationId, revision: 1, allowanceRaw: "20000000" });
+    const { market,gates,sample } = predictFixture();
+    vi.spyOn(markets,"predictMarkets").mockResolvedValue({ current: { ...market,tickSize: 1000000000n },previous: null } as never);
+    vi.spyOn(markets,"readMarketQueue").mockImplementation(async () => ({ ...gates, queueId, refusal: { mint: null },
+      protocol: { ...gates.protocol,noTradeWindowMs: gates.noTrade }, desk: { policy: sample.policy } }) as never);
+    let time = 61000n, checkpoint = 5n, balance = 7000000n;
+    const bag = { id: normalizeSuiAddress("0x98"), size: 0n };
+    const content = AccountWrapper.serialize({ id: wrapperId, account: { account_id: accountId, owner: account, receive_address: wrapperId,
+      balances: bag, settlements: bag, referrer_account_id: null, referrer_receive_address: null } }).toBytes();
+    vi.spyOn(client.ledgerService,"getServiceInfo").mockImplementation(() => ({ response: Promise.resolve({
+      chainId: BUILD_CHAIN, timestamp: { seconds: time/1000n,nanos: 0 }, checkpointHeight: checkpoint }) }) as never);
+    vi.spyOn(client.core,"getObject").mockImplementation(async ({ objectId }) => ({ object: { objectId,
+      type: accountConfig.accountPackageId + "::account::AccountWrapper",owner: { $kind: "Shared" },content } }) as never);
+    vi.spyOn(client.core,"simulateTransaction").mockImplementation(async ({ transaction }) => {
+      if (transaction instanceof Uint8Array) throw Error("Expected read transaction");
+      const calls = transaction.getData().commands.map(c => c.MoveCall?.function);
+      if (calls.length > 2) expect(calls).toEqual(["load_live_pricer","quote_mint_exact_cost_for_account","policy"]);
+      const values = calls.length > 2 ? [new Uint8Array(),quote,policy] : [new Uint8Array(),bcs.u64().serialize(balance).toBytes()];
+      return { $kind: "Transaction",commandResults: values.map(bytes => ({ returnValues: [{ bcs: bytes }] })) } as never;
+    });
+    const materialStore = f.run(() => f.activity.createTransactionMaterialStore());
+    const options = { materialStore, network: "mainnet" as const, chainIdentifier: BUILD_CHAIN, expectedChainIdentifier: BUILD_CHAIN };
+    const ownership = createTransactionObjectOwnershipProducer({ ...options, fundingSource: addressFundingSource(client), objectSource: { async getObject({ objectId }) {
+      return { object: { objectId,digest: "7".repeat(44),version: "1",owner: shared.includes(objectId) ? { $kind: "Shared",Shared:{initialSharedVersion:"1"} }
+        : { $kind: "AddressOwner", AddressOwner: account }, type: shared.includes(objectId) ? "0x2::clock::Clock" : "0x2::coin::Coin<" + SUI_TYPE_ARG + ">" } };
+    } } });
+    const source = createSuccessfulReviewTimeSimulationClient(account,{ balanceChanges: [{ address: account,coinType: SUI_TYPE_ARG,amount: "-130" }] });
+    f.computation.adapters = { ...f.computation.adapters, deepbook_predict_order: predictReviewComputer({ clientForRead: () => client,
+      materialStore,ownership,simulate: createReviewTimeSimulationProducer({ ...options,client: source }),
+      game: (a,s) => f.activity.predictGame(a,s) }) };
+    const deps = { sessions:f.sessions, activityStore:f.activity, workflow:f.workflow, logger:f.logger, cards:{store:f.cards} };
+    registerActionTools(mcp,deps);
+    registerExecutionResultTools(mcp,deps);
+    registerSessionStatusTools(mcp,deps);
+    const [transport, peer] = InMemoryTransport.createLinkedPair();
+    await f.run(() => mcp.connect(peer));
+    await host.connect(transport);
+    const intent = predictOrderIntent.parse({ type: "predict_order", preparationId,revision: 1,marketId,
+      side: scenario === "balance" ? "DOWN" : "UP",referenceRaw: String(market.reference),
+      expiresAt: new Date(120000).toISOString(),budgetUsdc: "5",slippageBps: 123 });
+    const packet = await f.run(() => host.callTool({ name:"action_start_review", arguments:{ intent } })) as CallToolResult;
+    expect(packet.isError,JSON.stringify(packet.content)).toBeFalsy();
+    const { data: initial } = packet.structuredContent as { data: { card: unknown; reviewSessionId: string } };
+    const { permission } = packet._meta![CARD_METADATA_KEY] as { permission:string };
+    const open = { snapshot:cardSnapshotSchema.parse(initial.card), permission };
+    if (scenario === "obsolete") {
+      const proposal = { reviewSessionId:initial.reviewSessionId, reviewRevision:0,
+        plans:[{ actionKind:"predict_order",adapterData:{referenceRaw:"45000000000000",budgetRaw:"5000000",slippageBps:123} }] };
+      const units = { canAnswer:expect.arrayContaining([expect.stringContaining("proposed terms only"),
+        expect.stringContaining("billionths of USD per BTC"),expect.stringContaining("millionths of USDC"),
+        expect.stringContaining("basis points")]) };
+      const pending = await f.run(() => host.callTool({ name:"session_get_interaction_status", arguments:{} }));
+      expect(pending.structuredContent).toMatchObject({data:{ pendingReviewSessions:{items:[proposal]},userAnswerUse:units }});
+      for (const name of ["session_get_review_status","session_get_execution_result","session_wait_execution_result"]) {
+        const reply = await f.run(() => host.callTool({name,arguments:{reviewSessionId:initial.reviewSessionId}}));
+        expect(reply.structuredContent).toMatchObject({data:{...proposal,userAnswerUse:units}});
+        expect(reply.structuredContent).not.toHaveProperty("data.reviewState.humanReadableReview");
+        expect(reply.structuredContent).not.toHaveProperty("data.request");
+        expect(reply.structuredContent).not.toHaveProperty("data.orderReviewIssue");
+        expect(reply.structuredContent).not.toHaveProperty("data.userAnswerUse.answerFields",
+          expect.arrayContaining(["reviewState.humanReadableReview.order"]));
+      }
+    }
+    expect((await f.act(open,{ action:"prepare_review",reviewRevision:0,account,connectionId })).error).toBeUndefined();
+    const session = await vi.waitFor(async () => {
+      const value = await f.run(() => f.sessions.getReviewSession(initial.reviewSessionId,f.now));
+      expect(value?.status, JSON.stringify(value?.reviewState)).toBe("ready_for_wallet_review");
+      return value!;
+    });
+    const card = await f.read(open);
+    const contract = session.reviewState!.transactionReviewData!;
+    expect(contract.inputProvenance).not.toHaveProperty("userSelectionSource");
+    expect(contract.sourceReferences.some(row => row.kind === "user_explicit_choice")).toBe(false);
+    expect(contract.slippageOrMinOut).toMatchObject({ policySource:"adapter_policy_from_quote_evidence", maxSlippageSource:"action_request" });
+    const t = reviewedOrder(session.reviewState)!;
+    expect(t).toMatchObject({ minQuantityRaw:"9890000",maxCostRaw:"4980000",feeRaw:"20000",balanceRaw:"7000000" });
+    const artifacts = f.run(() => f.activity.createPrivateReviewArtifactStore().get(session.id))!;
+    const material = await f.run(() => commitLocalTransactionMaterial(materialStore,artifacts.transactionMaterial!,f.now()));
+    const data = material.transactionData;
+    expect(data.commands.map(c => c.MoveCall?.function)).toEqual(["policy","order_fee","checked_sub","destroy_some","load_account",
+      "balance","checked_sub","destroy_some","generate_auth","enqueue_exact_cost","order","destroy_some","timing","tau_ms","checked_sub","destroy_some"]);
+    expect(data.commands[9]?.MoveCall?.package).toBe(cfg.packages.predictOrders);
+    expect(data.commands[8]?.MoveCall?.package).toBe(accountConfig.accountPackageIdLatest);
+    expect(data.commands[10]?.MoveCall?.arguments[1]).toMatchObject({ Result:9 });
+    const amount = (command: number, arg: number) => {
+      const ref = data.commands[command]!.MoveCall!.arguments[arg]!;
+      if (ref.$kind !== "Input") throw Error("Expected pure argument");
+      return bcs.u64().parse(Buffer.from(data.inputs[ref.Input]!.Pure!.bytes,"base64"));
+    };
+    expect(data.gasData.owner).toBe(account);
+    expect([amount(2,0),amount(6,1),amount(14,0)]).toEqual(["20000","7000000","104999"]);
+    expect([10,11,12,13].map(i => amount(9,i))).toEqual([
+      ...(intent.side === "UP" ? ["45000",String(POS_INF_TICK)] : ["0","45000"]), "4980000","9890000"]);
+    const changed = structuredClone(data);
+    changed.commands[9]!.MoveCall!.arguments.reverse();
+    expect(() => verifyPredictOrder(changed,t,artifacts.transactionObjectOwnership!)).toThrow();
+    installCardDocument();
+    const view = reviewRenderer.controls(card.snapshot,() => {},undefined);
+    expect(view.node.textContent).toContain("9.89 USDC");
+    view.dispose?.();
+    const input = { action:"request_signature",account,connectionId,reviewRevision:session.reviewRevision,clientClickAt:f.now().toISOString() };
+    const request = () => f.run(() => f.records.currentRequest(session.id))!;
+    const ledger = (p=prep) => f.run(() => games.ledger(p));
+    if (scenario === "obsolete") {
+      const status = () => f.run(() => host.callTool({ name:"session_get_review_status", arguments:{ reviewSessionId:session.id } }));
+      const ready = await status();
+      expect(ready.structuredContent).toMatchObject({ data:{ reviewState:{ humanReadableReview:{ order:{ selection:{
+        referenceRaw:"45000000000000",budgetRaw:"5000000",slippageBps:123 } } } },
+        userAnswerUse:{canAnswer:expect.arrayContaining([expect.stringContaining("billionths of USD"),
+          expect.stringContaining("millionths of USDC"),expect.stringContaining("basis points"),
+          expect.stringContaining("preparations[].ledger.capacityRaw")])} } });
+      expect(card.snapshot.data).toMatchObject({ allowedActions:expect.arrayContaining(["request_signature"]),
+        orderApprovalRemainingMs:Date.parse(t.approvalDeadline) - f.now().getTime() });
+      update();
+      const stale = await f.read(card);
+      expect(stale.snapshot.data).toMatchObject({ allowedActions:["cancel"],nextStep:{ kind:"request_review",
+        message:expect.stringContaining("current game settings") } });
+      expect(stale.snapshot.data).not.toHaveProperty("orderApprovalRemainingMs");
+      expect(stale.snapshot.data).not.toHaveProperty("checkedGameCapacityRaw");
+      const staleView = reviewRenderer.controls(stale.snapshot,() => {},undefined);
+      expect(staleView.node.textContent).toContain("Order unavailable");
+      expect(staleView.node.textContent).not.toContain("Request wallet approval");
+      staleView.dispose?.();
+      expect((await status()).structuredContent).toMatchObject({ data:{orderReviewIssue:expect.stringContaining("new review")} });
+      expect((await f.act(card,input)).error).toBeDefined();
+      expect(f.sign).not.toHaveBeenCalled();
+      expect(ledger().orders).toHaveLength(0);
+      return;
+    }
+    if (scenario === "settings") {
+      const settings = await settingsWorkflowFixture({ existingWallet:f });
+      const waiting = deferred<void>();
+      try {
+        const pending = await f.prepare(connectionId,predictOrderPlan(intent,f.now()));
+        const end = await settings.create({ predictPreparation:{ kind:"end",preparationId,revision:1 } });
+        const sign = f.sign.getMockImplementation()!;
+        f.sign.mockImplementationOnce(async arg => { await waiting.promise; return sign(arg); });
+        expect((await f.act(card,input)).error).toBeUndefined();
+        await vi.waitFor(() => expect(f.sign).toHaveBeenCalledOnce());
+        expect(ledger().outstandingRiskRaw).toBe("5000000");
+        expect((await settings.act(end,{ action:"settings_confirm_predict_preparation",
+          operationId:(end.snapshot.data as SettingsView).operationId })).error).toBeUndefined();
+        expect(request().requestStatus).toBe("stopped");
+        expect((await f.read(pending.card)).snapshot.data).toMatchObject({allowedActions:["cancel"],
+          nextStep:{reason:"order_review_unavailable"} });
+        expect(ledger().outstandingRiskRaw).toBe("0");
+        waiting.resolve();
+        await vi.waitFor(() => expect(f.run(() => f.records.authority(request().attemptId)?.sdk_pending)).toBe(0));
+        expect(f.submit).not.toHaveBeenCalled();
+      } finally { waiting.resolve(); await settings.close(); }
+      return;
+    }
+    if (scenario === "declined") f.sign.mockImplementationOnce(async arg => {
+      arg.timing?.("signingRequestedAt", f.now().toISOString());
+      f.advance(200);
+      arg.timing?.("walletRespondedAt", f.now().toISOString());
+      throw new WalletUserRejectedError();
+    });
+    if (scenario === "late" || scenario === "revised" || scenario === "balance" || scenario === "fee") {
+      const sign = f.sign.getMockImplementation()!;
+      f.sign.mockImplementationOnce(async arg => {
+        const result = await sign(arg);
+        if (scenario === "late") f.advance(43201);
+        if (scenario === "revised") update();
+        if (scenario === "balance") balance--;
+        if (scenario === "fee") sample.policy!.orderFee++;
+        return result;
+      });
+    }
+    const chainResult = await source.core.simulateTransaction({ transaction: material.transactionBytes,checksEnabled:true,
+      include: { transaction:true,effects:true,balanceChanges:true,objectTypes:true } });
+    if (scenario === "interrupted") {
+      const waiting = deferred<never>();
+      f.sign.mockImplementationOnce(() => waiting.promise);
+      expect((await f.act(card,input)).error).toBeUndefined();
+      await vi.waitFor(() => expect(f.sign).toHaveBeenCalledOnce());
+      const { attemptId } = request();
+      f.workflow.stop();
+      waiting.reject(new WalletUserRejectedError());
+      const next = await walletWorkflowFixture({ databasePath:join(f.directory,"activity.sqlite"), ownerId:"recovered-order" });
+      try {
+        const history = () => next.run(() => next.activity.listPredictPreparations(account,{preparationId}));
+        expect(history()).toMatchObject([{ledger:{outstandingRiskRaw:"0",orders:[{attemptId,canCheckResult:true,
+          requestStatus:"outcome_unknown",order:{status:"not_submitted"}}]}}]);
+        const restored = await settingsWorkflowFixture();
+        try {
+          await confirmSettingsRecords(restored,next.run(() => next.localData.exportLocalDataSync()));
+          const w = restored.wallet;
+          expect(w.run(() => w.activity.listPredictPreparations(account,{preparationId}))).toMatchObject([
+            {ledger:{orders:[{attemptId,canCheckResult:false,requestStatus:"outcome_unknown"}]}}]);
+        } finally { await restored.close(); }
+        next.chainRead.mockResolvedValue(chainResult);
+        const check = await next.run(() => next.workflow.readReview(session.id,{kind:"explicit_result",attemptId}));
+        expect(check?.request).toMatchObject({requestStatus:"completed",execution:{origin:"verified_here",status:"success"},
+          predictOrder:{status:"not_submitted",payoutRaw:null}});
+        expect(check?.orderCheck).toBeUndefined();
+        expect(history()).toMatchObject([{ledger:{confirmedNetRaw:"0",orders:[{attemptId,canCheckResult:false,executionOrigin:"verified_here"}]}}]);
+        expect(f.submit).not.toHaveBeenCalled();
+        expect(next.submit).not.toHaveBeenCalled();
+      } finally { next.close(); }
+      return;
+    }
+    const otherSide = scenario === "payment"
+      ? await f.prepare(connectionId,predictOrderPlan({ ...intent, side:"DOWN" },f.now())) : undefined;
+    f.chainRead.mockResolvedValue(chainResult);
+    if (scenario === "unknown") f.chainRead.mockRejectedValueOnce(Object.assign(Error("Unavailable"),{code:"PERMISSION_DENIED"}));
+    f.submit.mockRejectedValueOnce(Error("Lost response"));
+    expect((await f.act(card,input)).error).toBeUndefined();
+    await vi.waitFor(() => expect(request().requestStatus).not.toBe("awaiting_signature"));
+    await f.act(card,input);
+    expect(f.sign).toHaveBeenCalledTimes(1);
+    if (!["payment","refund","unknown"].includes(scenario)) {
+      if (scenario === "declined") expect(request().predictOrder?.evidence).toMatchObject({
+        clientClickAt:input.clientClickAt, signingRequestedAt:input.clientClickAt, walletRespondedAt:f.now().toISOString() });
+      expect(f.submit).not.toHaveBeenCalled();
+      expect(request().submissionAdmittedAt).toBeUndefined();
+      expect(ledger().outstandingRiskRaw).toBe("0");
+      return;
+    }
+    await vi.waitFor(() => expect(request().requestStatus).toBe(scenario === "unknown" ? "outcome_unknown" : "completed"));
+    expect(f.submit).toHaveBeenCalledTimes(1);
+    if (otherSide) {
+      const second = reviewRenderer.controls(otherSide.card.snapshot,() => {},undefined);
+      try {
+        const refreshed = await f.read(otherSide.card);
+        expect(refreshed.snapshot.data).toMatchObject({ allowedActions:expect.arrayContaining(["request_signature"]),
+          checkedGameCapacityRaw:"25000000",review:{reviewRevision:otherSide.session.reviewRevision,
+            state:{humanReadableReview:{order:{capacityRaw:"30000000"}}}} });
+        expect(second.update?.(refreshed.snapshot,{automaticPaused:false})).toBe(true);
+        expect(second.node.textContent).toContain("Game loss capacity at review30 USDC");
+        expect(second.node.textContent).toContain("Game loss capacity at last check25 USDC");
+        expect(second.node.textContent).not.toContain("Current estimates");
+      } finally { second.dispose?.(); }
+    }
+    if (scenario === "refund") {
+      const duplicate = await f.prepare(connectionId,predictOrderPlan(intent,f.now()));
+      expect(duplicate.card.snapshot.data).toMatchObject({ allowedActions:["cancel"], nextStep:{message:expect.stringContaining("earlier request")} });
+      expect((await f.act(duplicate.card,{ ...input,reviewRevision:duplicate.session.reviewRevision })).error).toBeDefined();
+      expect(f.sign).toHaveBeenCalledTimes(1);
+      expect(ledger().orders).toHaveLength(1);
+    }
+    const next = update();
+    expect(ledger(next)).toMatchObject({ capacityRaw:"15000000",outstandingRiskRaw:"5000000" });
+    expect(f.run(() => games.game(account,t.selection))).toBeUndefined();
+    const { transactionDigest: digest, attemptId } = request();
+    let otherAttempt: string | undefined;
+    if (scenario === "refund") {
+      const otherGame = randomUUID();
+      f.run(() => games.confirm({ ...identity, connectionId, change:{kind:"start",principalRaw:"10000000",
+        allowanceRaw:"5000000",retainedRaw:"1000000"} },otherGame,f.now()));
+      const second = await f.prepare(connectionId,predictOrderPlan({ ...intent,preparationId:otherGame },f.now()));
+      const privateReview = f.run(() => f.activity.createPrivateReviewArtifactStore().get(second.session.id))!;
+      const signedMaterial = await f.run(() => commitLocalTransactionMaterial(materialStore,privateReview.transactionMaterial!,f.now()));
+      f.chainRead.mockResolvedValue(await source.core.simulateTransaction({ transaction:signedMaterial.transactionBytes,checksEnabled:true,
+        include:{ transaction:true,effects:true,balanceChanges:true,objectTypes:true } }));
+      expect((await f.act(second.card,{...input,reviewRevision:second.session.reviewRevision})).error).toBeUndefined();
+      const secondRequest = () => f.run(() => f.records.currentRequest(second.session.id))!;
+      await vi.waitFor(() => expect(secondRequest().requestStatus).toBe("completed"));
+      expect(secondRequest().transactionDigest).not.toBe(digest);
+      otherAttempt = secondRequest().attemptId;
+    }
+    const placementTx = placement(account,digest);
+    const keeper = normalizeSuiAddress("0x91");
+    const base = { account_id: accountId,expiry_market_id: marketId,record_id:7n,onchain_timestamp_ms:65000n };
+    const cash = { market_cash:1n,required_cash:1n,waiting_cash_need:0n,sender:keeper,kind:2 };
+    const parked = event(queuePrefix+"RecordFundsParked",keeper,queueEvents.RecordFundsParked.serialize({
+      ...base, receive_address:wrapperId,amount:4980000n }).toBytes());
+    const refund = event(queuePrefix+"QueuedOrderRefunded",keeper,queueEvents.QueuedOrderRefunded.serialize({
+      ...base,...cash,reason:1,escrow_returned:4980000n,order_fee_returned:0n,subsidy_returned:0n,position_returned:false }).toBytes());
+    // 1,000 lots at 10,000 units, with the reviewed UP range packed into the Move order ID.
+    const positionId = (1000n << 100n) | (45000n << 70n) | (POS_INF_TICK << 40n) | 99n;
+    const fill = event(queuePrefix+"QueuedOrderFilled",keeper,queueEvents.QueuedOrderFilled.serialize({ ...base,...cash,quantity:10000000n,
+      amount:4970000n,trading_fee:70000n,builder_fee:0n,referral_fee:0n,order_fee:20000n,subsidy_used:0n,inventory_impact:0n,
+      tau_ms:64800n,tick_ms:64800n,position:{order_id:positionId,root_id:positionId,opened_at_ms:64800n} }).toBytes());
+    const paid = { ...base,order_id:positionId,payout:10000000n,onchain_timestamp_ms:121000n };
+    const skip = event(queuePrefix+"OpenRecordPayoutSkipped",keeper,queueEvents.OpenRecordPayoutSkipped.serialize(paid).toBytes());
+    const settle = event(queuePrefix+"OpenRecordSettled",keeper,queueEvents.OpenRecordSettled.serialize(paid).toBytes());
+    const claim = event(queuePrefix+"RecordFundsClaimed",keeper,queueEvents.RecordFundsClaimed.serialize({
+      ...base,receive_address:wrapperId,amount:4980000n }).toBytes());
+    // A lookalike before placement must be ignored. The first keeper can be later in the same checkpoint.
+    const transactions = [{ ...transaction("4".repeat(44),6n,keeper,[refund]),transactionIndex:0n },placementTx,
+      { ...transaction("2".repeat(44),6n,keeper,scenario === "refund" ? [parked,refund] : [fill]),transactionIndex:2n },
+      ...(scenario === "refund" ? [] : [transaction("5".repeat(44),7n,keeper,[skip])]),
+      transaction("3".repeat(44),8n,keeper,scenario === "refund" ? [claim] : [settle])];
+    const { transactionIndex, ...receipt } = placementTx;
+    const get = vi.spyOn(client.ledgerService,"getTransaction").mockReturnValue({ response:Promise.resolve({ transaction:receipt }) } as never);
+    let complete = false;
+    const stream = vi.spyOn(client.ledgerService,"listTransactions").mockImplementation(({startCheckpoint,endCheckpoint}) => ({
+      responses: (async function* () {
+        const watermark = { cursor:Uint8Array.of(1),checkpoint:startCheckpoint };
+        for (const tx of [...transactions].reverse()) if (tx.checkpoint >= startCheckpoint! && tx.checkpoint < endCheckpoint!)
+          yield { transaction:tx,watermark };
+        if (complete) yield { end:{ reason:GrpcTypes.QueryEndReason.CHECKPOINT_BOUND },watermark };
+      })()
+    }) as never);
+    const callResult = (id: string) => f.run(() => host.callTool({ name:"session_get_execution_result",
+      arguments:{ reviewSessionId:session.id,attemptId:id } }));
+    expect((await callResult(randomUUID())).isError).toBe(true);
+    const lookup = async () => {
+      const packet = await callResult(attemptId);
+      expect(packet.isError,JSON.stringify(packet.content)).toBeFalsy();
+      const { data } = packet.structuredContent as { data: { request: ReturnType<typeof request>;
+        orderCheck: import("../src/core/action/predictOrderHistory.js").OrderCheck } };
+      expect(data.request.attemptId).toBe(attemptId);
+      return data;
+    };
+    time = 121000n;
+    checkpoint = 7n;
+    balance = 2000000n;
+    vi.spyOn(markets,"decodePredictMarket").mockReturnValue({ ...market, tickSize:1000000000n,settlement:market.reference + 1n });
+    if (scenario === "unknown") {
+      get.mockReturnValueOnce({ response:Promise.resolve({}) } as never);
+      const missing = await lookup();
+      expect(missing.orderCheck).toMatchObject({ placement:"unavailable",queue:"not_checked",market:"observed" });
+      expect(missing.request.predictOrder).toMatchObject({ status:"enqueue_unconfirmed",won:null,parkedRaw:null });
+    }
+    if (scenario === "unknown") {
+      const missingPosition = { ...transactions[1]!, transactionIndex:undefined };
+      stream.mockImplementationOnce(() => ({responses:(async function* () {
+        const watermark = { cursor:Uint8Array.of(9),checkpoint:6n };
+        yield { transaction:missingPosition,watermark };
+        yield { end:{ reason:GrpcTypes.QueryEndReason.CHECKPOINT_BOUND },watermark };
+      })()}) as never);
+    }
+    const partial = await lookup();
+    expect(get.mock.calls[0]![0].readMask?.paths).not.toContain("transaction_index");
+    expect(partial).toMatchObject({orderCheck:{ queue:"incomplete",placement:"observed",persistence:"saved" },
+      userAnswerUse:{ followUp:{tool:"session_get_execution_result",inputFields:["reviewSessionId","attemptId"]} }});
+    expect(partial.request.predictOrder).toMatchObject({ status:"queued",outcome:"UP",won:null,parkedRaw:null,
+      evidence:{ enqueue:{ recordId:"7" },events:[] } });
+    expect(partial.request.predictOrder?.evidence.enqueue).not.toHaveProperty("transactionIndex");
+    complete = true;
+    const covered = await lookup();
+    expect(covered.orderCheck).toMatchObject({queue:"through_tip",persistence:"saved"});
+    if (scenario === "payment") {
+      const repeated = await lookup();
+      expect(repeated).toMatchObject({ orderCheck:{tip:"observed",placement:"stored",queue:"through_tip",
+        market:"stored",balance:"observed",persistence:"unchanged"},
+        userAnswerUse:{canAnswer:expect.arrayContaining([expect.stringContaining("unchanged can accompany success or failure"),
+          expect.stringContaining("billionths of USD")])} });
+      expect(repeated.request.predictOrder).toEqual(covered.request.predictOrder);
+    }
+    expect(covered.request.predictOrder?.evidence.enqueue?.transactionIndex).toBe(String(transactionIndex));
+    expect(covered.request.predictOrder?.won).toBe(scenario === "refund" ? null : true);
+    expect(request().predictOrder).toMatchObject(scenario === "refund" ? { status:"refunded",parkedRaw:"4980000",retainedFeeRaw:"20000" } :
+      { status:"payment_skipped",outstandingRiskRaw:"4990000",payoutRaw:null });
+    expect(ledger(next).capacityRaw).toBe(scenario === "refund" ? "15000000":"15010000");
+    f.advance(1200000);
+    checkpoint = 8n;
+    if (scenario === "unknown") {
+      vi.spyOn(f.records,"saveOrderObservation").mockImplementationOnce(() => { throw Error("Synthetic write refusal"); });
+      const failed = await lookup();
+      expect(failed.orderCheck).toMatchObject({queue:"through_tip", persistence:"not_saved"});
+      expect(failed.request.predictOrder?.payoutRaw).toBeNull();
+      expect(ledger(next).capacityRaw).toBe("15010000");
+    }
+    if (scenario === "payment") vi.mocked(client.core.simulateTransaction).mockRejectedValueOnce(new DOMException("Late balance","TimeoutError"));
+    const final = await lookup();
+    expect(final.orderCheck).toMatchObject({queue:"through_tip",persistence:"saved",balance:scenario === "payment" ? "unavailable" : "observed"});
+    expect(final?.request?.predictOrder).toMatchObject({ status:scenario === "refund" ? "refunded":"settled",parkedRaw:"0",
+      confirmedNetRaw:scenario === "refund" ? "-20000":"5010000",outstandingRiskRaw:"0" });
+    expect(stream).toHaveBeenCalledTimes(scenario === "unknown" ? 4 : 3);
+    if (scenario === "unknown") {
+      f.refuseReads(/FROM review_requests/i);
+      try {
+        expect(f.run(() => games.game(account,{ ...t.selection, revision:next.revision }))).toMatchObject({ capacityRaw:"25010000" });
+      } finally { f.refuseReads(undefined); }
+      for (let i=0; i<GAME_PAGE_SIZE; i++) f.run(() => games.confirm({ ...identity,connectionId,
+        change:{kind:"start",principalRaw:"1000000",allowanceRaw:"1000000",retainedRaw:"0"} },randomUUID(),f.now()));
+      const page = f.run(() => f.activity.listPredictPreparations(account));
+      expect(page).toHaveLength(GAME_PAGE_SIZE);
+      expect(page.some(row => row.preparationId === preparationId)).toBe(false);
+      const older = f.run(() => f.activity.listPredictPreparations(account,{ gameOffset:GAME_PAGE_SIZE }));
+      expect(older).toMatchObject([{preparationId,ledger:{orders:[{attemptId,executionOrigin:"verified_here",canCheckResult:true}]}}]);
+      expect(f.run(() => f.activity.listPredictPreparations(account,{preparationId}))).toEqual(older);
+    }
+    const evidence = request().predictOrder!.evidence;
+    if (scenario === "payment") {
+      const loss = structuredClone(evidence);
+      loss.settlement!.priceRaw = t.selection.referenceRaw;
+      loss.events = loss.events.filter(event => event.kind !== "OpenRecordPayoutSkipped");
+      const last = loss.events.at(-1)!;
+      if (last.kind !== "OpenRecordSettled") throw Error("Expected payout");
+      last.payoutRaw = "0";
+      expect(reconcileOrder(t,loss,digest,false,true,"success")).toMatchObject({ outcome:"DOWN",won:false,payoutRaw:"0",confirmedNetRaw:"-4990000" });
+    }
+    const archive = f.run(() => f.localData.exportLocalDataSync());
+    const validate = () => validateBackupBytes(Buffer.from(JSON.stringify(archive)),validateSupportedAdapterLifecycle);
+    expect(validate().data.predictPreparations.filter(p => p.preparationId === preparationId).map(p => p.revision)).toEqual([2,1]);
+    expect(f.run(() => games.ledger(next,1))).toMatchObject({orders:[],capacityRaw:scenario === "refund" ? "19980000" : "25010000"});
+    if (otherAttempt) {
+      const other = archive.data.reviewRequests.find(row => row.attempt_id === otherAttempt)!;
+      const duplicate = { ...evidence.enqueue!, digest:other.transaction_digest };
+      delete duplicate.transactionIndex;
+      other.predict_order_json = JSON.stringify({ enqueue:{...duplicate,recordId:"8"},events:[] });
+      expect(validate).not.toThrow();
+      other.predict_order_json = JSON.stringify({ enqueue:duplicate,events:[] });
+      expect(validate).toThrow();
+      other.predict_order_json = JSON.stringify({events:[]});
+    }
+    if (scenario === "payment") {
+      expect(f.run(() => f.records.verifiedOrderEnqueue(digest,account))).toEqual(evidence.enqueue);
+      const restored = await settingsWorkflowFixture();
+      try {
+        await confirmSettingsRecords(restored, archive);
+        const wallet = restored.wallet;
+        expect(wallet.run(() => wallet.records.verifiedOrderEnqueue(digest,account))).toBeUndefined();
+        const detail = await wallet.run(() => wallet.activity.getReviewSessionDetail({reviewSessionId:session.id,account}));
+        expect(detail.requests).toMatchObject([{attemptId,predictOrder:{status:"settled",payoutRaw:"10000000"}}]);
+        const reads = await connectPredictReads(restored);
+        try {
+          const history = await reads.call("read_list_predict_preparations",{historicalAccount:account,preparationId});
+          expect(history.structuredContent).toMatchObject({ data:{
+            userAnswerUse:{ canAnswer:expect.arrayContaining([expect.stringContaining("billionths of USD"),
+              expect.stringContaining("millionths of USDC"),expect.stringContaining("basis points")]) },
+            preparations:[{ historical:true,imported:true,
+            ledger:{ capacityRaw:"25010000",orders:[{ attemptId,executionOrigin:"imported",canCheckResult:false,order:{ status:"settled" } }] } }] } });
+        } finally { await reads.close(); }
+      } finally { await restored.close(); }
+    }
+    archive.data.reviewRequests.find(row => row.attempt_id === attemptId)!.predict_order_json = JSON.stringify({ ...evidence,events:[...evidence.events,evidence.events[0]] });
+    expect(validate).toThrow();
+  } finally { await host.close(); await mcp.close(); f.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); }
+});

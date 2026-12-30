@@ -106,6 +106,11 @@ figcaption { position: absolute; inset: auto 10px 0; padding-block: 7px; font-si
 .sides section > div:not(:empty) { border-top: 1px solid #fff5; margin-top: 10px; padding-top: 10px; }
 .sides b { display: block; font-size: 1rem; }
 .sides section > div > div:nth-child(-n+2) b { font-size: 1.22rem; margin-bottom: 6px; }
+.sides button { padding: 7px 10px; border: 1px solid #fff8; background: #0003; color: white; border-radius: 8px; cursor: pointer; margin-top: 8px; }
+.sides button:disabled { opacity: .55; cursor: default; }
+.sides button:enabled:hover { background: #0006; }
+#selection { overflow-wrap: anywhere; user-select: text; font-size: .9rem; color: #ffe19b; }
+#selection:not(:empty) { margin-bottom: 12px; }
 #terms { color: #ffe19b; margin-bottom: 6px; }
 #notes, #error { color: #ffdfa3; }
 #notes:empty, #error:empty { display: none; }

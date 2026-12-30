@@ -1,4 +1,4 @@
-import { verifyFundingProjection } from "../adapters/deepbook/predictFundingReview.js";
+import { verifyPredictProjection } from "../adapters/deepbook/predictFundingReview.js";
 import { verifyInstalledMinimum } from "../adapters/reviewAdapters.js";
 import { validateSupportedAdapterLifecycle } from "../adapters/adapterLifecycleValidators.js";
 import type { SqliteActivityStore } from "../core/activity/sqliteActivityStore.js";
@@ -17,14 +17,14 @@ export function createRuntimeReviewComposition(options: {
   store: SqliteActivityStore;
   logger: LocalSessionStoreOptions["logger"];
   ownerId?: string | undefined;
-} & Omit<Parameters<typeof createRuntimeReviewDependencies>[0], "materialStore">): {
+} & Omit<Parameters<typeof createRuntimeReviewDependencies>[0], "materialStore" | "game">): {
   sessions: LocalSessionStore;
   computation: ReviewComputationDeps;
 } {
   const { store, logger, ownerId, ...network } = options;
   const materialStore = store.createTransactionMaterialStore();
   const sessions = new LocalSessionStore({
-    verifyFunding: verifyFundingProjection,
+    verifyPredict: verifyPredictProjection,
     verifySwapMinimum: verifyInstalledMinimum,
     activityStore: store,
     transactionMaterialStore: materialStore,
@@ -34,5 +34,5 @@ export function createRuntimeReviewComposition(options: {
     artifacts: store.createPrivateReviewArtifactStore(),
     ...(ownerId === undefined ? {} : { ownerId })
   });
-  return { sessions, computation: createRuntimeReviewDependencies({ ...network, materialStore }) };
+  return { sessions, computation: createRuntimeReviewDependencies({ ...network, materialStore, game: (account, selection) => store.predictGame(account,selection) }) };
 }

@@ -31,7 +31,6 @@ import type { SettingsLocalSaveOutcome } from "./settingsOperation.js";
 // One existing product-session length from physical snapshot readiness.
 export const DOWNLOAD_RETRY_WINDOW_MS = DEFAULT_SESSION_TTL_MS;
 type EndpointChange = { key: "suiGrpcUrl" | "suiGraphqlUrl"; value: string; status: "saved" | "reset" };
-function withoutImportFlag({ imported: _imported, ...record }: ReturnType<SqlitePredictPreparations["list"]>[number]) { return record; }
 
 export class SettingsWorkflow {
   // `startupRunId`: a restart's startup result for the run its reservation
@@ -121,7 +120,7 @@ export class SettingsWorkflow {
       this.records.transaction(() => {
         const proposal = preparations.proposed(target, record.operationId!, this.now());
         const preview = { ...(exposure === undefined ? {} : { exposure }), change: target.change.kind, next: proposal.next,
-          ...(proposal.previous ? { previous: predictPreparationSchema.parse(withoutImportFlag(proposal.previous)) } : {}) };
+          ...(proposal.previous ? { previous: predictPreparationSchema.parse(proposal.previous) } : {}) };
         this.records.create({ ...record, state: { ...record.state, input: { predictTarget: target, preview } } });
       });
       return;
@@ -753,13 +752,15 @@ export class SettingsWorkflow {
         this.records.claimFinal(operation.operationId);
         const now = this.now();
         const next = new SqlitePredictPreparations(this.records.db).confirm(target, operation.operationId, now);
+        if (target.change.kind !== "start") this.options.wallet.stopGameApprovals(next.preparationId, now);
         const budget = predictBudgetDisplay(next);
         this.records.write(operation, { ...operation, phase: "executing", admittedAt: now.toISOString(), acceptedDigest: settingsIdentity(action) },
           card, { ...card, acceptedInput: action, state: { ...card.state, state: "running", revision: card.state.revision + 1 } });
         this.records.finish(operation.operationId, { outcome: "completed", recordedAt: now.toISOString(),
-          message: `Game preparation ${next.preparationId} ${next.status === "ended" ? "ended" : "saved"}. Starting principal ${budget.startingPrincipalUsdc} USDC. Allowed loss ${budget.allowedLossUsdc} USDC. Remaining baseline ${budget.remainingBaselineUsdc} USDC.`,
+          message: `Game preparation ${next.preparationId} ${next.status === "ended" ? "ended" : "saved"}. Starting principal ${budget.startingPrincipalUsdc} USDC. Allowed loss ${budget.allowedLossUsdc} USDC. Remaining baseline ${budget.remainingBaselineUsdc} USDC. Retain ${budget.retainedUsdc} USDC in the Predict account on each order.`,
           details: next });
       });
+      this.options.wallet.cancelStaleSignatureDispatches();
       return;
     }
     if (action.action === "settings_download_backup") {

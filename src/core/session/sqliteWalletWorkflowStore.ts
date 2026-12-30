@@ -1,3 +1,8 @@
+import type { OrderEvidence } from "../action/predictOrderHistory.js";
+import { reconcileOrder } from "./predictOrderAccounting.js";
+import { verifiedTransactionMinimum } from "./sessionStore.js";
+import { reviewedOrder, orderSelectionSchema, PREDICT_ORDER } from "../action/predictOrder.js";
+import { SqlitePredictPreparations } from "./sqlitePredictPreparations.js";
 import { walletCardResult, reviewCardResult, endedCardMessage, type WalletPendingWork } from "./cardResult.js";
 import { publicExecutionDetails, storedExecutionDetails } from "../read/readCardResult.js";
 import { readStoredWalletConnectionOperation } from "./sqliteWalletConnectionOperation.js";
@@ -7,7 +12,7 @@ import { type WalletSnapshot, type WalletRun } from "./walletRuntime.js";
 import { withRpcDeadline } from "../suiEndpoint.js";
 import { materialStillMatches, type ValidatedReviewMaterial } from "./reviewValidity.js";
 import { interruptedReviewStatus } from "./reviewTransitions.js";
-import type { InternalSessionStatus } from "../action/types.js";
+import type { InternalSessionStatus, ReviewSession } from "../action/types.js";
 import type { LocalTransactionMaterialStore } from "./transactionMaterialStore.js";
 import { SqliteSessionRecordStore, SqlitePrivateReviewArtifactStore } from "./sqliteSessionStore.js";
 import { accountBusyConsumed, approvalRevocable as approvalRevocableAt, cardSelectionEffects, fixedReviewTarget, workflowEligibility, walletActionDecision, type ConnectionFacts, type ReviewReadTarget, type WorkflowEvaluationInput, type EvaluatedWorkflowState, type WorkflowAction, type LookupWork, type CardStopEffect, type ApprovalEndCause } from "./workflowState.js";
@@ -25,7 +30,7 @@ import { SqliteCardRecordStore } from "./sqliteCardStore.js";
 import { receiptDisplaySchema, type CardRecord, type ReceiptDisplay } from "./cardSession.js";
 import { isManagedConnectedWallet, usableWalletConnection, connectionHasSuiSigningScope, walletConnectionEligibility, walletConnectionSchema, walletRecoveryImpactSchema, SUI_MAINNET_WALLET_CHAIN,
   type WalletConnection, type WalletConnectionRecord, type WalletSession, type WalletConnectionPresence, type WalletRecoveryImpact } from "./walletConnection.js";
-import { SIGNATURE_WAIT_MS, SIGN_DISPATCH_DECISION_GRACE_MS, CHAIN_RECEIPT_LOOKUP_MAX_AGE_MS, INITIAL_CHAIN_OBSERVATION_STATUSES, isInitialChainObservation,
+import { SIGNATURE_WAIT_MS, SIGN_DISPATCH_DECISION_GRACE_MS, CHAIN_RECEIPT_LOOKUP_MAX_AGE_MS, INITIAL_CHAIN_OBSERVATION_STATUSES, isInitialChainObservation, canReadReceipt, canObserveOrder,
   userStopEffect, receiptObservationMessages, type ReceiptObservationKind, storedTransactionExecutionSchema, canTransitionRequest, type TransactionRequest,
   type TransactionRequestStatus, type StoredTransactionExecution, type LookupFailureReason, lookupFailureMessages } from "./transactionRequest.js";
 
@@ -109,13 +114,14 @@ type ReviewRow = { id: string; status: InternalSessionStatus; account: string | 
   review_revision: number; preparation_id: string | null; preparation_error: string | null;
   current_attempt_id: string | null; wallet_connection_id: string | null; wallet_grant_revision: number | null; review_state_json: string | null };
 const interruptionReasons = {
+  game_changed: "The game settings changed before submission. Nothing was submitted.",
   user_stop: "User stopped waiting before submission.",
   wallet_change: "The wallet connection changed or became unavailable before submission. Nothing was submitted.",
   disconnect_requested: "Wallet disconnection was requested before submission. Nothing was submitted.",
   wallet_service_restarted: "The wallet service was restarted before submission. Nothing was submitted.",
   wallet_service_lost: "The wallet service stopped before submission. Nothing was submitted."
 } as const;
-type RequestInterruptionCause = keyof typeof interruptionReasons;
+type RequestInterruptionCause = Exclude<keyof typeof interruptionReasons, "game_changed">;
 // Owner recovery states only the stage the stored request had reached: an
 // admitted submission, a stored signature verification without submission,
 // or neither. It never infers that a vanished in-memory reply was pending.
@@ -632,13 +638,20 @@ export class SqliteWalletWorkflowStore {
       WHERE r.transaction_digest=? AND w.address=? AND a.owner_id=?`).all(digest, sender, this.ownerId) as { attempt_id: string }[];
     return attempts.map(row => this.requestReview(row.attempt_id));
   }
+  verifiedOrderEnqueue(digest: string, sender: string) {
+    const row = this.db.prepare(`SELECT r.attempt_id FROM review_requests r JOIN review_executions e ON e.attempt_id=r.attempt_id
+      WHERE r.transaction_digest=? AND r.submission_admitted_at IS NOT NULL AND r.predict_order_json IS NOT NULL
+      AND e.origin='verified_here'`).get(digest) as { attempt_id: string } | undefined;
+    const request = row && this.request(row.attempt_id);
+    return request?.account === sender ? request.predictOrder?.evidence.enqueue : undefined;
+  }
   reviewedFunding(digest: string, sender: string) {
     const terms = this.currentReceiptReviews(digest, sender).map(state => state?.humanReadableReview)
       .map(review => review?.kind === "predict_funding_review" ? review.funding : undefined);
     return terms.every(value => isDeepStrictEqual(value, terms[0])) ? terms[0] : undefined;
   }
   reviewedOutputGuard(digest: string, sender: string) {
-    const guards = this.currentReceiptReviews(digest, sender).map(state => state?.transactionReviewData?.slippageOrMinOut.enforcement);
+    const guards = this.currentReceiptReviews(digest, sender).map(state => reviewedOrder(state) ? undefined : state?.transactionReviewData?.slippageOrMinOut.enforcement);
     const guard = guards[0];
     return guard?.transactionDigest === digest && guards.every(item => isDeepStrictEqual(guard, item)) ? guard : undefined;
   }
@@ -650,6 +663,30 @@ export class SqliteWalletWorkflowStore {
   authority(id: string): RequestAuthority | undefined {
     return this.db.prepare("SELECT * FROM live_request_authority WHERE attempt_id=?").get(id) as RequestAuthority | undefined;
   }
+  recordSigningTime(attemptId: string, runId: string, field: "signingRequestedAt" | "walletRespondedAt", at: string) {
+    this.db.transaction(() => {
+      const auth = this.authority(attemptId);
+      if (auth?.owner_id !== this.ownerId || auth.run_id !== runId || auth.sdk_pending !== 1) return;
+      const order = this.request(attemptId)?.predictOrder;
+      if (!order || order.evidence[field] || field === "walletRespondedAt" && !order.evidence.signingRequestedAt) return;
+      this.db.prepare("UPDATE review_requests SET predict_order_json=? WHERE attempt_id=?")
+        .run(JSON.stringify({ ...order.evidence,[field]: at }),attemptId);
+    }).immediate();
+  }
+
+  saveOrderObservation(request: TransactionRequest, evidence: OrderEvidence) {
+    return this.db.transaction((): "saved" | "unchanged" | "not_saved" => {
+      const current = this.request(request.attemptId);
+      if (!current || !canObserveOrder(current) || !isDeepStrictEqual(request,current)) return "not_saved";
+      if (isDeepStrictEqual(current.predictOrder.evidence,evidence)) return "unchanged";
+      const result = reconcileOrder(current.predictOrder.terms,evidence,current.transactionDigest,false,true,"success");
+      this.db.prepare("UPDATE review_requests SET predict_order_json=? WHERE attempt_id=?")
+        .run(JSON.stringify(result.evidence),current.attemptId);
+      new SqlitePredictPreparations(this.db).apply(result,current.predictOrder);
+      return "saved";
+    }).immediate();
+  }
+
   recordPostFundingBalance(id: string, digest: string,
     balance: NonNullable<import("../action/suiChainReceiptEvidence.js").SuiChainReceiptObservation["postFundingBalance"]>) {
     this.db.transaction(() => {
@@ -684,6 +721,35 @@ export class SqliteWalletWorkflowStore {
         Date.parse(current.state.expiresAt) <= now.getTime()) throw new WorkflowConflict("This card input is no longer available.");
     return current;
   }
+  // Both projections and input admission call this inside their SQLite decision.
+  // An admitted order already reserved its budget and uses signingAuthority instead.
+  reviewInputFacts(record: CardRecord | undefined, session: ReviewSession | undefined, request: TransactionRequest | undefined, now: Date): Pick<EvaluatedWorkflowState, "busyForAccount" | "orderReviewIssue" | "checkedGameCapacityRaw"> {
+    if (!session) return { busyForAccount: false };
+    const account = fixedReviewTarget(session, record?.state.input)?.account;
+    if (!account || !accountBusyConsumed({ record, session, request })) return { busyForAccount: false };
+    const busyForAccount = this.busyForAccount(account, now);
+    const plan = session.plans[0];
+    const order = reviewedOrder(session.reviewState);
+    if ((!order && plan?.adapterId !== PREDICT_ORDER.adapterId) || session.status === "expired" ||
+        record && (record.scope !== "review" || record.state.state !== "ready" || record.acceptedInput !== undefined)) return { busyForAccount };
+    const selection = order?.selection ?? orderSelectionSchema.safeParse(plan?.adapterData).data;
+    const game = selection && new SqlitePredictPreparations(this.db).game(account, selection);
+    if (!game || order && !isDeepStrictEqual(game.preparation, order.preparation)) {
+      return { busyForAccount, orderReviewIssue: "The game or its remaining loss allowance no longer permits this order. Check the current game settings in chat and request a new review." };
+    }
+    if (order) {
+      const digest = session.reviewState?.transactionReviewData?.reviewedTransactionDigest;
+      if (Date.parse(order.approvalDeadline) <= now.getTime()) {
+        return { busyForAccount, orderReviewIssue: "The order approval window ended. Check the selected market in chat and request a new review." };
+      }
+      if (digest && this.db.prepare("SELECT 1 FROM review_requests WHERE transaction_digest=? AND submission_admitted_at IS NOT NULL AND predict_order_json IS NOT NULL").get(digest)) {
+        return { busyForAccount, orderReviewIssue: "This order transaction was already admitted for submission. Check the earlier request in chat." };
+      }
+      return { busyForAccount, checkedGameCapacityRaw: game.capacityRaw };
+    }
+    return { busyForAccount };
+  }
+
   private requireAction(card: CardRecord, action: WorkflowAction, now: Date, lookupWork?: LookupWork) {
     const session = card.state.kind === "review" ? new SqliteSessionRecordStore(this.db).get(String(card.state.input.reviewSessionId)) : undefined;
     const target = session ? this.reviewReadTarget(session.id, card) : undefined;
@@ -691,13 +757,13 @@ export class SqliteWalletWorkflowStore {
     if (card.state.kind === "review" && !session) throw new WorkflowConflict("The saved review is unavailable.");
     // Wallet-dependent commands already passed the workflow availability guard.
     // This store checks DB eligibility; it does not measure SDK health.
-    const connectionFacts = this.readConnectionFacts(now), targetAccount = session ? fixedReviewTarget(session, card.state.input)?.account : undefined;
+    const connectionFacts = this.readConnectionFacts(now);
     const facts = { ...connectionFacts, ownerId: this.ownerId, record: card, session, request,
       authority: request ? this.authority(request.attemptId) : undefined,
       walletAvailability: { status: "available" as const }, lookupWork,
-      busyForAccount: !!targetAccount && accountBusyConsumed({ record: card, session, request }) && this.busyForAccount(targetAccount, now) };
+      ...this.reviewInputFacts(card, session, request, now) };
     const eligibility = workflowEligibility(facts);
-    if (!eligibility.allowedActions.includes(action)) throw new WorkflowConflict("That action is not available right now.");
+    if (!eligibility.allowedActions.includes(action)) throw new WorkflowConflict(facts.orderReviewIssue ?? "That action is not available right now.");
     return eligibility;
   }
   stopFromCard(expected: CardRecord): void {
@@ -819,7 +885,7 @@ export class SqliteWalletWorkflowStore {
           // An automatic lookup is bounded by its window even when the
           // window's status write has not been saved yet.
           !explicit && !!authority.lookup_deadline && Date.parse(authority.lookup_deadline) <= now.getTime() ||
-          !(isInitialChainObservation(request.requestStatus) || explicit && request.requestStatus === "outcome_unknown")) {
+          !canReadReceipt(request.requestStatus, explicit)) {
         // A card is never consumed without the lookup it asked for.
         if (expected) throw new WorkflowConflict("This transaction request does not match the card's current state.");
         return undefined;
@@ -1205,8 +1271,7 @@ export class SqliteWalletWorkflowStore {
     reviewConnection: WalletConnection, walletRunId: string): { request: TransactionRequest; created: boolean } {
     const result = this.db.transaction(() => {
       const now = this.clock();
-      if (material.review.reviewState?.transactionReviewData?.slippageOrMinOut.status === "required_and_verified" &&
-        !material.artifacts.swapQuotePolicy?.enforcement) throw new WorkflowConflict("Refresh the review to verify the transaction minimum.");
+      if (!verifiedTransactionMinimum(material)) throw new WorkflowConflict("Refresh the review to verify the transaction minimum.");
       this.assertWalletInputAllowed();
       // An earlier interruption applies only to the attempts that existed when
       // it was observed: it is resolved before this attempt can exist.
@@ -1243,25 +1308,31 @@ export class SqliteWalletWorkflowStore {
         throw new WorkflowConflict("The account, wallet connection or transaction changed since this review was prepared.");
       }
       if (this.busyForAccount(binding.account, now)) throw new WorkflowConflict("Another wallet request or transaction result for this account is still pending.");
+      const order = reviewedOrder(material.review.reviewState);
+      if (!isDeepStrictEqual(order, reviewedOrder(current.reviewState))) {
+        throw new WorkflowConflict("The order terms changed. Request a new review.");
+      }
       this.requireAction(card, "request_signature", now);
       const account = this.db.prepare("SELECT id FROM accounts WHERE chain_id='sui:mainnet' AND address=?").get(binding.account) as { id: number } | undefined;
       if (!account) throw new WorkflowConflict("The reviewed account is unavailable.");
       const id = randomUUID();
       this.db.prepare(`INSERT INTO review_requests
-        (attempt_id,review_session_id,plan_id,review_revision,account_id,transaction_digest,review_state_json,request_status,revision,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,'awaiting_signature',0,?,?)`).run(id, review.id, binding.planId, binding.reviewRevision,
-          account.id, binding.transactionDigest, review.review_state_json, now.toISOString(), now.toISOString());
+        (attempt_id,review_session_id,plan_id,review_revision,account_id,transaction_digest,review_state_json,request_status,revision,created_at,updated_at,predict_order_json)
+        VALUES (?,?,?,?,?,?,?,'awaiting_signature',0,?,?,?)`).run(id, review.id, binding.planId, binding.reviewRevision,
+          account.id, binding.transactionDigest, review.review_state_json, now.toISOString(), now.toISOString(),
+          order ? JSON.stringify({ events: [], clientClickAt: input.clientClickAt }) : null);
       this.db.prepare(`INSERT INTO live_request_authority
         (attempt_id,owner_id,connection_id,grant_revision,can_submit,sdk_pending,submit_pending,lookup_pending,signature_deadline,run_id)
         VALUES (?,?,?,?,1,1,0,0,?,?)`).run(id, this.ownerId, binding.connectionId, binding.grantRevision,
-          new Date(Math.min(now.getTime() + SIGNATURE_WAIT_MS, Date.parse(review.expires_at))).toISOString(), walletRunId);
+          new Date(Math.min(now.getTime() + SIGNATURE_WAIT_MS, Date.parse(review.expires_at), order ? Date.parse(order.approvalDeadline) : Infinity)).toISOString(), walletRunId);
       this.db.prepare(`UPDATE live_review_sessions SET current_attempt_id=?, revision=revision+1, write_contract_version=? WHERE id=?`)
         .run(id, LIVE_REVIEW_SESSION_WRITE_CONTRACT_VERSION, review.id);
       this.db.prepare("UPDATE review_sessions SET current_attempt_id=?, updated_at=? WHERE id=?").run(id, now.toISOString(), review.id);
       this.consume(card, input, id);
-      this.recordRequestEvent(this.request(id)!, "request_admitted", undefined, now);
-
-      return { request: this.request(id)!, created: true };
+      const request = this.request(id)!;
+      if (request.predictOrder) new SqlitePredictPreparations(this.db).apply(request.predictOrder);
+      this.recordRequestEvent(request, "request_admitted", undefined, now);
+      return { request, created: true };
     }).immediate();
     if (result instanceof Error) throw result;
     if (result.created) this.signingStages.set(result.request.attemptId, "before_dispatch");
@@ -1521,6 +1592,7 @@ export class SqliteWalletWorkflowStore {
           next === "submitting" ? recorded.toISOString() : null, id, old.revision);
       if (next !== "awaiting_signature") this.db.prepare("UPDATE live_request_authority SET can_submit=0 WHERE attempt_id=?").run(id);
       const result = this.request(id)!;
+      if (result.predictOrder) new SqlitePredictPreparations(this.db).apply(result.predictOrder,old.predictOrder);
       this.recordRequestEvent(result, options.signatureVerified ? "signature_verified" : next === "completed" ? "chain_result_recorded" : "request_status_changed", old.requestStatus, recorded);
       this.db.prepare("UPDATE review_sessions SET updated_at=? WHERE id=?").run(recorded.toISOString(), old.reviewSessionId);
       this.publish(id, next, options.excludedCardId, options.lookupStorageError, { kind: "status", from: old.requestStatus }, options.closeReason);
@@ -1539,6 +1611,14 @@ export class SqliteWalletWorkflowStore {
   // The same live authority is checked at both external handoffs: the sign
   // command to the wallet and the submission to the chain. No await may
   // separate either decision from its dispatch.
+  stopGameApprovals(preparationId: string, now: Date): void {
+    const rows = this.db.prepare(`SELECT attempt_id FROM review_requests
+      WHERE request_status='awaiting_signature' AND predict_order_json IS NOT NULL
+        AND json_extract(review_state_json,'$.humanReadableReview.order.selection.preparationId')=?`)
+      .all(preparationId) as { attempt_id: string }[];
+    for (const row of rows) this.stopWaiting(row.attempt_id, now, "game_changed");
+  }
+
   private signingAuthority(id: string, now: Date) {
     this.advanceRequestDeadlines(now, id);
     const request = this.request(id), authority = this.authority(id);
@@ -1546,6 +1626,8 @@ export class SqliteWalletWorkflowStore {
         authority.run_id !== (this.runId ?? null) || authority.sdk_pending !== 1 || request.requestStatus !== "awaiting_signature" ||
         this.endedApprovals.has(id) || this.unresolvedEnd(authority) !== undefined || Date.parse(authority.signature_deadline) <= now.getTime() ||
         (this.db.prepare("SELECT wallet_input_blocked FROM settings_control WHERE id=1").get() as { wallet_input_blocked: number }).wallet_input_blocked !== 0) return;
+    const order = request.predictOrder?.terms;
+    if (order && !new SqlitePredictPreparations(this.db).current(order.preparation)) return;
     const connection = this.connection(authority.connection_id);
     if (!this.isUsableConnection(authority.connection_id, now, SUI_MAINNET_WALLET_CHAIN, request.account) ||
         !isManagedConnectedWallet(connection, this.ownerId, !!this.pendingDisconnect(authority.connection_id)) ||
@@ -1743,7 +1825,7 @@ export class SqliteWalletWorkflowStore {
   // `interruption` is the token of the retained mandatory interruption this
   // walk applies (see retainInterruption): an approval it retained is written
   // here as this action's own write, and a refused write fails the action.
-  private stopWaiting(id: string, now: Date, cause: RequestInterruptionCause, excludedCardId?: string, interruption?: symbol): TransactionRequest | undefined {
+  private stopWaiting(id: string, now: Date, cause: keyof typeof interruptionReasons, excludedCardId?: string, interruption?: symbol): TransactionRequest | undefined {
     return this.db.transaction(() => {
       const request = this.request(id), authority = this.authority(id);
       if (!request || !authority || authority.owner_id !== this.ownerId) return request;

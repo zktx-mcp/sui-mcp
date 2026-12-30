@@ -9,7 +9,7 @@ import { errorToolResult, okToolResult } from "../../result.js";
 import { noParamsInputSchema, successOutputSchema } from "../../schemas.js";
 import { activityStoreToolError, sessionStoreToolError } from "../../toolErrors.js";
 import { TOOL_NAMES } from "../../toolNames.js";
-import { interactionStatusUserAnswerUse, reviewStatusUserAnswerUse } from "../../responseGuidance.js";
+import { hasOrderTerms, interactionStatusUserAnswerUse, reviewStatusUserAnswerUse } from "../../responseGuidance.js";
 import { userAnswerUseSchema } from "../read/commonSchemas.js";
 import { isNonSignableReview, isReviewInteractionPending, reviewStatusResponse } from "../../../core/session/status.js";
 import { latest, reviewStatusResponseShape, readCurrentReview } from "./shared.js";
@@ -41,11 +41,12 @@ export function registerSessionStatusTools(server: McpServer, deps: Pick<McpServ
         assetReadAccount: { status: "address_required" as const }, walletAvailability: walletUnavailable("initialization_failed") };
       const connections = deps.workflow?.pendingConnections(true) ?? [];
       const states = await Promise.all((deps.workflow?.pendingReviewIds() ?? deps.sessions.reviewSessionIds()).map((id) => readCurrentReview(deps, id, { kind: "status" })));
-      const reviews = states.flatMap((state) => state && isReviewInteractionPending(state) ? [reviewStatusResponse(state)] : []);
+      const pendingReviewSessions = latest(states.flatMap((state) => state && isReviewInteractionPending(state) ? [reviewStatusResponse(state)] : []));
       return okToolResult({ activeAccount: activeAccountResponse(active), pendingWalletConnections: latest(connections),
-        pendingReviewSessions: latest(reviews), ...context, connection: "connection" in context ? context.connection ?? null : null,
+        pendingReviewSessions, ...context, connection: "connection" in context ? context.connection ?? null : null,
         userAnswerUse: interactionStatusUserAnswerUse("walletObservation" in context && context.walletObservation !== undefined,
-          "connectionReconciliationRequired" in context && !!context.connectionReconciliationRequired) });
+          "connectionReconciliationRequired" in context && !!context.connectionReconciliationRequired,
+          pendingReviewSessions.items.some(hasOrderTerms)) });
     } catch (error) { return sessionStoreToolError(error, deps.logger); }
   });
   server.registerTool(TOOL_NAMES.sessionGetReviewStatus, {
@@ -57,11 +58,11 @@ export function registerSessionStatusTools(server: McpServer, deps: Pick<McpServ
     try {
       const state = await readCurrentReview(deps, reviewSessionId, { kind: "status" });
       if (!state) return errorToolResult({ kind: "session_not_found", details: { reviewSessionId } });
-      const session = state.session;
-      return okToolResult({ ...reviewStatusResponse(state),
+      const session = state.session, review = reviewStatusResponse(state);
+      return okToolResult({ ...review,
         userAnswerUse: reviewStatusUserAnswerUse(!!session.reviewState, !!session.reviewState?.adapterLifecycle,
           session.reviewState?.humanReadableReview?.kind ?? false, !!session.reviewState?.simulation, !!state.connectionReconciliationRequired, !!state.lookupIssue,
-          isNonSignableReview(session), !!state.request && !!state.requestProgress, !!state.request) });
+          isNonSignableReview(session), !!state.request && !!state.requestProgress, !!state.request, review) });
     } catch (error) { return sessionStoreToolError(error, deps.logger); }
   });
 }

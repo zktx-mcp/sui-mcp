@@ -130,7 +130,9 @@ const expiryRenderer: CardRenderer = {
     }
     const form = document.createElement("form"), input = document.createElement("input"), button = document.createElement("button");
     input.value = "selected wallet"; button.dataset.cardAction = "request_signature"; button.textContent = "Request wallet approval";
-    form.append(input, button); return form;
+    const timer = document.createElement("span");
+    timer.className = "review-time-remaining";
+    form.append(input, button, timer); return form;
   }
 };
 const timedReview = (overrides: Record<string, unknown> = {}) => state("review", { data: {
@@ -151,6 +153,24 @@ beforeEach(() => {
 afterEach(async () => {
   for (const app of instances.splice(0)) await app.onteardown?.();
   transport.pending.length = 0; vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals();
+});
+
+it("keeps the original review lifetime visible while the shorter order approval window closes", async () => {
+  const pending = deferred<CallToolResult>();
+  const ready = timedReview({ mode: "review", orderApprovalRemainingMs: 3000, nextStateReadAfterMs: 3000 });
+  const app = host(async () => app.callServerTool.mock.calls.length === 1 ? result(ready) : pending.promise);
+  startCard("review", expiryRenderer);
+  app.ontoolresult!(result(ready, true));
+  await vi.advanceTimersByTimeAsync(0);
+  const remaining = () => root.querySelector(".review-time-remaining")!.textContent;
+  expect(remaining()).toContain("Review expires in 0:20");
+  expect(remaining()).toContain("Order approval window 0:03");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(remaining()).toContain("Review expires in 0:17");
+  expect(remaining()).toContain("Order approval window elapsed");
+  expect(root.querySelectorAll("button")[0]!.disabled).toBe(true);
+  pending.resolve(result(timedReview({ mode: "review", allowedActions: ["cancel"], actionRemainingMs: 17000 })));
+  await vi.waitFor(() => expect(root.textContent).toContain("Update this review"));
 });
 
 it("reads at the server's review expiry, locks input during confirmation and then offers refresh", async () => {
@@ -6147,7 +6167,7 @@ it("presents the existing game funds and grant on a healthy scoped Settings card
   const mcp = await savedWorkflowMcp({ ...f.wallet, cards: f.cards });
   try {
     await f.wallet.approve();
-    const proposal = await mcp.create("settings", { predictPreparation: { kind: "start", principalRaw: "100000000", allowanceRaw: "30000000" } });
+    const proposal = await mcp.create("settings", { predictPreparation: { kind: "start", retainedRaw: "0", principalRaw: "100000000", allowanceRaw: "30000000" } });
     const app = host(req => mcp.call(req));
     startCard("settings", settingsRenderer);
     app.ontoolresult!(proposal);

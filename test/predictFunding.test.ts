@@ -18,7 +18,7 @@ import { ObjectError } from "@mysten/sui/client";
 import { normalizeSuiAddress, SUI_TYPE_ARG } from "@mysten/sui/utils";
 import { predictAccountIdentity } from "../src/core/read/predictAccountIdentity.js";
 import { predictUsdc } from "../src/core/read/predictFunds.js";
-import { predictFundingComputer, predictFundingPlan, verifyFundingProjection } from "../src/adapters/deepbook/predictFundingReview.js";
+import { predictReviewComputer, predictFundingPlan, verifyPredictProjection } from "../src/adapters/deepbook/predictFundingReview.js";
 import { verifySupportedHumanReadableReviewEvidence } from "../src/core/action/humanReadableReviewProjectionVerifier.js";
 import { createTransactionObjectOwnershipProducer } from "../src/core/action/transactionObjectOwnershipProducer.js";
 import { createReviewTimeSimulationProducer } from "../src/core/action/reviewTimeSimulationEvidence.js";
@@ -83,7 +83,7 @@ it.each([
         : { $kind: "AddressOwner", AddressOwner: account }, type: shared.includes(objectId) ? "0x2::clock::Clock" : `0x2::coin::Coin<${coin}>` } };
     } } });
     const simulate = createReviewTimeSimulationProducer({ ...options, client: createSuccessfulReviewTimeSimulationClient(account, { balanceChanges: balances }) });
-    f.computation.adapters = { ...f.computation.adapters, deepbook_predict_funding: predictFundingComputer({ clientForRead: () => client, materialStore, ownership, simulate }) };
+    f.computation.adapters = { ...f.computation.adapters, deepbook_predict_funding: predictReviewComputer({ clientForRead: () => client, materialStore, ownership, simulate }) };
     const { connection } = await f.approve();
     if (scenario === "lost submit reply") {
       await f.run(() => seedReadAddressCleared(f.activity));
@@ -115,7 +115,7 @@ it.each([
     const terms = { ...identity, movement, coinType: predictUsdc, amountRaw: movementRaw };
     expect(artifacts.humanReadableReview?.review).toMatchObject({ funding: terms,
       exposure: { walletUsdc: null, walletGasSui: null, wrapperStatus: create ? "absent" : "existing", availableUsdc: create ? null : { display: "9.000001" } } });
-    const evidence = { ...material, verifyFunding: verifyFundingProjection, planData: plan.adapterData, transactionObjectOwnership: artifacts.transactionObjectOwnership,
+    const evidence = { ...material, verifyPredict: verifyPredictProjection, planData: plan.adapterData, transactionObjectOwnership: artifacts.transactionObjectOwnership,
       evidence: artifacts.humanReadableReview!, now };
     expect(verifySupportedHumanReadableReviewEvidence(evidence).transactionDigest).toBe(session.reviewState!.transactionReviewData?.reviewedTransactionDigest);
     expect(() => verifySupportedHumanReadableReviewEvidence({ ...evidence, planData: { ...plan.adapterData, amountRaw: "2" } })).toThrow();
@@ -234,7 +234,7 @@ it.each(["unavailable", "node rejection", "unclassified", "deadline"] as const)(
     ({ returnValues: [{ bcs: Uint8Array.of(0) }] })) } as never);
   const unused = async (): Promise<never> => { throw Error("Unexpected subsequent review stage"); };
   const waiting = deferred<void>();
-  const compute = predictFundingComputer({ clientForRead: signal => {
+  const compute = predictReviewComputer({ clientForRead: signal => {
     if (cause === "deadline") vi.mocked(client.transactionExecutionService.simulateTransaction).mockImplementation(() => {
       waiting.resolve();
       return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })) as never;

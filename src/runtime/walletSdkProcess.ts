@@ -9,7 +9,7 @@ import { WALLET_CHAINS, comparableGrantScope, type WalletChainId } from "../core
 import { walletCommandSchema, walletEventSchema, type WalletCommand, type WalletEvent, type WalletInit } from "./walletSdkIpc.js";
 
 type Reply = Extract<WalletEvent, { requestId: number }>;
-type Pending = { operationId: string; type: WalletCommand["type"]; resolve(value: Reply): void; reject(error: Error): void;
+type Pending = { timing?: import("../core/session/walletRuntime.js").SigningTiming | undefined; operationId: string; type: WalletCommand["type"]; resolve(value: Reply): void; reject(error: Error): void;
   paired?: boolean; approve?: (session: WalletSession) => void; rejectApproval?: (error: Error) => void };
 type Run = { id: string; child?: ChildProcess; fenced: boolean; serial: number; pending: Map<number, Pending>;
   exit: Promise<void>; didExit: boolean; end(): void; snapshot?: WalletSnapshot; initialized: boolean; sdkReady: boolean;
@@ -138,6 +138,10 @@ export class WalletSdkProcess implements WalletRuntime {
       const error = event.code === "rejected" ? new WalletUserRejectedError() : new Error("The wallet operation could not be confirmed.");
       pending.reject(error); pending.rejectApproval?.(error); return;
     }
+    if (event.type === "sign_timing" && pending.type === "sign") {
+      pending.timing?.(event.field,event.at);
+      return;
+    }
     if (event.type === "not_dispatched" && pending.type === "sign") {
       // The child's own confirmation that it never called the wallet request.
       run.pending.delete(event.requestId); pending.reject(new WalletSignNotDispatchedError(event.reason)); return;
@@ -244,11 +248,11 @@ export class WalletSdkProcess implements WalletRuntime {
     assertCurrent();
     const call = (input: { type: "connect"; chains: WalletChainId[] } | { type: "disconnect" | "check_session"; topic: string } |
       WalletSigningInput & { type: "sign" }, operationId: string,
-      approval?: { approve(session: WalletSession): void; rejectApproval(error: Error): void }): Promise<Reply> => {
+      approval?: { approve(session: WalletSession): void; rejectApproval(error: Error): void }, timing?: Pending["timing"]): Promise<Reply> => {
       assertCurrent();
       const requestId = ++run.serial;
       return new Promise<Reply>((resolve, reject) => {
-        run.pending.set(requestId, { operationId, type: input.type, resolve, reject, ...approval });
+        run.pending.set(requestId, { operationId, type: input.type, resolve, reject, timing, ...approval });
         try { this.send(run, { ...input, packageVersion: SERVER_VERSION, runId: run.id, requestId, operationId }); }
         catch (error) { run.pending.delete(requestId); reject(input.type === "sign" ? new WalletCommandNotSentError(run.id) : error); }
       });
@@ -275,10 +279,10 @@ export class WalletSdkProcess implements WalletRuntime {
         }
         return current;
       },
-      sign: async (input, operationId) => {
+      sign: async (input, operationId, timing) => {
         // A run that is no longer current is refused before any send.
         try { assertCurrent(); } catch { throw new WalletCommandNotSentError(run.id); }
-        const reply = await call({ ...input, type: "sign" }, operationId); assertCurrent();
+        const reply = await call({ ...input, type: "sign" }, operationId, undefined, timing); assertCurrent();
         if (reply.type !== "signed") throw new Error("The wallet signature response is unavailable.");
         if (reply.chainId !== input.chainId || reply.lifecycleRevision !== input.lifecycleRevision || reply.grantRevision !== input.grantRevision) {
           throw new Error("The signed response belongs to a changed wallet grant.");

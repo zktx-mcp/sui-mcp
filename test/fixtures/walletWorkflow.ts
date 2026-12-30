@@ -1,4 +1,4 @@
-import { verifyFundingProjection } from "../../src/adapters/deepbook/predictFundingReview.js";
+import { verifyPredictProjection } from "../../src/adapters/deepbook/predictFundingReview.js";
 import { verifyInstalledMinimum } from "../../src/adapters/reviewAdapters.js";
 import type { GrpcTypes } from "@mysten/sui/grpc";
 import { createFixtureReviewComputation } from "./reviewComputation.js";
@@ -45,6 +45,8 @@ export async function walletWorkflowFixture(options: {
   databasePath?: string;
   ownerId?: string;
   readPostFundingBalance?: NonNullable<ConstructorParameters<typeof WalletWorkflow>[0]["readPostFundingBalance"]>;
+  confirmOrder?: NonNullable<ConstructorParameters<typeof WalletWorkflow>[0]["confirmOrder"]>;
+  observeOrder?: NonNullable<ConstructorParameters<typeof WalletWorkflow>[0]["observeOrder"]>;
   checkPredictWrapper?: (account: string, signal: AbortSignal) => Promise<"absent" | "existing" | "unavailable">;
   quoteSource?: DeepbookSwapReviewQuoteSource;
   existingStore?: SqliteActivityStore;
@@ -88,7 +90,7 @@ export async function walletWorkflowFixture(options: {
   const cardRecords = activity.createCardRecordStore(), records = activity.createWalletWorkflowStore(ownerId, now, () => runtime?.snapshot(), submissionChecks);
   const materialStore = activity.createTransactionMaterialStore();
   const logger = { info() {}, warn() {}, error: vi.fn() };
-  const sessions = new LocalSessionStore({ verifyFunding: verifyFundingProjection, verifySwapMinimum: verifyInstalledMinimum, now, ...(options.eventLog ? { eventLog: options.eventLog } : {}), ownerId, activityStore: activity, transactionMaterialStore: materialStore,
+  const sessions = new LocalSessionStore({ verifyPredict: verifyPredictProjection, verifySwapMinimum: verifyInstalledMinimum, now, ...(options.eventLog ? { eventLog: options.eventLog } : {}), ownerId, activityStore: activity, transactionMaterialStore: materialStore,
     sessions: activity.createSessionRecordStore(), artifacts: activity.createPrivateReviewArtifactStore(),
     logger, validateAdapterLifecycle: validateSupportedAdapterLifecycle });
   // Preserve errors from real preparation/storage for actionable fixture failures.
@@ -145,6 +147,8 @@ export async function walletWorkflowFixture(options: {
   const verifyReceipt = (input: Parameters<typeof verifySuiChainReceipt>[1]) => verifySuiChainReceipt({ client: chain, network: "mainnet", expectedChainIdentifier: chainIdentifier, includeDisplay: options.receiptDetails ?? false }, input);
   runtime = options.createRuntime ? await options.createRuntime(directory, { account }) : new FixtureWalletRuntime(transport);
   const workflow = new WalletWorkflow({ records, sessions, ownerId, runtime, computation,
+    ...(options.confirmOrder ? { confirmOrder: options.confirmOrder } : {}),
+    ...(options.observeOrder ? { observeOrder: options.observeOrder } : {}),
     ...(options.checkPredictWrapper ? { checkPredictWrapper: options.checkPredictWrapper } : {}),
     ...(options.readPostFundingBalance ? { readPostFundingBalance: options.readPostFundingBalance } : {}),
     verifyReceipt,

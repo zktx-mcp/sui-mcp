@@ -123,10 +123,10 @@ export class FixtureWalletRuntime implements WalletRuntime {
       },
       disconnect: async (topic) => { await wait(this.transport!.disconnect(topic)); this.publish(false); },
       checkSession: async (topic) => check(topic),
-      sign: async ({ lifecycleRevision, grantRevision, chainId, ...input }) => {
+      sign: async ({ lifecycleRevision, grantRevision, chainId, ...input }, _operation, timing) => {
         const before = check(input.topic);
         if (before.lifecycleRevision !== lifecycleRevision || before.grantRevisions[chainId] !== grantRevision) throw new Error("Fixture wallet grant changed before dispatch");
-        const result = await wait(this.transport!.sign(input));
+        const result = await wait(this.transport!.sign(timing ? { ...input,timing } : input));
         const after = check(input.topic);
         return { ...result, chainId, lifecycleRevision: after.lifecycleRevision, grantRevision: after.grantRevisions[chainId] };
       }

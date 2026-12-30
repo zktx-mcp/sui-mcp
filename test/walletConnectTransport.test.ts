@@ -34,7 +34,11 @@ it("uses the pinned Sui sign-only RPC with unchanged stored BCS and selected add
   sdk.sessions.set("approved", approved()); sdk.request.mockResolvedValue({ transactionBytes: "AQID", signature: "fixture-signature" });
   const transport = await open();
   try {
-    expect(await transport.sign({ topic: "approved", account, transactionBytesBase64: "AQID" })).toEqual({ transactionBytes: "AQID", signature: "fixture-signature" });
+    const timing = vi.fn();
+    const pending = transport.sign({ topic: "approved", account, transactionBytesBase64: "AQID", timing });
+    expect(timing.mock.calls).toEqual([["signingRequestedAt", expect.any(String)]]);
+    expect(await pending).toEqual({ transactionBytes: "AQID", signature: "fixture-signature" });
+    expect(timing.mock.calls.map(call => call[0])).toEqual(["signingRequestedAt","walletRespondedAt"]);
     expect(sdk.request).toHaveBeenCalledExactlyOnceWith({ topic: "approved", chainId: "sui:mainnet",
       request: { method: "sui_signTransaction", params: { transaction: "AQID", address: account } } });
     expect(sdk.init.mock.calls[0]?.[0]).toMatchObject({ logger: "silent", telemetryEnabled: false, storage: {} });

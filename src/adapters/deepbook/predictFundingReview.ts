@@ -1,12 +1,16 @@
+import { PREDICT_ORDER, orderHumanReview, orderSelectionSchema, type OrderSelection } from "../../core/action/predictOrder.js";
+import type { PredictPreparation } from "../../core/session/predictPreparation.js";
+import { quotePredictOrder } from "../../core/read/predictOrder.js";
+import { buildPredictOrder, verifyPredictOrder } from "./predictOrderCommands.js";
 import { displayPredictUsdc, predictUsdcDecimals } from "../../core/read/predictUnits.js";
 import { buildFailureOutcome } from "./deepbookTransactionMaterialProducer.js";
 import { isDeepStrictEqual } from "node:util";
-import type { VerifyFundingProjection } from "../../core/action/humanReadableReviewProjectionVerifier.js";
+import type { VerifyPredictProjection } from "../../core/action/humanReadableReviewProjectionVerifier.js";
 import { randomUUID } from "node:crypto";
 import { PredictClient } from "@mysten/deepbook-v3/predict";
 import type { SuiGrpcClient } from "@mysten/sui/grpc";
 import { z } from "zod";
-import { fundingHumanReview, requiredWrapperStatus, verifyFundingBalanceChanges, PREDICT_FUNDING, predictFundingLabels, predictFundingTermsSchema } from "../../core/action/predictFunding.js";
+import { fundingHumanReview, requiredWrapperStatus, verifyPredictBalanceChanges, PREDICT_FUNDING, predictFundingLabels, predictFundingTermsSchema } from "../../core/action/predictFunding.js";
 import { createHumanReadableReviewEvidence } from "../../core/action/humanReadableReviewEvidence.js";
 import { producePtbVisualizationArtifact } from "../../core/action/ptbVisualizationProducer.js";
 import { publicTransactionSimulationSummaryFromEvidence, type ReviewTimeSimulationProducer } from "../../core/action/reviewTimeSimulationEvidence.js";
@@ -41,41 +45,62 @@ export function predictFundingPlan(intent: z.infer<typeof predictFundingIntent>,
     createdAt: now.toISOString(), expiresAt: new Date(now.getTime()+DEFAULT_SESSION_TTL_MS).toISOString(), adapterData: { movement, amountRaw: parseDisplayAmountToRaw(amount, predictUsdcDecimals) } };
 }
 
+export const predictOrderIntent = orderSelectionSchema.omit({ budgetRaw: true }).extend({ type: z.literal("predict_order"), budgetUsdc: units });
+export function predictOrderPlan({ type: _, budgetUsdc, ...selection }: z.infer<typeof predictOrderIntent>, now: Date): ActionPlan {
+  return { ...PREDICT_ORDER, id: randomUUID(), title: "Queue BTC " + selection.side + " · 1 minute",
+    summary: "Maximum spend including fees " + budgetUsdc + " USDC. Review the account quote and winning payout floor.",
+    assetFlowPreview: { outgoing: [{ symbol: "USDC", coinType: predictUsdc, amount: budgetUsdc, amountKind: "display_intent" }], expectedIncoming: [] },
+    createdAt: now.toISOString(), expiresAt: new Date(now.getTime()+DEFAULT_SESSION_TTL_MS).toISOString(),
+    adapterData: { ...selection, budgetRaw: parseDisplayAmountToRaw(budgetUsdc,predictUsdcDecimals) } };
+}
+
 const stages = ["account_verified","transaction_material_build_or_verify","digest_commitment","object_ownership","human_readable_review","review_time_simulation"];
 export const PREDICT_FUNDING_STAGE_CATALOG = "deepbook_predict_funding_v1";
-const lifecycle = { ...PREDICT_FUNDING, stageCatalogId: PREDICT_FUNDING_STAGE_CATALOG, completedStages: stages, missingStages: [] };
-export function validatePredictFundingLifecycle(value: AdapterLifecycle) {
+export const PREDICT_ORDER_STAGE_CATALOG = "deepbook_predict_order_v1";
+const fundingLifecycle = { ...PREDICT_FUNDING, stageCatalogId: PREDICT_FUNDING_STAGE_CATALOG, completedStages: stages, missingStages: [] };
+const orderLifecycle = { ...PREDICT_ORDER, stageCatalogId: PREDICT_ORDER_STAGE_CATALOG, completedStages: [...stages,"order_terms_verified"], missingStages: [] };
+export function validatePredictLifecycle(value: AdapterLifecycle) {
+  const lifecycle = value.stageCatalogId === PREDICT_ORDER_STAGE_CATALOG ? orderLifecycle : fundingLifecycle;
   if (value.adapterId !== lifecycle.adapterId || value.actionKind !== lifecycle.actionKind || value.protocol !== lifecycle.protocol ||
-      value.stageCatalogId !== lifecycle.stageCatalogId || value.missingStages.length || value.completedStages.length !== stages.length ||
-      stages.some((s,i) => s !== value.completedStages[i])) throw new Error("Invalid Predict funding review stages.");
+      value.stageCatalogId !== lifecycle.stageCatalogId || value.missingStages.length || value.completedStages.length !== lifecycle.completedStages.length ||
+      lifecycle.completedStages.some((s,i) => s !== value.completedStages[i])) throw new Error("Invalid Predict review stages.");
 }
-export function predictFundingComputer(options: { clientForRead: (signal: AbortSignal) => SuiGrpcClient; materialStore: LocalTransactionMaterialStore;
+export type GameLookup = (account: string, selection: OrderSelection) => { preparation: PredictPreparation; capacityRaw: string };
+export function predictReviewComputer(options: { game?: GameLookup; clientForRead: (signal: AbortSignal) => SuiGrpcClient; materialStore: LocalTransactionMaterialStore;
   ownership: TransactionObjectOwnershipProducer; simulate: ReviewTimeSimulationProducer }): ReviewAdapterEvidenceComputer {
   return async input => {
     const clock = input.clock ?? (() => input.now ?? new Date());
     const now = clock(), { plan, account } = input;
-    const blocked = (reason: BlockedReason, message: string) => ({ result: blockedReviewResult(reason, [failReviewCheck("predict_funding_review", "Funding review", message, "adapter")]) });
+    const lifecycle = options.game ? orderLifecycle : fundingLifecycle;
+    const identity = options.game ? PREDICT_ORDER : PREDICT_FUNDING;
+    const blocked = (reason: BlockedReason, message: string) => ({ result: blockedReviewResult(reason, [failReviewCheck(identity.actionKind + "_review", options.game ? "Order review" : "Funding review", message, "adapter")]) });
     let stored: ReturnType<LocalTransactionMaterialStore["recordTransactionMaterial"]> | undefined;
     let retained = false;
     try {
-      if (plan.adapterId !== PREDICT_FUNDING.adapterId || plan.protocol !== PREDICT_FUNDING.protocol || plan.actionKind !== PREDICT_FUNDING.actionKind) {
-        return blocked("unsupported_action", "A Predict funding request is required.");
+      if (plan.adapterId !== identity.adapterId || plan.protocol !== identity.protocol || plan.actionKind !== identity.actionKind) {
+        return blocked("unsupported_action", "A matching Predict request is required.");
       }
       if (!plan.expiresAt || Date.parse(plan.expiresAt) <= now.getTime()) {
-        return { result: refreshRequiredReviewResult("review_evidence_stale", [failReviewCheck("predict_funding_expired",
-          "Funding review expired", "Request a fresh review of the movement.", "adapter")]) };
+        return { result: refreshRequiredReviewResult("review_evidence_stale", [failReviewCheck(identity.actionKind + "_expired",
+          "Predict review expired", "Request a fresh review.", "adapter")]) };
       }
-      const t = predictFundingTermsSchema.parse({ ...plan.adapterData, ...predictAccountIdentity(account), coinType: predictUsdc });
-      const required = requiredWrapperStatus(t.movement);
       const readSignal = AbortSignal.timeout(8_000);
-      const exposure = await readPredictExposure(options.clientForRead(readSignal), account, readSignal).catch(() => undefined);
-      if (!exposure || exposure.wrapperStatus !== required) return blocked("object_resolution_failed", "The canonical account state differs from the requested movement or could not be verified. Inspect funds again.");
+      const client = options.clientForRead(readSignal);
+      const selection = options.game && orderSelectionSchema.parse(plan.adapterData);
+      const game = selection && options.game!(account,selection);
+      const order = selection && game && await quotePredictOrder(client,readSignal,selection,game.preparation,game.capacityRaw,plan.expiresAt,clock);
+      const funding = order ? undefined : predictFundingTermsSchema.parse({ ...plan.adapterData, ...predictAccountIdentity(account), coinType: predictUsdc });
+      const required = funding && requiredWrapperStatus(funding.movement);
+      const exposure = funding && await readPredictExposure(client, account, readSignal).catch(() => undefined);
+      if (funding && (!exposure || exposure.wrapperStatus !== required)) return blocked("object_resolution_failed", "The canonical account state differs from the requested movement or could not be verified. Inspect funds again.");
       let transactionBytes: Uint8Array;
       let buildSignal: AbortSignal | undefined;
       try {
         transactionBytes = await withRpcDeadline(8_000, async signal => {
           buildSignal = signal;
           const client = options.clientForRead(signal);
+          if (order) return buildPredictOrder(order).build({ client });
+          const t = funding!;
           const sdk = new PredictClient({ client, network: "mainnet" });
           const amount = displayPredictUsdc(t.amountRaw);
           const tx = t.movement === "create" ? sdk.tx.createManager() : t.movement === "withdraw" ? sdk.tx.withdraw(account, amount) :
@@ -85,39 +110,54 @@ export function predictFundingComputer(options: { clientForRead: (signal: AbortS
         });
       } catch (error) {
         if (buildSignal?.aborted) return { result: refreshRequiredReviewResult("review_update_failed", [
-          failReviewCheck("predict_funding_build_deadline", "Funding review", "The transaction build exceeded its deadline. Request a fresh review.", "adapter")
+          failReviewCheck(identity.actionKind + "_build_deadline", "Predict review", "The transaction build exceeded its deadline. Request a fresh review.", "adapter")
         ]) };
         const failure = buildFailureOutcome(error);
         return { result: failure.status === "blocked" ? blockedReviewResult(failure.blockedReason, failure.checks) :
           refreshRequiredReviewResult(failure.refreshReason, failure.checks) };
       }
       stored = options.materialStore.recordTransactionMaterial({ preparationId: input.preparationId, reviewSessionId: input.reviewSessionId,
-        planId: plan.id, account, transactionBytes, kind: "deepbook_predict_funding_transaction_data", source: "sui_mcp_built", expiresAt: new Date(plan.expiresAt) }, now);
+        planId: plan.id, account, transactionBytes, kind: order ? "deepbook_predict_order_transaction_data" : "deepbook_predict_funding_transaction_data", source: "sui_mcp_built", expiresAt: new Date(order?.approvalDeadline ?? plan.expiresAt) }, now);
       const verifiedMaterial = await commitLocalTransactionMaterial(options.materialStore, stored, clock());
       const own = await options.ownership({ verifiedMaterial, now: clock(), clock });
       if (own.status !== "completed") return { result: own.status === "blocked" ? blockedReviewResult(own.blockedReason, own.checks) : refreshRequiredReviewResult(own.refreshReason, own.checks) };
-      verifyPredictFunding(verifiedMaterial.transactionData, t, own.evidence);
+      if (order) verifyPredictOrder(verifiedMaterial.transactionData,order,own.evidence);
+      else verifyPredictFunding(verifiedMaterial.transactionData, funding!, own.evidence);
       const derivedAt = clock(), digest = verifiedMaterial.transactionMaterialDigest.transactionDigest;
-      const review = fundingHumanReview(t, digest, derivedAt.toISOString(), stored.expiresAt, exposure);
-      const human = createHumanReadableReviewEvidence({ ...verifiedMaterial, ...PREDICT_FUNDING, review, derivedAt });
+      const review = order ? orderHumanReview(order,digest,derivedAt.toISOString()) :
+        fundingHumanReview(funding!, digest, derivedAt.toISOString(), stored.expiresAt, exposure!);
+      const human = createHumanReadableReviewEvidence({ ...verifiedMaterial, ...identity, review, derivedAt });
       const sim = await options.simulate({ verifiedMaterial, now: clock(), clock });
       if (sim.status !== "completed") return { result: sim.status === "blocked" ? blockedReviewResult(sim.blockedReason, sim.checks) : refreshRequiredReviewResult(sim.refreshReason, sim.checks) };
-      verifyFundingBalanceChanges(t, sim.evidence);
-      const assembled = assembleTransactionReviewData({ ...PREDICT_FUNDING, provenance: { kind: "mcp_action_request", sourceId: plan.id, capturedAt: plan.createdAt },
+      verifyPredictBalanceChanges(order ?? funding!, sim.evidence);
+      const assembled = assembleTransactionReviewData({ ...identity, provenance: { kind: "mcp_action_request", sourceId: plan.id, capturedAt: plan.createdAt },
         humanReadableReview: human, objectOwnership: own.evidence, reviewTimeSimulation: sim.evidence, reviewedTransactionDigest: digest, now: clock() });
       const visual = await producePtbVisualizationArtifact({ materialStore: options.materialStore, verifiedMaterial, adapterId: plan.adapterId, now: clock() });
-      if (assembled.status !== "emitted" || visual.status !== "rendered") return blocked("wallet_review_contract_emit_missing", "The complete funding review could not be assembled.");
+      if (assembled.status !== "emitted" || visual.status !== "rendered") {
+        return { result: refreshRequiredReviewResult("review_update_failed", [failReviewCheck("predict_contract",
+          "Predict review", "Could not verify the complete review and transaction diagram. Request a fresh review.", "adapter")]) };
+      }
+      const result = walletReviewContractEmittedResult([...own.checks, ...sim.checks], lifecycle, review,
+        publicTransactionSimulationSummaryFromEvidence(sim.evidence), assembled.contract, visual.artifact);
       retained = true;
-      return { result: walletReviewContractEmittedResult([...own.checks,...sim.checks], lifecycle, review, publicTransactionSimulationSummaryFromEvidence(sim.evidence), assembled.contract, visual.artifact),
+      return { result,
         privateArtifacts: { transactionMaterial: stored, transactionMaterialDigest: verifiedMaterial.transactionMaterialDigest, transactionObjectOwnership: own.evidence,
           humanReadableReview: human, reviewTimeSimulation: sim.evidence } };
     } catch {
-      return blocked("wallet_review_contract_emit_missing", "The account, amount, gas, objects or funding commands could not be verified. Inspect funds and request a fresh review.");
+      return blocked("object_resolution_failed", options.game ?
+        "Check the game revision, remaining loss allowance, balance, selected market, quote, gas and pricing deadline. Select fresh terms before retrying." :
+        "The account, amount, gas, objects or funding commands could not be verified. Inspect funds and request a fresh review.");
     } finally { if (stored && !retained) options.materialStore.deleteTransactionMaterial(stored); }
   };
 }
 
-export const verifyFundingProjection: VerifyFundingProjection = (data, evidence, ownership) => {
+export const verifyPredictProjection: VerifyPredictProjection = (data, evidence, ownership) => {
+  if (evidence.review.kind === "predict_order_review") {
+    const t = evidence.review.order;
+    verifyPredictOrder(data,t,ownership);
+    if (!isDeepStrictEqual(evidence.review, orderHumanReview(t,evidence.transactionDigest,evidence.derivedAt))) throw Error("Order projection mismatch.");
+    return;
+  }
   if (evidence.review.kind !== "predict_funding_review") throw Error("Funding projection required.");
   const terms = evidence.review.funding;
   verifyPredictFunding(data, terms, ownership);

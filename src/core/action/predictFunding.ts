@@ -57,16 +57,17 @@ export function reconcileFunding(terms: PredictFundingTerms, events: readonly Fu
   return { terms, status: verified ? "verified" as const : "unconfirmed" as const };
 }
 
-export function verifyFundingBalanceChanges(terms: PredictFundingTerms, simulation: import("./reviewTimeSimulationEvidence.js").ReviewTimeSimulationEvidence) {
+export function verifyPredictBalanceChanges(terms: PredictFundingTerms | import("./predictOrder.js").PredictOrderTerms, simulation: import("./reviewTimeSimulationEvidence.js").ReviewTimeSimulationEvidence) {
+  const account = "movement" in terms ? terms.account : terms.preparation.account;
   const changes = new Map<string,bigint>();
-  for (const change of simulation.balanceChanges) if (change.address === terms.account) {
+  for (const change of simulation.balanceChanges) if (change.address === account) {
     const coin = normalizeStructTag(change.coinType);
     changes.set(coin,(changes.get(coin) ?? 0n) + BigInt(change.amount));
   }
   const gas = simulation.effects.gasCostSummary;
   const sui = normalizeStructTag("0x2::sui::SUI");
   changes.set(sui, (changes.get(sui) ?? 0n) + BigInt(gas.computationCostRaw) + BigInt(gas.storageCostRaw) - BigInt(gas.storageRebateRaw));
-  const expected = BigInt(terms.amountRaw) * (terms.movement === "withdraw" ? 1n : -1n);
-  if ((changes.get(terms.coinType) ?? 0n) !== expected ||
-      [...changes].some(([coin, value]) => coin !== terms.coinType && value !== 0n)) throw Error("Simulated account balance changes differ from the reviewed movement.");
+  const expected = "movement" in terms ? BigInt(terms.amountRaw) * (terms.movement === "withdraw" ? 1n : -1n) : 0n;
+  if ((changes.get(predictUsdc) ?? 0n) !== expected ||
+      [...changes].some(([coin, value]) => coin !== predictUsdc && value !== 0n)) throw Error("Simulated account balance changes differ from the reviewed movement.");
 }

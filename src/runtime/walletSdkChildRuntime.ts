@@ -125,6 +125,7 @@ export function runWalletSdkChild(createTransport: (input: WalletInit) => Promis
               send({ ...reply, type: "error", code: "session_changed" }); return;
             }
             result = await transport.sign({ topic: input.topic, account: input.account, transactionBytesBase64: input.transactionBytesBase64,
+              timing: (field,at) => send({ ...reply, type: "sign_timing", field, at }),
               beforeDispatch: () => {
                 refused = refusal();
                 if (refused) throw new Error("The wallet request was not dispatched.");

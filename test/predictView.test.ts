@@ -66,6 +66,11 @@ it("keeps prior facts stale until confirmation and separates recovered samples a
     expect(marks("scale").map(mark => mark.textContent)).toEqual(["$45,010", "$45,000", "$44,990"]);
     expect(marks("point")).toHaveLength(1);
     expect(node("hint").textContent).toContain("Comparing");
+    node("select-up").dispatchEvent(new Event("click"));
+    const frozen = node("selection").textContent;
+    expect(frozen).toContain('"side":"UP"');
+    expect(frozen).toContain(market.id);
+    expect(frozen).toContain('"budgetUsdc":"5"');
     // Consecutive reads close at 82.5 and 85.8 seconds. The fixed
     // pricing cutoff and expiry are at 105 and 120 seconds.
     const countdowns = () => [node("untilCutoff").textContent, node("untilExpiry").textContent];
@@ -173,6 +178,7 @@ it("keeps prior facts stale until confirmation and separates recovered samples a
     age += 1_100;
     tick();
     expect(node("error").textContent).toContain("Stale");
+    expect(node("selection").textContent).toBe(frozen);
   } finally {
     clock.mockRestore();
     vi.unstubAllGlobals();

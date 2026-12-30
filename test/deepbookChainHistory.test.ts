@@ -10,6 +10,7 @@ import {
   scanSplitPoolBars,
   historicalPoolFills,
   grpcPoolFills,
+  grpcHistoryTransactions,
   type ChainEvent,
   type RawFill,
 } from "../src/core/read/deepbookChainHistory.js";
@@ -233,6 +234,22 @@ describe("mainnet fill candles", () => {
     expect(() => parseDeepbookCandleInterval("2m")).toThrow();
     expect(deepbookCandlePoolsSchema.safeParse([{ pool_id: "invalid" }]).success).toBe(false);
   });
+});
+
+it("retries by ledger progress and passes opaque cursors through unchanged", async () => {
+  const cursors = [Uint8Array.of(1),Uint8Array.of(2),Uint8Array.of(3)];
+  let calls = 0;
+  const rpc = { ledgerService:{ listTransactions(request: GrpcTypes.ListTransactionsRequest) {
+    const page = calls++;
+    expect(request.options?.before).toBe(cursors[page-1]);
+    return { responses:(async function* () {
+      if (page >= cursors.length) throw Error("Repeated a stalled retry.");
+      yield { watermark:{ cursor:cursors[page],cursorPosition:{checkpoint:7n,transactionIndex:2n} } };
+      throw Object.assign(Error("Transport stopped"),{code:"UNAVAILABLE"});
+    })() };
+  } } } as unknown as SuiGrpcClient;
+  await expect(collect(grpcHistoryTransactions(rpc,7,8,new AbortController().signal,[],[]))).rejects.toThrow("Transport stopped");
+  expect(calls).toBe(3);
 });
 
 it("uses matched ledger transactions once across stream limits and requires the terminal checkpoint", async () => {

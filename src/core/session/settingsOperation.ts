@@ -214,7 +214,7 @@ export const endpointPreparationSchema = z.object({ endpoint: z.enum(["grpc", "g
 const count = z.number().int().nonnegative().safe();
 const localDataCounts = z.object({ accounts: count, reviewSessions: count, reviewStateSnapshots: count, reviewStatusTransitions: count,
   reviewExecutions: count, reviewRequests: count, outcomeUnknownRequests: count, externalActivityScans: count,
-  predictPreparations: count, externalActivityObservations: count, externalActivityTransactions: count, localSettings: count }).strict();
+  predictPreparations: count, predictOrderAttempts: count, externalActivityObservations: count, externalActivityTransactions: count, localSettings: count }).strict();
 const storedSettingsValues = z.object({ suiGrpcUrl: z.string().nullable(), suiGraphqlUrl: z.string().nullable(),
   walletConnectionChains: z.array(z.string()).nullable() }).strict();
 const importPreview = z.object({ status: z.literal("valid"), format: z.literal(LOCAL_DATA_EXPORT_FORMAT), network: z.literal("mainnet"),

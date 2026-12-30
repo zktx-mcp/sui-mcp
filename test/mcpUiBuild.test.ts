@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("vite", () => ({ build: vi.fn() }));
+vi.mock("vite", async (importOriginal) => ({
+  ...await importOriginal<typeof import("vite")>(),
+  build: vi.fn()
+}));
 import { build } from "vite";
 
 // Independent upstream text: lightweight-charts v5.2.1/NOTICE, not generated output.

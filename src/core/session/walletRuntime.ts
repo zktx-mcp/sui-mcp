@@ -59,6 +59,8 @@ export type WalletRuntimeEvent =
   | { type: "lost"; runId: string; reason: WalletUnavailableReason }
   | { type: "exit"; runId: string };
 
+export type SigningTiming = (field: "signingRequestedAt" | "walletRespondedAt", at: string) => void;
+
 // One captured SDK run. Methods never retarget themselves after recovery.
 export interface WalletRun {
   readonly runId: string;
@@ -66,7 +68,7 @@ export interface WalletRun {
   connect(chains: readonly WalletChainId[], operationId: string): ReturnType<WalletTransport["connect"]>;
   disconnect(topic: string, operationId: string): Promise<void>;
   checkSession(topic: string, operationId: string, chainId?: WalletChainId): Promise<WalletSessionObservation>;
-  sign(input: WalletSigningInput, operationId: string): Promise<SuiWalletRevision & { transactionBytes: string; signature: string }>;
+  sign(input: WalletSigningInput, operationId: string, timing?: SigningTiming): Promise<SuiWalletRevision & { transactionBytes: string; signature: string }>;
   // Ask the SDK child not to dispatch a sign command already sent for this
   // operation. The pending sign reply alone says whether dispatch happened.
   cancelSign?(operationId: string): void;

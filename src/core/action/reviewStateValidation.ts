@@ -1,3 +1,6 @@
+import { orderMinimum, orderHumanReview, PREDICT_ORDER } from "./predictOrder.js";
+import { verifyOrderCoordinates } from "../read/predictOrder.js";
+import { predictUsdc } from "../read/predictUnits.js";
 import { isDeepStrictEqual } from "node:util";
 import { fundingHumanReview, PREDICT_FUNDING } from "./predictFunding.js";
 import { predictUsdcDecimals } from "../read/predictUnits.js";
@@ -8,6 +11,23 @@ import type { ReviewState } from "./types.js";
 export function parseReviewStateStructuralInvariants(input: unknown): ReviewState {
   const state = reviewStateStructuralInvariantSchema.parse(input) as ReviewState;
   const human = state.humanReadableReview, contract = state.transactionReviewData;
+  if (human?.kind === "predict_order_review" || contract?.adapterId === PREDICT_ORDER.adapterId) {
+    if (!contract || human?.kind !== "predict_order_review") throw Error("Incomplete order review.");
+    const t = human.order, digest = contract.reviewedTransactionDigest;
+    verifyOrderCoordinates(t);
+    const amounts = { input: t.selection.budgetRaw, expected_output: t.quote.quantity, minimum_output: t.minQuantityRaw };
+    if (contract.inputProvenance.userSelectionSource !== undefined || contract.inputProvenance.kind !== "mcp_action_request" ||
+        contract.inputProvenance.sourceId !== state.planId ||
+        contract.sourceReferences.some(source => source.kind === "user_explicit_choice") ||
+        t.preparation.account !== state.account || state.adapterLifecycle?.adapterId !== PREDICT_ORDER.adapterId ||
+        contract.adapterId !== PREDICT_ORDER.adapterId || contract.actionKind !== PREDICT_ORDER.actionKind ||
+        contract.protocol !== PREDICT_ORDER.protocol || contract.expiry.expiresAt !== t.approvalDeadline ||
+        !isDeepStrictEqual(human,orderHumanReview(t,digest,human.freshness.evaluatedAt)) ||
+        !isDeepStrictEqual(contract.slippageOrMinOut,orderMinimum(t,digest)) ||
+        contract.rawQuantities.length !== 3 || Object.entries(amounts).some(([role,amount]) => !contract.rawQuantities.some(q =>
+          q.role === role && q.rawAmount === amount && q.asset.coinType === predictUsdc && q.unit.decimals === predictUsdcDecimals)))
+      throw Error("Order evidence differs from approved limits.");
+  }
   if (human?.kind === "predict_funding_review" || contract?.adapterId === PREDICT_FUNDING.adapterId) {
     if (human?.kind !== "predict_funding_review" || !contract || !state.account) throw Error("Incomplete Predict funding review.");
     const terms = human.funding;

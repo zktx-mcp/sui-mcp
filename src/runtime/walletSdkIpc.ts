@@ -28,6 +28,7 @@ export const walletEventSchema = z.union([
   reply.extend({ type: z.literal("connected"), session: walletSessionSchema }).strict(),
   reply.extend({ type: z.literal("disconnected") }).strict(),
   reply.extend({ type: z.literal("checked"), observation: walletSessionObservationSchema, sequence: z.number().int().positive() }).strict(),
+  reply.extend({ type: z.literal("sign_timing"), field: z.enum(["signingRequestedAt","walletRespondedAt"]), at: z.iso.datetime() }).strict(),
   reply.extend({ type: z.literal("signed"), transactionBytes: z.string().min(1), signature: z.string().min(1), ...suiWalletRevisionSchema.shape }).strict(),
   // The child confirms that it did not call the WalletConnect request for this sign command.
   reply.extend({ type: z.literal("not_dispatched"), reason: z.enum(WALLET_SIGN_NOT_DISPATCHED_REASONS) }).strict(),

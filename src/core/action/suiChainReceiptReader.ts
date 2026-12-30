@@ -83,6 +83,7 @@ export type PublicChainReceiptEvent = {
 export type PublicChainReceiptPtbGraph = { mermaid: { text: string; namedText: string } };
 
 export type PublicChainReceipt = {
+  orderEnqueue?: NonNullable<import("./predictOrderHistory.js").OrderEvidence["enqueue"]>;
   funding?: ReturnType<typeof reconcileFunding>;
   postFundingBalance?: import("./suiChainReceiptEvidence.js").SuiChainReceiptObservation["postFundingBalance"];
   txDigest: string;
@@ -124,6 +125,7 @@ export type ReadPublicChainReceiptOptions = {
   // Optional best-effort resolver for a balance-change coin's verified decimals and
   // symbol (the shared coin-metadata cache + DeepBook fallback). When omitted, the
   // receipt keeps raw amounts. Wired in start.ts from the read service.
+  verifiedOrderEnqueue?: (digest: string, sender: string) => PublicChainReceipt["orderEnqueue"];
   reviewedFunding?: (digest: string, sender: string) => PredictFundingTerms | undefined;
   reviewedOutputGuard?: (digest: string, sender: string) => ReviewedOutputGuard | undefined;
   resolveCoinUnit?: (coinType: string) => Promise<CoinUnit>;
@@ -172,6 +174,8 @@ export async function readPublicChainReceipt(
   }
   const funding = facts.sender && facts.effectsStatus.success ? readable(() => options.reviewedFunding?.(digest.data, facts.sender!)) : undefined;
   const { receipt } = publicChainReceipt(facts, digest.data, chainIdentifier, input.now, guard, funding);
+  const enqueue = facts.sender && facts.effectsStatus.success ? readable(() => options.verifiedOrderEnqueue?.(digest.data,facts.sender!)) : undefined;
+  if (enqueue && enqueue.digest === receipt.txDigest && enqueue.sender === receipt.sender) receipt.orderEnqueue = enqueue;
   return { status: "found", receipt: options.resolveCoinUnit
     ? { ...receipt, balanceChanges: await withCoinDecimals(receipt.balanceChanges, options.resolveCoinUnit) } : receipt };
 }

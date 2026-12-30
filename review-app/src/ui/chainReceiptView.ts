@@ -10,6 +10,12 @@ export function chainReceiptDetails(receipt: PublicChainReceipt): HTMLElement {
   const node = section();
   node.append(row("Transaction hash", mono(receipt.txDigest)), row(t.common.retrievedAt, timeValue(receipt.fetchedAt)));
   node.append(...failureFactRows(receipt.effectsStatus), ...fundingRows(receipt));
+  const enqueue = receipt.orderEnqueue;
+  if (enqueue) node.append(row("Predict order enqueued",enqueue.recordId), row("Market",mono(enqueue.marketId)),
+    row("Predict account",mono(enqueue.accountId)), row("Escrow debit",displayPredictUsdc(enqueue.withdrawnRaw) + " USDC"),
+    row("Included order fee",displayPredictUsdc(enqueue.feeRaw) + " USDC"),
+    row("Placement",new Date(Number(enqueue.placedAtMs)).toISOString()),
+    element("p","ui-note","Ask in chat to check the order for later fills, refunds and payouts."));
   node.append(element("h3", "ui-section-title", "Network fee breakdown"));
   node.append(element("p", "ui-note", t.receipt.netFeeExplanation));
   if (receipt.gas) for (const item of gasRows(receipt.gas)) node.append(item);

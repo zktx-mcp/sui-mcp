@@ -28,7 +28,7 @@ export const predictInputSchema = z.strictObject({
 
 type Stamp = { time: bigint; checkpoint: bigint };
 type Market = {
-  id: string; opens: bigint; expires: bigint; reference: bigint | null; settlement: bigint | null;
+  id: string; tickSize?: bigint; opens: bigint; expires: bigint; reference: bigint | null; settlement: bigint | null;
   paused: boolean; min: bigint; max: bigint; balance: bigint;
 };
 type Slot = Market | "longer" | "absent" | "unavailable";
@@ -86,26 +86,30 @@ export async function predictMarkets(client: SuiGrpcClient, expiry: bigint, sign
     const id = ids[i];
     if (id === null) return "absent";
     const object = objects.find(o => !(o instanceof Error) && o.objectId === id);
-    if (!object || object instanceof Error ||
-        object.type !== config.packages.predictV1 + "::expiry_market::ExpiryMarket") return "unavailable";
-    try {
-      const m = expiryMarketMoveCalls.ExpiryMarket.parse(object.content);
-      const e = m.strike_exposure;
-      if (m.id !== id || e.expiry_market_id !== id || m.propbook_underlying_id !== btc.propbookUnderlyingId ||
-          m.expiry !== expiries[i] || !e.tick_size) return "unavailable";
-      const duration = m.expiry - e.reference_tick_source_timestamp_ms;
-      if (duration !== minute) return duration > minute ? "longer" : "unavailable";
-      return {
-        id, expires: m.expiry, opens: e.reference_tick_source_timestamp_ms,
-        reference: e.reference_tick == null ? null : e.reference_tick * e.tick_size,
-        settlement: e.settlement_price, paused: m.mint_paused,
-        min: e.config.min_entry_probability, max: e.config.max_entry_probability,
-        balance: m.fee_incentive_balance.value
-      };
-    } catch { return "unavailable"; }
+    return object && !(object instanceof Error) && id ? decodePredictMarket(object, id, expiries[i]!) : "unavailable";
   };
   const previous = slot(1);
   return { current: slot(0), previous: previous === "longer" ? slot(2) : previous };
+}
+
+export function decodePredictMarket(object: { objectId: string; type: string; content: Uint8Array }, id: string, expiry: bigint): Slot {
+  if (object.objectId !== id || object.type !== config.packages.predictV1 + "::expiry_market::ExpiryMarket") return "unavailable";
+  try {
+    const m = expiryMarketMoveCalls.ExpiryMarket.parse(object.content);
+    const e = m.strike_exposure;
+    if (m.id !== id || e.expiry_market_id !== id || m.propbook_underlying_id !== btc.propbookUnderlyingId ||
+        m.expiry !== expiry || !e.tick_size) return "unavailable";
+    const duration = m.expiry - e.reference_tick_source_timestamp_ms;
+    if (duration !== minute) return duration > minute ? "longer" : "unavailable";
+    return { id, expires: m.expiry, opens: e.reference_tick_source_timestamp_ms, tickSize: e.tick_size,
+      reference: e.reference_tick == null ? null : e.reference_tick * e.tick_size,
+      settlement: e.settlement_price, paused: m.mint_paused, min: e.config.min_entry_probability,
+      max: e.config.max_entry_probability, balance: m.fee_incentive_balance.value };
+  } catch { return "unavailable"; }
+}
+
+export function predictOutcome(settlement: bigint, reference: bigint) {
+  return settlement > reference ? "UP" as const : "DOWN" as const;
 }
 
 const digits = z.string().regex(/^\d{1,20}$/).transform(BigInt);
@@ -144,6 +148,12 @@ async function marketFeeBands(client: SuiGrpcClient, parentId: string, signal: A
   return bands.length % 3 === 0 ? bands : null;
 }
 
+export async function readMarketQueue(sdk: PredictClient, market: Market) {
+  const q = await sdk.read.queue({ underlying: btc.symbol, marketId: market.id, expiryMs: market.expires });
+  return q && q.marketId === market.id && q.expiryMs === market.expires && q.queueId === sdk.queueIdFor(market.id) &&
+    q.desk.id === config.objects.orderDesk && q.minEntryProbability === market.min ? q : null;
+}
+
 async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint, compare: boolean): Promise<Sample> {
   const slots = await predictMarkets(client, expiry, signal).catch(() => ({
     current: "unavailable" as const, previous: "unavailable" as const
@@ -156,9 +166,8 @@ async function sample(client: SuiGrpcClient, signal: AbortSignal, expiry: bigint
   if (typeof market === "object") {
     const sdk = new PredictClient({ client, network: "mainnet" });
     const m = { underlying: btc.symbol, marketId: market.id, expiryMs: expiry, strike: "reference" as const };
-    const q = await sdk.read.queue(m).catch(() => null);
-    if (q && q.marketId === market.id && q.expiryMs === expiry && q.queueId === sdk.queueIdFor(market.id) &&
-        q.desk.id === config.objects.orderDesk && q.minEntryProbability === market.min) {
+    const q = await readMarketQueue(sdk, market).catch(() => null);
+    if (q) {
       result.gates = {
         queueId: q.queueId, heads: q.heads, spareCash: q.spareCash,
         mintPaused: q.mintPaused, protocol: q.protocol,
@@ -227,7 +236,7 @@ function describeRound(slot: Slot, now: bigint): PredictObservation["current"] {
     referencePriceUsd: reference == null ? null : amount(reference, precision),
     settlementPriceUsd: settlement == null ? null : amount(settlement, precision),
     settlement: settlement != null ? "settled" : now >= slot.expires ? "pending" : "unsettled",
-    outcome: settlement == null || reference == null ? null : settlement > reference ? "UP" : "DOWN"
+    outcome: settlement == null || reference == null ? null : predictOutcome(settlement, reference)
   };
 }
 

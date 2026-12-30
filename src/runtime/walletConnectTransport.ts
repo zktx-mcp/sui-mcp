@@ -109,10 +109,19 @@ export async function createWalletConnectTransport(options: {
       }
       // The dispatch point: no await separates this check from the request call.
       input.beforeDispatch?.();
-      const response = await client.request({ topic: input.topic, chainId: SUI_MAINNET_WALLET_CHAIN,
+      const requested = new Date().toISOString();
+      const pending = client.request({ topic: input.topic, chainId: SUI_MAINNET_WALLET_CHAIN,
         request: { method: SUI_SIGN_TRANSACTION_METHOD, params: { transaction: input.transactionBytesBase64, address: input.account } } })
-        .catch((error: unknown) => { throw transportError(error); });
-      return signedResponse.parse(response);
+        .then(response => {
+          input.timing?.("walletRespondedAt",new Date().toISOString());
+          return response;
+        }, (error: unknown) => {
+          const failure = transportError(error);
+          if (failure instanceof WalletUserRejectedError) input.timing?.("walletRespondedAt",new Date().toISOString());
+          throw failure;
+        });
+      input.timing?.("signingRequestedAt",requested);
+      return signedResponse.parse(await pending);
     },
     session: current,
     inspect,

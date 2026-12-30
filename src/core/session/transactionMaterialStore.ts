@@ -9,7 +9,7 @@ import {
 } from "../suiAddress.js";
 
 export const LOCAL_TRANSACTION_MATERIAL_KINDS = [
-  "deepbook_swap_transaction_data", "deepbook_predict_funding_transaction_data"
+  "deepbook_swap_transaction_data", "deepbook_predict_funding_transaction_data", "deepbook_predict_order_transaction_data"
 ] as const;
 
 export const LOCAL_TRANSACTION_MATERIAL_SOURCES = [

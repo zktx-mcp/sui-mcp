@@ -1,4 +1,4 @@
-import { TRANSACTION_REQUEST_STATUSES, transactionRequestSchema, transactionRequestStatusSchema } from "../../../core/session/transactionRequest.js";
+import { canCheckOrderResult, TRANSACTION_REQUEST_STATUSES, transactionRequestSchema, transactionRequestStatusSchema } from "../../../core/session/transactionRequest.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
@@ -17,6 +17,7 @@ import { okToolResult } from "../../result.js";
 import type { McpServerDeps } from "../../server.js";
 import { TOOL_NAMES } from "../../toolNames.js";
 import {
+  isPredictOrderPlan,
   reviewActivityListUserAnswerUse,
   reviewFunnelUserAnswerUse,
   reviewSessionDetailUserAnswerUse
@@ -222,7 +223,9 @@ export function registerReviewActivitySummaryTools(server: McpServer, deps: McpS
         const { liveReviewForAccount, ...result } = await deps.activityStore.getReviewSessionDetail({ reviewSessionId, account, ...requestWorkReader(deps) });
         return okToolResult({
           ...result,
-          userAnswerUse: reviewSessionDetailUserAnswerUse({ hasCurrentRequest: !!result.request, hasRequestProgress: !!result.requestProgress, hasCurrentExecution: !!result.request?.execution,
+          userAnswerUse: reviewSessionDetailUserAnswerUse({ orderPlan: isPredictOrderPlan(result.planJson),
+            checkableOrder: result.requests.some(canCheckOrderResult), currentCheckable: !!result.request && canCheckOrderResult(result.request),
+            hasOrders: !!result.request?.predictOrder || result.requests.some(r => !!r.predictOrder), hasCurrentRequest: !!result.request, hasRequestProgress: !!result.requestProgress, hasCurrentExecution: !!result.request?.execution,
             hasHistoricalExecution: result.requests.some((request) => !!request.execution), liveReviewForAccount })
         });
       } catch (error) {

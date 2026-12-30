@@ -375,6 +375,7 @@ export function startCard(kind: CardKind, renderer: CardRenderer): void {
   let reading: ReadFlight | undefined, pendingRead: PendingRead | undefined;
   let readSerial = 0, observedAt = timeSample();
   let deadline: InputDeadline | undefined;
+  let orderApproval: InputDeadline | undefined;
   let reviewCheckAt: ClockSample | undefined;
   // One Review input period and revision. A late reply can earn one follow-up
   // read only after this frame had confirmed that Review as usable.
@@ -739,7 +740,7 @@ export function startCard(kind: CardKind, renderer: CardRenderer): void {
     // Workflow projections include referenced connection/account facts. Those
     // may change while this already-consumed card's own revision stays fixed.
     // Remaining milliseconds affect timers, not the displayed content identity.
-    const projection = interactive ? { ...object(snapshot.data), actionRemainingMs: undefined, nextStateReadAfterMs: undefined,
+    const projection = interactive ? { ...object(snapshot.data), actionRemainingMs: undefined, orderApprovalRemainingMs: undefined, nextStateReadAfterMs: undefined,
       ...(settings && object(snapshot.data)?.download ? { download: { ...object(object(snapshot.data)?.download), remainingMs: undefined } } : {}) } : undefined;
     const settingsProgress = settings && commandFlight?.phase === "sending" && confirmation.status === "confirmed"
       ? settingsCommandProgress(commandFlight.basis, snapshot, commandFlight.input) : undefined;
@@ -832,8 +833,16 @@ export function startCard(kind: CardKind, renderer: CardRenderer): void {
         const key = JSON.stringify([next.cardId, next.input.reviewSessionId, next.expiresAt, object(object(data.review)?.plan)?.id,
           object(data.reviewTarget)?.connectionId, object(data.reviewTarget)?.account]);
         deadline = inputDeadline(deadline, key, data.actionRemainingMs, requestStartedAt, received, fresh);
+        const revision = JSON.stringify([key, object(data.review)?.reviewRevision]);
+        if (orderApproval?.target !== revision) orderApproval = undefined;
+        if (typeof data.orderApprovalRemainingMs === "number") {
+          orderApproval = inputDeadline(orderApproval, revision, data.orderApprovalRemainingMs, requestStartedAt, received, fresh);
+        }
         const hint = data.nextStateReadAfterMs;
         reviewCheckAt = deadlineAfter(requestStartedAt, typeof hint === "number" && hint > 0 ? hint : data.actionRemainingMs, deadline.estimate);
+        if (orderApproval && data.orderApprovalRemainingMs !== undefined) {
+          reviewCheckAt = deadlineAfter(orderApproval.estimate, 0, reviewCheckAt);
+        }
       }
     }
     if (!snapshot || next.revision !== snapshot.revision) { display = undefined; walletDisplay = undefined; }
@@ -937,13 +946,19 @@ export function startCard(kind: CardKind, renderer: CardRenderer): void {
     }
     const remaining = content.querySelector<HTMLElement>(".review-time-remaining");
     if (remaining && d.lifetimeAt !== undefined) {
-      const deadline = d.lifetimeAt;
+      const inputEnds = d.lifetimeAt;
+      const approval = object(snapshot?.data)?.orderApprovalRemainingMs !== undefined ? orderApproval?.estimate : undefined;
+      const duration = (ms: number) => {
+        const seconds = Math.ceil(ms / 1000);
+        return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+      };
       const tick = () => {
         if (lifetime.signal.aborted) return;
-        const left = Math.max(0, timeLeft(deadline)), seconds = Math.ceil(left / 1000);
-        remaining.textContent = left > 0
-          ? `Review expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
-          : "Review time elapsed";
+        const now = timeSample(), left = Math.max(0, timeLeft(inputEnds, now));
+        const approvalLeft = approval && Math.min(left, timeLeft(approval, now));
+        remaining.textContent = left > 0 ? `Review expires in ${duration(left)}` : "Review time elapsed";
+        if (approvalLeft !== undefined) remaining.textContent += approvalLeft > 0
+          ? ` · Order approval window ${duration(approvalLeft)}` : " · Order approval window elapsed";
         if (left > 0) lifetimeTimer = setTimeout(() => {
           // On wake the countdown can run before the longer expiry timer.
           if (d.expiryAfterMs !== undefined && reviewCheckAt && timeLeft(reviewCheckAt) <= 0) publish();

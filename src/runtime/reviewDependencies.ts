@@ -1,6 +1,6 @@
 import { addressFundingSource, readFundingBalanceRaw } from "../core/read/walletBalance.js";
 import { predictReadClient } from "../core/read/deepbookPredict.js";
-import { predictFundingComputer } from "../adapters/deepbook/predictFundingReview.js";
+import { predictReviewComputer } from "../adapters/deepbook/predictFundingReview.js";
 import { mainnetCoins } from "@mysten/deepbook-v3";
 import { buildSupportedReviewAdapters } from "../adapters/reviewAdapters.js";
 import { validateSupportedAdapterLifecycle } from "../adapters/adapterLifecycleValidators.js";
@@ -17,6 +17,7 @@ import type { verifyMainnetGrpcEndpoint } from "./suiEndpoint.js";
 export function createRuntimeReviewDependencies(options: {
   client: Awaited<ReturnType<typeof verifyMainnetGrpcEndpoint>>["client"];
   grpcUrl: string; chainIdentifier: string; expectedChainIdentifier: string;
+  game?: import("../adapters/deepbook/predictFundingReview.js").GameLookup;
   materialStore: LocalTransactionMaterialStore; readService: SuiReadService;
 }): ReviewComputationDeps {
   const { client: suiClient, chainIdentifier, materialStore: transactionMaterialStore, readService } = options;
@@ -36,10 +37,13 @@ export function createRuntimeReviewDependencies(options: {
     chainIdentifier,
     expectedChainIdentifier: config.expectedChainIdentifier
   });
+  const predict = { clientForRead: (signal: AbortSignal) => predictReadClient(options.grpcUrl, signal),
+    materialStore: transactionMaterialStore, ownership: transactionObjectOwnershipProducer, simulate: reviewTimeSimulationProducer };
   return {
     validateAdapterLifecycle: validateSupportedAdapterLifecycle,
     adapters: buildSupportedReviewAdapters({
-      predictFunding: predictFundingComputer({ clientForRead: signal => predictReadClient(options.grpcUrl, signal), materialStore: transactionMaterialStore, ownership: transactionObjectOwnershipProducer, simulate: reviewTimeSimulationProducer }),
+      predictFunding: predictReviewComputer(predict),
+      ...(options.game ? { predictOrder: predictReviewComputer({ ...predict, game: options.game }) } : {}),
       deepbook: {
         deepbookQuoteSource: readService,
         deepbookDeepBalanceSource: async account =>

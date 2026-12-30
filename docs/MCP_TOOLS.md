@@ -806,7 +806,7 @@ This tool does not run scans, start a background indexer, create a price cache, 
 
 | Tool | Status | Purpose |
 | --- | --- | --- |
-| `action_start_review` | Transaction Review card | Creates a local review session for a supported swap or Predict funding request. Funding reviews bind the movement, amount and destination to the reviewed transaction and simulation. Account-bound DeepBook reviews may build local unsigned transaction material inside the review server, internally bind a Sui transaction digest to it, and derive object ownership, quote/policy, human-readable review, review-time simulation, and PTB visualization evidence. When every required evidence stage completes, an explicit Review card selection can admit backend-mediated WalletConnect approval for that exact transaction. The MCP tool does not return transaction bytes, signing data, or signing readiness. |
+| `action_start_review` | Transaction Review card | Creates a local review session for a supported swap, Predict funding or a direct Predict order. Funding reviews bind the movement, amount and destination to the reviewed transaction and simulation. Account-bound DeepBook reviews may build local unsigned transaction material inside the review server, internally bind a Sui transaction digest to it, and derive object ownership, quote/policy, human-readable review, review-time simulation, and PTB visualization evidence. When every required evidence stage completes, an explicit Review card selection can admit backend-mediated WalletConnect approval for that exact transaction. The MCP tool does not return transaction bytes, signing data, or signing readiness. |
 | `action_create_proposal_review` | Non-signable review | Creates a local review session and internal Review card from an untrusted structured external proposal. It does not return transaction bytes. |
 
 `action_start_review` accepts only `intent` and verifies the requested adapter
@@ -820,6 +820,28 @@ remove the unwanted session in the wallet app. An unavailable service returns
 The accepted account and connection are fixed in the initial card, before
 preparation. Preparation, display and retry retain that same target, including
 when it becomes unavailable or its saved read address is cleared.
+
+For one BTC one-minute order use `intent.type` equal to `predict_order`. Supply all of these fields inside `intent`.
+
+| Field | Meaning |
+| --- | --- |
+| `preparationId`, `revision` | UUID and positive integer from the current open game for the connected wallet |
+| `marketId`, `expiresAt`, `referenceRaw` | Canonical market address, ISO UTC expiry and reference price in billionths of a dollar as a decimal integer string |
+| `side` | `UP` for settlement above the reference or `DOWN` for equality or below |
+| `budgetUsdc` | Positive decimal string with up to six fractional digits, including the order fee |
+| `slippageBps` | Explicit integer from 0 through 9999, in hundredths of one percent of quoted gross winning payout |
+
+Read the market identity from `read_get_deepbook_predict` or the selected page terms. Read the game from `read_list_predict_preparations`. Its `ledger` provides confirmed net results, outstanding risk, remaining capacity and recorded orders across revisions. Raw USDC amounts use millionths. The account’s available balance after retention limits spending separately. A game marked historical cannot authorize a new order.
+
+The list returns up to ten games and ten attempts per game, newest first. Request another full page by adding `pageSize` to `gameOffset`. For `ledger.moreOrders`, specify `preparationId` and add `pageSize` to `orderOffset`. Keep the same account. Totals include attempts outside the returned page. `historicalAccountQuery` describes the query, `preparation.status` the game and `imported` the record source. Each attempt supplies `executionOrigin` when known. `canCheckResult` indicates whether an explicit result check can look up a receipt or update order evidence for that attempt. Ending a game preserves these checks. Imported rows have neither capability, even when the saved request was unresolved.
+
+Pass the same row's `reviewSessionId` and `attemptId` to `session_get_execution_result`. For `submitting`, `awaiting_chain_result` or `outcome_unknown`, the check can save a verified receipt for the digest. After a restart, an interrupted approval can have `requestStatus` of `outcome_unknown` and `order.status` of `not_submitted`. A matching receipt can resolve execution, but that attempt still has no submission record and cannot acquire payment or game proceeds. Only an admitted submission with successful execution verified here can advance order evidence, including on the call that verifies the receipt.
+
+A saved Review can still describe an earlier game revision. When `orderReviewIssue` is present, follow its recovery message. The card checks the current game, remaining loss allowance, approval deadline and prior submission again before offering approval and at admission.
+
+In reviewed order terms, `capacityRaw` and `balanceRaw` record the game loss capacity and available Predict balance at review time. Another order can reserve capacity while this Review remains eligible. The open card reports the last successful game check separately in `checkedGameCapacityRaw`. For the latest local capacity, read `preparations[].ledger.capacityRaw` from `read_list_predict_preparations` for the same account and game. These amounts use millionths of USDC.
+
+The Review rounds the conditional floor up to a whole position lot. SUI gas is separate. A losing fill can pay zero. The approval deadline can precede market expiry. A stale game, market or price window requires a fresh selection and review.
 
 For Predict funding pass `intent.type` as `predict_funding` and choose `movement` from `create`, `create_and_deposit`, `deposit` and `withdraw`. Supply `amountUsdc` as a positive decimal string for each transfer. Creation alone takes no amount. Withdrawals return to the connected owner. The funding Review includes the existing Predict balance, delegation and covered queue observations. A successful execution can have unconfirmed funding details. A later balance has its own observation time.
 
@@ -1081,7 +1103,7 @@ It is not a signing readiness signal. Review-state checks are pre-signing review
 | `session_open_review_management` | Opens management for exact `reviewSessionId` + `attemptId`; no refresh or signing authority. |
 | `session_get_interaction_status` | Stored `activeAccount`, current `connection`, optional `pendingOperation`, `assetReadAccount`, wallet availability, and bounded pending connection/review lists. `assetReadAccount` is `available` with an account only when the saved Sui read address has a usable current connection; otherwise `address_required`. Stored `activeAccount` does not prove a live connection. `address_required` reports that no implicit default is available; it does not add an address input to connected-account-only tools. When wallet availability is unavailable, connection rows are last recorded facts, not proof of presence or absence. |
 | `session_get_review_status` | Current preparation status, review revision, optional current request and chain execution. |
-| `session_get_execution_result` | Observes the current explicitly referenced attempt and may read its known digest; never submits again. |
+| `session_get_execution_result` | Pass `reviewSessionId` and optionally `attemptId` to select one recorded attempt. Checks the known digest and can advance Predict order evidence. Never resubmits. |
 | `session_wait_execution_result` | Bounded wait on the same request, separate from its signing and chain-observation deadlines. |
 
 `pendingWalletConnections.items[]` identifies each admitted `operationId`, its
@@ -1166,8 +1188,9 @@ status reads, regular `session_wait_execution_result` reads and normal card
 reads may start the one retained-session check that a repaired wallet-service
 ready state owes to its run. Status-only, saved-URI, wait-end, Settings and
 direct result reads never start an SDK session check:
-`session_get_execution_result` saves local records and starts or joins only the
-lookup of its attempt's digest. The response returned by
+`session_get_execution_result` saves local records and can start or join the
+lookup of its attempt's digest. For a locally verified successful Predict order
+it can also check the original market, queue and account. The response returned by
 `ui_act_card` (including Stop connecting, `cancel`, `stop_waiting`, a duplicate
 or a conflict) and the response that creates a card are projections of the
 admitted effect only: they record local results at most and never start a
@@ -1211,6 +1234,11 @@ unavailable, an unconfirmed failure is distinct from verified disconnection.
 request or explicit result observation. Cancelled/expired input alone is not a
 pending interaction, even when the stored review is proposed or ready. Closing
 the original input does not remove an admitted request that is still waiting.
+An unopened `predict_order` plan already carries proposed terms in `adapterData`.
+`referenceRaw` uses billionths of USD per BTC, `budgetRaw` uses millionths of
+USDC including the order fee, and `slippageBps` uses basis points of the
+quoted gross winning payout. The proposal alone establishes no verified quote,
+approval or payment.
 `submitting` permits observation of the admitted digest during the same initial
 window as `awaiting_chain_result`, without waiting for the submission response.
 A stored chain result can therefore precede that response.
@@ -1491,9 +1519,32 @@ Three Review reads differ in what they may start:
   start the regular automatic lookup, or join the one already running.
 - `ui_read_card` with `mode: "status_only"` applies the recorded deadline and
   may settle local records. It never starts a lookup.
-- `session_get_execution_result` is an explicit lookup of the same digest. It
-  joins a running lookup instead of starting a second one and returns after
-  that one call ends.
+- `session_get_execution_result` joins an active lookup for the same attempt.
+  With `attemptId` it requires the exact review and attempt pair. For a successful
+  local Predict order, an explicit check can update `request.predictOrder` even
+  after review expiry. `evidence.throughCheckpoint` identifies continuous queue
+  coverage toward `observedTip`, up to 512 checkpoints per check. An incomplete
+  interval adds no events. Market settlement, enqueue and later balance reads
+  have separate evidence. A keeper's payment has its own digest. Only
+  `OpenRecordSettled` confirms payout, including zero. Skips and position moves
+  do not confirm payment. Parked funds remain reserved until claimed. A closed
+  card keeps its recorded result. Imported history cannot advance.
+
+For BTC orders, `referenceRaw` and `settlement.priceRaw` use billionths of USD per BTC. Raw costs, fees, quantities, balances and payouts use millionths of USDC. The reviewed `selection.budgetRaw` includes the order fee. The recorded `enqueue.budgetRaw` excludes it. Use `escrowDebitRaw` for the actual debit. `slippageBps` uses hundredths of a percent of the quoted gross winning payout.
+
+For an explicit order observation, `orderCheck` describes this call only.
+Check `tip`, `placement`, `queue`, `market`, `balance` and `persistence`.
+An unavailable source or incomplete interval leaves the previous facts in
+place. `more_available` means the verified interval stops short of the tip.
+If persistence is `not_saved`, use only the durable `request.predictOrder`.
+`unchanged` alone says nothing about whether each read succeeded.
+
+`outcome` describes the market. `won` requires a filled position and a
+known outcome. A refund cannot be a win. Only a non-null `payoutRaw`
+confirms payment, even when an event records a skipped amount.
+`refundRaw` and `changeRaw` precede parking. Subtract known `parkedRaw`
+from returned funds to report delivery. An unknown parked amount stays
+null. Account balances are separate observations.
 
 A wait stays with the same attempt. It reads again as soon as the running
 lookup ends when that read starts nothing new: the lookup was explicit, or the
@@ -1642,8 +1693,9 @@ cancellation and lookup-end reads cause no chain or wallet effect. They may
 save local records, including a wallet-service ready state whose save failed,
 but the retained-session check that ready state needs is left to the next read
 that may start one (for example interaction status or a normal card read). A
-direct result read likewise leaves that check, and its own lookup is limited
-to the attempt's digest. The check stays owed to that run and data generation
+direct result read also leaves that check pending. It can inspect the
+attempt's digest and, for a locally verified successful Predict order, its
+market, queue transactions and account balance. The check stays owed to that run and data generation
 until it is handed to the run, it proves unnecessary, or the run ends. A failed
 read before the handoff keeps it owed, and a check that was handed off is
 never sent again automatically.
@@ -1749,7 +1801,7 @@ does not repeat the address-clearing effect or change its stored outcome.
 
 | Tool | Status | Purpose |
 | --- | --- | --- |
-| `settings_create_local_settings_session` | Implemented | Empty input opens Settings. A `predictPreparation` proposal uses `kind: "start"` with `principalRaw` and `allowanceRaw` in USDC millionths, `"update"` with preparation ID, revision and new allowance, or `"end"` with ID and revision. Starting or updating a budget requires the connected wallet's saved read address and queries mainnet for the selected Predict account's existing exposure. Ending uses the identified local preparation. The user confirms the terms on the card. `operationStatus: {operationId}` records a read-only status card. `backupDelivery: {operationId, fileId}` opens a new delivery-purpose card for the exact retained backup. These strict input forms cannot be mixed. |
+| `settings_create_local_settings_session` | Implemented | Empty input opens Settings. A `predictPreparation` proposal uses `kind: "start"` with `principalRaw`, `allowanceRaw` and explicit `retainedRaw` in USDC millionths as decimal integer strings, `"update"` with preparation ID, revision, new allowance and optional new retention, or `"end"` with ID and revision. Starting or updating a budget requires the connected wallet's saved read address and queries mainnet for the selected Predict account's existing exposure. Ending uses the identified local preparation. The user confirms the terms on the card. `operationStatus: {operationId}` records a read-only status card. `backupDelivery: {operationId, fileId}` opens a new delivery-purpose card for the exact retained backup. These strict input forms cannot be mixed. |
 | `settings_get_local_settings` | Implemented | Reads requested wallet networks and stored/effective Sui endpoints, sources and pending restart information. |
 
 The result is a `kind: "settings"` card snapshot

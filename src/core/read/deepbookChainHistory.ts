@@ -456,16 +456,67 @@ export async function* grpcPoolFills(
   until: number,
   owner: AbortSignal,
 ): AsyncGenerator<RawFill> {
-  const stream = new AbortController();
-  const abort = AbortSignal.any([owner, stream.signal]);
   const literals: GrpcTypes.TransactionLiteral[] = [
     { negated: false, predicate: { oneofKind: "affectedObject", affectedObject: { objectId: poolId } } },
     { negated: false, predicate: { oneofKind: "eventType", eventType: { eventType: ORDER_FILLED } } },
   ];
+  for await (const tx of grpcHistoryTransactions(rpc,from,until,owner,literals,["events.events.json"])) {
+    if (
+      tx.checkpoint === undefined ||
+      tx.checkpoint < BigInt(from) ||
+      tx.checkpoint >= BigInt(until) ||
+      tx.transactionIndex === undefined ||
+      !tx.timestamp ||
+      !tx.digest ||
+      !tx.events
+    )
+      throw new Error("Incomplete ledger transaction.");
+    const position = sequence.parse(Number(tx.transactionIndex));
+    const digest = suiTransactionDigestSchema.parse(tx.digest);
+    const timestamp = new Date(
+      Number(tx.timestamp.seconds) * 1000 + Math.floor(tx.timestamp.nanos / 1_000_000),
+    ).toISOString();
+    for (let index = tx.events.events.length - 1; index >= 0; index--) {
+      const event = tx.events.events[index]!;
+      if (!event.eventType) throw new Error("Missing ledger event type.");
+      if (event.eventType !== ORDER_FILLED) continue;
+      const value = event.json?.kind;
+      if (value?.oneofKind !== "structValue") throw new Error("Missing ledger fill.");
+      const fields = value.structValue.fields;
+      const read = (key: string) => {
+        const v = fields[key]?.kind;
+        return v?.oneofKind === "stringValue" ? v.stringValue : undefined;
+      };
+      const id = objectId.parse(read("pool_id"));
+      if (id !== poolId) continue;
+      yield {
+        poolId: id,
+        price: uint.parse(read("price")),
+        base: uint.parse(read("base_quantity")),
+        quote: uint.parse(read("quote_quantity")),
+        checkpoint: { sequenceNumber: Number(tx.checkpoint), timestamp },
+        digest,
+        sequence: index,
+        position,
+      };
+    }
+  }
+}
+
+// Reverse checkpoint stream. Only a terminal bound proves the entire interval.
+export async function* grpcHistoryTransactions(rpc: SuiGrpcClient, from: number, until: number, owner: AbortSignal,
+  literals: GrpcTypes.TransactionLiteral[], fields: string[]) {
+  const stream = new AbortController();
+  const abort = AbortSignal.any([owner, stream.signal]);
   let before: Uint8Array | undefined;
   let retried = false;
+  let lastCheckpoint = BigInt(until), lastIndex = 0n;
+  let boundary = BigInt(until);
+  let frontier = { checkpoint: BigInt(until), index: 0n };
   try {
     for (;;) {
+      abort.throwIfAborted();
+      let progressed = false;
       const call = rpc.ledgerService.listTransactions(
         {
           startCheckpoint: BigInt(from),
@@ -478,7 +529,7 @@ export async function* grpcPoolFills(
               "transaction_index",
               "timestamp",
               "events.events.event_type",
-              "events.events.json",
+              ...fields,
             ],
           },
           // The Foundation node caps a stream at 500 matching transactions.
@@ -491,52 +542,35 @@ export async function* grpcPoolFills(
       let cursor: Uint8Array | undefined, covered: bigint | undefined;
       try {
         for await (const frame of call.responses) {
-          if (end !== undefined || !frame.watermark?.cursor?.length)
+          if (end !== undefined || frame.watermark?.cursor === undefined)
             throw new Error("Invalid ledger stream watermark.");
           end = frame.end?.reason;
           cursor = frame.watermark.cursor;
           covered = frame.watermark.checkpoint;
-          const tx = frame.transaction;
-          if (!tx) continue;
-          if (
-            tx.checkpoint === undefined ||
-            tx.checkpoint < BigInt(from) ||
-            tx.checkpoint >= BigInt(until) ||
-            tx.transactionIndex === undefined ||
-            !tx.timestamp ||
-            !tx.digest ||
-            !tx.events
-          )
-            throw new Error("Incomplete ledger transaction.");
-          const position = sequence.parse(Number(tx.transactionIndex));
-          const digest = suiTransactionDigestSchema.parse(tx.digest);
-          const timestamp = new Date(
-            Number(tx.timestamp.seconds) * 1000 + Math.floor(tx.timestamp.nanos / 1_000_000),
-          ).toISOString();
-          for (let index = tx.events.events.length - 1; index >= 0; index--) {
-            const event = tx.events.events[index]!;
-            if (!event.eventType) throw new Error("Missing ledger event type.");
-            if (event.eventType !== ORDER_FILLED) continue;
-            const value = event.json?.kind;
-            if (value?.oneofKind !== "structValue") throw new Error("Missing ledger fill.");
-            const fields = value.structValue.fields;
-            const read = (key: string) => {
-              const v = fields[key]?.kind;
-              return v?.oneofKind === "stringValue" ? v.stringValue : undefined;
-            };
-            const id = objectId.parse(read("pool_id"));
-            if (id !== poolId) continue;
-            yield {
-              poolId: id,
-              price: uint.parse(read("price")),
-              base: uint.parse(read("base_quantity")),
-              quote: uint.parse(read("quote_quantity")),
-              checkpoint: { sequenceNumber: Number(tx.checkpoint), timestamp },
-              digest,
-              sequence: index,
-              position,
-            };
+          if (covered !== undefined) {
+            if (covered > boundary || covered < BigInt(from)) throw Error("Invalid ledger coverage.");
+            if (covered < boundary) progressed = true;
+            boundary = covered;
           }
+          const point = frame.watermark.cursorPosition;
+          if (point?.checkpoint !== undefined && point.transactionIndex !== undefined) {
+            const cp = point.checkpoint, index = point.transactionIndex;
+            if (cp > frontier.checkpoint || (cp === frontier.checkpoint && index > frontier.index))
+              throw Error("Ledger frontier regressed.");
+            if (cp < frontier.checkpoint || index < frontier.index) progressed = true;
+            frontier = { checkpoint: cp, index };
+          }
+          const tx = frame.transaction;
+          if (end !== undefined && (end === GrpcTypes.QueryEndReason.ITEM_LIMIT) !== !!tx)
+            throw Error("Invalid ledger terminal frame.");
+          if (!tx) continue;
+          const cp = tx.checkpoint, index = tx.transactionIndex;
+          if (cp === undefined || index === undefined || cp < BigInt(from) || cp > lastCheckpoint ||
+              (cp === lastCheckpoint && index >= lastIndex)) throw Error("Ledger transactions out of order.");
+          lastCheckpoint = cp;
+          lastIndex = index;
+          progressed = true;
+          yield tx;
         }
       } catch (error) {
         abort.throwIfAborted();
@@ -546,7 +580,6 @@ export async function* grpcPoolFills(
           ["UNAVAILABLE", "DEADLINE_EXCEEDED"].includes(String(error.code))
         ))
           throw error;
-        const progressed = cursor && (!before || !Buffer.from(before).equals(cursor));
         if (!progressed && retried) throw error;
         before = cursor ?? before;
         retried = !progressed;
@@ -555,8 +588,7 @@ export async function* grpcPoolFills(
       if (end === GrpcTypes.QueryEndReason.CHECKPOINT_BOUND && covered === BigInt(from)) return;
       if (
         !(end === GrpcTypes.QueryEndReason.ITEM_LIMIT || end === GrpcTypes.QueryEndReason.SCAN_LIMIT) ||
-        !cursor ||
-        (before && Buffer.from(before).equals(cursor))
+        cursor === undefined
       )
         throw new Error("Ledger stream did not establish continuous coverage.");
       before = cursor;

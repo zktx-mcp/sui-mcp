@@ -11,6 +11,7 @@ export const predictPreparationSchema = z.strictObject({
   accountId: canonicalAddress,
   principalRaw: raw,
   allowanceRaw: raw,
+  retainedRaw: raw,
   revision: z.int().positive().safe(),
   status: z.enum(["open", "ended"]),
   updatedAt: z.iso.datetime()
@@ -19,8 +20,8 @@ export const predictPreparationSchema = z.strictObject({
 export type PredictPreparation = z.infer<typeof predictPreparationSchema>;
 
 export const predictPreparationChangeSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("start"), principalRaw: raw, allowanceRaw: raw }),
-  z.strictObject({ kind: z.literal("update"), preparationId: z.uuid(), revision: z.int().positive(), allowanceRaw: raw }),
+  z.strictObject({ kind: z.literal("start"), principalRaw: raw, allowanceRaw: raw, retainedRaw: raw }),
+  z.strictObject({ kind: z.literal("update"), preparationId: z.uuid(), revision: z.int().positive(), allowanceRaw: raw, retainedRaw: raw.optional() }),
   z.strictObject({ kind: z.literal("end"), preparationId: z.uuid(), revision: z.int().positive() })
 ]);
 export type PredictPreparationChange = z.infer<typeof predictPreparationChangeSchema>;
@@ -34,7 +35,7 @@ export const predictPreparationTargetSchema = z.strictObject({
 });
 export type PredictPreparationTarget = z.infer<typeof predictPreparationTargetSchema>;
 
-export function predictBudgetDisplay({ principalRaw, allowanceRaw }: Pick<PredictPreparation, "principalRaw" | "allowanceRaw">) {
-  return { startingPrincipalUsdc: displayPredictUsdc(principalRaw), allowedLossUsdc: displayPredictUsdc(allowanceRaw),
+export function predictBudgetDisplay({ principalRaw, allowanceRaw, retainedRaw }: Pick<PredictPreparation, "retainedRaw" | "principalRaw" | "allowanceRaw">) {
+  return { retainedUsdc: displayPredictUsdc(retainedRaw), startingPrincipalUsdc: displayPredictUsdc(principalRaw), allowedLossUsdc: displayPredictUsdc(allowanceRaw),
     remainingBaselineUsdc: displayPredictUsdc(String(BigInt(principalRaw) - BigInt(allowanceRaw))) };
 }

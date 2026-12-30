@@ -190,7 +190,7 @@ export interface WalletTransport {
   disconnect(topic: string): Promise<void>;
   // beforeDispatch runs synchronously immediately before the wallet request is
   // called. A throw means the request was not dispatched.
-  sign(input: { topic: string; account: string; transactionBytesBase64: string; beforeDispatch?: () => void }): Promise<{
+  sign(input: { topic: string; account: string; transactionBytesBase64: string; beforeDispatch?: () => void; timing?: import("./walletRuntime.js").SigningTiming }): Promise<{
     transactionBytes: string; signature: string;
   }>;
   onSessionChanged(listener: (topic: string, changedChains?: readonly WalletChainId[]) => void): () => void;

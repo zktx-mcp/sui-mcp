@@ -44,6 +44,14 @@ time. Use the earlier of card and review-session expiry for unsubmitted input;
 admitted requests retain their separate observation authority. The View displays
 the backend's relative remaining time and never extends a previously confirmed
 deadline. It cannot grant authority or declare a backend expiry on its own.
+When a Predict order is eligible for approval, display the remaining order
+approval window alongside the original review-input lifetime. The backend
+checks the current game revision and remaining loss allowance before offering
+approval and again at admission. Label the balance and game loss capacity
+in the reviewed terms as observations at review time. Show the capacity
+from the last game check separately beside the status, even when the review
+revision is unchanged. An obsolete order keeps its prior terms
+labelled as previous and gives recovery guidance without an approval control.
 The following feedback area shows a short progress hint during renewal, without
 a second countdown to the next condition check. Offer the request only when
 current backend facts permit approval. Normal
@@ -686,7 +694,10 @@ and GET `/api/predict` serve this view and its public evidence. Use the
 exact loopback Host, matching Origin when present, a custom data header,
 no CORS and credential-free data requests. Keep script and style bundled
 under a nonce-based CSP. No wallet, card, private record, signing or order
-operation is available here. The optional amount is for comparison alone.
+operation is available here. The optional amount supports public comparison.
+Selecting UP or DOWN displays the fixed round, reference, direction and
+comparison amount as text the person can copy into chat. This selection
+does not send an order or grant approval.
 
 Plot only this round's verified spot samples against a labelled USD scale.
 Separate the reference, spot difference and recorded settlement. Mark retained

@@ -22,6 +22,7 @@ export function createDeepbookBuildClient(input: {
   coinBalances?: Record<string, string>;
   gasPayments?: GrpcTypes.ObjectReference[];
   sharedObjectIds?: string[];
+  mutableSharedIds?: string[];
   // Node-resolved expiration. Default: NONE with gas objects, VALID_DURING
   // with an empty gas payment. The SDK applies it only when none was set.
   expiration?: GrpcTypes.TransactionExpiration | undefined;
@@ -63,7 +64,7 @@ export function createDeepbookBuildClient(input: {
       // A gRPC request can supply a shared version and just the boolean.
       // The resolved response also carries the enum, including for the clock.
       if (item.kind !== GrpcTypes.Input_InputKind.SHARED) continue;
-      item.mutable ??= normalizeSuiAddress(item.objectId) !== normalizeSuiAddress("0x6");
+      item.mutable ??= input.mutableSharedIds?.includes(normalizeSuiAddress(item.objectId)) ?? (normalizeSuiAddress(item.objectId) !== normalizeSuiAddress("0x6"));
       item.mutability ??= item.mutable ? GrpcTypes.Input_Mutability.MUTABLE : GrpcTypes.Input_Mutability.IMMUTABLE;
     }
     transaction.gasPayment = { owner: transaction.sender!, price: 1n, budget: transaction.gasPayment?.budget ?? 50_000_000n,

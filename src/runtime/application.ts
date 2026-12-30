@@ -1,3 +1,5 @@
+import { confirmOrderWindow } from "../core/read/predictOrder.js";
+import { observePredictOrder } from "../core/read/predictOrderHistory.js";
 import { prepareRuntimeDatabase } from "./prepareRuntimeDatabase.js";
 import { DeepbookChartIndexer } from "../core/read/deepbookChartIndexer.js";
 import { withRpcDeadline } from "../core/suiEndpoint.js";
@@ -152,6 +154,7 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
           network: config.network,
           expectedChainIdentifier: config.expectedChainIdentifier,
           readChainIdentifier,
+          verifiedOrderEnqueue: (digest,sender) => workflowRecords.verifiedOrderEnqueue(digest,sender),
           reviewedFunding: (digest, sender) => workflowRecords.reviewedFunding(digest, sender),
           reviewedOutputGuard: (digest, sender) => workflowRecords.reviewedOutputGuard(digest, sender),
           resolveCoinUnit: (coinType) => readService.resolveCoinUnit(coinType)
@@ -197,6 +200,12 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       runtime: walletRuntime, computation: reviewComputationDeps, verifyReceipt: chainReceiptVerifier, signatureClient: suiClient,
       assertCurrent: access.assertCurrent, bindExternalEvent: (work) => access.bind(work), logger,
       invocationMarks: () => access.invocationMarks(),
+      confirmOrder: (terms,ownerSignal) => withRpcDeadline(8000, signal =>
+        confirmOrderWindow(predictReadClient(config.grpcUrl,signal),terms,signal),ownerSignal).catch(() => false),
+      observeOrder: (order,digest,ownerSignal) => {
+        const signal = AbortSignal.any([ownerSignal, AbortSignal.timeout(8000)]);
+        return observePredictOrder(predictReadClient(config.grpcUrl,signal),order,digest,signal);
+      },
       checkPredictWrapper: (account, ownerSignal) => withRpcDeadline(8000, async signal => {
         await predictClock(suiClient, signal);
         return predictWrapperState(suiClient, account, signal);
