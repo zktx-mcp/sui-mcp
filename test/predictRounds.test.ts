@@ -8,6 +8,7 @@ import { createReviewRequestHandler } from "../src/review-server/server.js";
 import type { SettingsView } from "../src/core/session/settingsOperation.js";
 import type { MarketFact } from "../src/core/session/predictMarkets.js";
 import { readPredictSlots } from "../src/core/read/deepbookPredict.js";
+import { PREDICT_POLL_MS } from "../src/core/read/predictObservation.js";
 import { validateBackupBytes } from "../src/core/activity/localDataValidation.js";
 import { validateSupportedAdapterLifecycle } from "../src/adapters/adapterLifecycleValidators.js";
 
@@ -93,10 +94,19 @@ it("bounds nonparticipation by open ledger observations and preserves earlier se
 
 it("transfers a browser challenge through the scoped Settings control and revokes access on an interrupted observation",async () => {
   const f = await settingsWorkflowFixture(), w = f.wallet;
-  const panel = installCardDocument(), open = new Element("button");
+  const root = installCardDocument();
+  const panel = Object.assign(root,{
+    showModal() { root.open = true; },
+    close() { root.open = false; }
+  });
+  const open = new Element("button");
   const doc = Object.assign(new EventTarget(),document,{hidden:false});
   vi.stubGlobal("document",doc);
-  vi.stubGlobal("window",Object.assign(new EventTarget(),{setTimeout,clearTimeout}));
+  let refresh!:()=>Promise<void>;
+  vi.stubGlobal("window",Object.assign(new EventTarget(),{
+    setTimeout(run:()=>Promise<void>,delay:number) { if (delay === PREDICT_POLL_MS) refresh = run; },
+    clearTimeout() {}
+  }));
   const handler = createReviewRequestHandler({ logger:{info(){},warn(){},error(){}},predict:{url:"http://127.0.0.1:9080/predict",
     read:async () => {throw Error("unexpected public read");},
     saved:(proof,page) => w.run(() => w.activity.predictRounds.readPrivate(proof,page,w.workflow)) }});
@@ -112,7 +122,9 @@ it("transfers a browser challenge through the scoped Settings control and revoke
   vi.stubGlobal("fetch",get);
   try {
     await w.approve();
-    mountGames(open as unknown as HTMLElement,panel as unknown as HTMLElement);
+    const games = mountGames(open as unknown as HTMLElement,panel as unknown as HTMLDialogElement,
+      {changed:()=>{},eligible:()=>true});
+    const {select} = games;
     const click = (label:string) => panel.querySelectorAll("button").find(b => b.textContent === label)!.click();
     open.click();
     await vi.waitFor(() => expect(panel.querySelectorAll("textarea")).toHaveLength(2));
@@ -144,8 +156,62 @@ it("transfers a browser challenge through the scoped Settings control and revoke
     panel.querySelectorAll("input").forEach((node,i) => {node.value = ["100","30","0"][i]!;});
     click("Start game");
     expect(panel.querySelector("textarea")!.value).toContain(JSON.stringify(start));
+    const game = await f.create({predictPreparation:start});
+    const {operationId} = game.snapshot.data as SettingsView;
+    expect((await f.act(game,{action:"settings_confirm_predict_preparation",operationId})).error).toBeUndefined();
+    click("Reload saved results");
+    // Returning during the read must neither reopen the panel nor take focus.
+    panel.close();
+    open.focus();
+    const gameButton = () => panel.querySelectorAll("button").find(b => b.textContent.includes("USDC allowed loss"));
+    await vi.waitFor(() => expect(gameButton()).toBeDefined());
+    expect(panel.open).toBe(false);
+    expect(document.activeElement).toBe(open);
+    open.click();
+    gameButton()!.click();
+    await vi.waitFor(() => expect(panel.textContent).toContain("Remaining allowance"));
+    panel.close();
+    const choice = {marketId:"0x"+"a".repeat(64),expiresAt:at(2),referenceRaw:"45000000000000",budgetUsdc:"5",side:"DOWN"};
+    const reads = get.mock.calls.length;
+    select(choice);
+    expect(panel.open).toBe(true);
+    const tolerance = panel.querySelector("input")!;
+    tolerance.value = "25";
+    tolerance.focus();
+    const update = await f.create({predictPreparation:{kind:"update",preparationId:operationId,revision:1,allowanceRaw:"20000000"}});
+    expect((await f.act(update,{action:"settings_confirm_predict_preparation",operationId:(update.snapshot.data as SettingsView).operationId})).error).toBeUndefined();
+    await refresh();
+    expect(games.current?.preparation.revision).toBe(2);
+    expect(document.activeElement).toBe(tolerance);
+    expect(tolerance.value).toBe("25");
+    expect(tolerance.readOnly).toBe(true);
+    expect(panel.textContent).toContain("draft is out of date");
+    expect(panel.querySelectorAll("button").find(b=>b.textContent==="Stop game")!.disabled).toBe(true);
+    click("Prepare review request");
+    expect(panel.querySelector("textarea")).toBeUndefined();
+    panel.close();
+    select(choice);
+    panel.querySelector("input")!.value = "25";
+    click("Prepare review request");
+    const request = panel.querySelector("textarea")!.value;
+    expect(request).toMatch(/^action_start_review /);
+    expect(JSON.parse(request.slice(request.indexOf(" "))).intent).toEqual({
+      type:"predict_order",preparationId:operationId,revision:2,...choice,slippageBps:25
+    });
+    expect(get.mock.calls).toHaveLength(reads+1);
+    const stop = await f.create({predictPreparation:{kind:"stop",preparationId:operationId,revision:2}});
+    expect((await f.act(stop,{action:"settings_confirm_predict_preparation",operationId:(stop.snapshot.data as SettingsView).operationId})).error).toBeUndefined();
+    await refresh();
+    expect(panel.querySelector("textarea")!.value).toBe(request);
+    expect(panel.textContent).toContain("Do not send");
+    expect(panel.querySelectorAll("button").find(b=>b.textContent==="Copy request")!.disabled).toBe(true);
+    panel.close();
+    select(choice);
+    expect(panel.open).toBe(false);
     doc.hidden = true; doc.dispatchEvent(new Event("visibilitychange"));
+    expect(games.current).toBeUndefined();
     expect(panel.textContent).not.toContain(w.account);
+    expect(panel.querySelectorAll("textarea")).toHaveLength(0);
     const snapshot = w.runtime.snapshot()!;
     const missing = {...snapshot,sequence:snapshot.sequence+1,sessions:snapshot.sessions.map(s => ({...s,status:"absent" as const}))};
     w.run(() => f.records.db.exec("CREATE TEMP TRIGGER refuse_change BEFORE UPDATE ON live_wallet_connections BEGIN SELECT RAISE(ABORT,'interrupted write'); END"));
@@ -155,6 +221,12 @@ it("transfers a browser challenge through the scoped Settings control and revoke
     expect((await get(url,input)).status).toBe(403);
     doc.hidden = false; doc.dispatchEvent(new Event("visibilitychange"));
     await vi.waitFor(() => expect(panel.textContent).toContain("Private access unavailable"));
+    select(choice);
+    expect(panel.open).toBe(false);
+    expect(panel.querySelectorAll("textarea")).toHaveLength(0);
+    open.click();
+    click("Hide my games");
+    expect(panel.open).toBe(false);
     expect(w.sign).not.toHaveBeenCalled();
   } finally { window.dispatchEvent(new Event("pagehide")); vi.unstubAllGlobals(); await f.close(); }
 });

@@ -448,11 +448,25 @@ open Predict in the app's right-hand built-in browser. The browser must be
 able to reach the same computer's local Sui MCP port. No extra installation
 or wallet is needed. If the app cannot display the page, status still works.
 
-The page requests public market data while visible. Enter a USDC amount
-to compare costs without placing an order. Other local programs can also
-request this public data. Pause stops updates. If an update fails, check
-that Sui MCP is running, then choose Retry. Reopen the view after changing
-the server port.
+The page requests public market data while visible. The chart spans the
+current minute from opening to expiry. Each point is a fresh Pyth sample
+at the time of the read. Gaps in the trace indicate missing observations.
+**Retained chart sample** means the last point and the latest spot
+observation no longer match. **Details** shows the last plotted time
+separately from the spot observation. The horizontal gold dashed line
+marks the reference when available.
+The cutoff and expiry countdowns are estimates and can lag.
+
+Enter a USDC amount to compare estimated costs and gross payouts without
+placing an order. Choose **Details** for the preview, cutoff and expiry
+times in UTC, notices, fee components, previous results and observed price
+samples. **Back to round** or Escape returns to the overview.
+After selecting UP or DOWN, **Fixed terms** (**Fixed** in compact views)
+reopens that selection for copying even if the displayed round has changed.
+
+Other local programs can also request this public data. **Pause** stops
+public market updates. If an update fails, check that Sui MCP is running, then choose
+**Retry**. Reopen the view after changing the server port.
 
 ### Show my games
 
@@ -470,6 +484,31 @@ saved results. **Stop game** suspends new orders. **Resume game** opens
 a new revision. **End game permanently** closes that game. Changes stop
 pending approvals. Submitted orders remain on chain. Withdrawal requires
 a separate review.
+
+**Back to round** or Escape keeps the game selected while viewing access
+lasts. The Games button shows the status of a selected local game.
+**All games** clears the selection.
+**Hide my games** clears private viewing access in this browser view.
+
+For an open game, select UP or DOWN with a budget, enter the winning
+payout tolerance in basis points and choose **Prepare review request**.
+Copy the pending request to chat to start Review. If the game changes or
+pricing is no longer confirmed, discard any outdated copy. Check the
+latest saved results and choose again before sending a new request.
+
+While the screen is visible, it checks saved results for the selected
+local game even during **Pause** or while you browse older rounds. The
+chart uses recorded fills for this minute across game revisions. A saved
+fill does not verify continued ownership. A partial attempt list limits
+the display to a summary. Reload to update the history in the dialog.
+
+The arrow shows how the price moved between fresh samples. A mint arc
+expands for movement toward the recorded direction. A broken amber arc
+contracts for movement against it. Check the label and outer ring for the
+spot's location relative to the reference. For example, a rising price can
+still be below the reference. With fills on both sides, the label names
+the direction the move favors. Reduced motion keeps the text and shapes.
+Only settlement decides the round. Check each order for payment.
 
 **Check round history** prepares a chat request for the selected page of
 market observations. **Check this order** prepares a payment check for
