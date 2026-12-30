@@ -136,6 +136,64 @@ wallet request. Keep unsupported actions clearly unsupported. Do not add
 unimplemented intent types or frame the product around competitions,
 event tracks, prizes or judging.
 
+### DeepBook Predict
+
+A round is a one-minute BTC/USD market identified by its market ID and
+expiry. A game groups a person's orders, limits and results across rounds
+and revisions. Keep game state separate from a chat, browser view, wallet
+session and Host schedule.
+
+- **Public observation.** Allow wallet-free snapshots and, on explicit
+  request, a local view in the Host's built-in browser. Distinguish the
+  market read from the shared stream of verified BTC spot observations.
+  Mark gaps and stale data. History can span rounds and periods without a
+  market. Keep references, entry conditions, deadlines and fills tied to
+  their own round. Neither interpolation nor a countdown supplies evidence.
+  Only recorded settlement above the reference gives UP. Equality or a
+  lower settlement gives DOWN. Estimates establish neither odds nor payment.
+- **Personal viewing.** Require the current connection and saved Sui read
+  address plus temporary, screen-specific permission confirmed in Settings.
+  Keep the browser verifier and challenge out of chat and URLs. Recheck
+  permission on private reads and hide private data on visibility loss.
+  The page can prepare requests for chat. It cannot change a game, place
+  orders, request signatures or initiate payment checks.
+- **Funds and limits.** Separate wallet balances, available Predict USDC,
+  delegated access, observed queue exposure and local limits. Require one
+  Review selection and wallet approval per exact funding transaction.
+  Support account creation alone,
+  creation with an initial deposit in one transaction, deposits to an
+  existing account and withdrawals to the connected owner. Settings confirms
+  the game’s principal, allowed loss, retained USDC and any spending limits. This moves no funds
+  and cannot constrain another app. Reserve unresolved risk at admission.
+  Across revisions, remaining loss capacity is allowed loss plus confirmed
+  net less outstanding risk, floored at zero. Enforce available funds after
+  retention and any order and round caps separately, including fees and
+  both directions. A game change stops pending approvals. Stopping allows
+  explicit resumption. Ending is permanent. Neither cancels submitted orders.
+- **Orders.** Bind the game revision, account, market, expiry, reference,
+  direction, fee-inclusive USDC limit, fee cap, retained balance, pricing
+  cutoff and conditional payout floor to the reviewed terms. Apply the
+  tolerance to the quoted gross winning payout. A losing fill can pay
+  zero and a refund can retain a fee. Account for SUI gas separately.
+  Check current eligibility again at admission. Never roll an order forward.
+- **Recurring proposals.** Direct orders require no schedule. For recurring
+  choices, confirm the person's rules and delegated discretion in Settings.
+  Require the original conversation, current game revision and connection.
+  The Host separately verifies the authorized schedule at UTC minute
+  openings and its continued scope on each wake. Suspend choices on
+  uncertainty. Preserve one strategy decision per game and expiry, including
+  skips and closure reasons. Never replace a closed proposal or convert it
+  to a direct order. Each order requires individual approval. Stop the
+  matching schedule separately. Restart cannot renew authority.
+- **Results.** Distinguish chain execution, enqueue, fill, refund, market
+  outcome and attributable payment. Check the original attempt for late
+  payment. Report confirmed USDC net only for the selected game and its
+  rounds, including terminal returns before parking. Keep parked funds at
+  risk until delivered. Preserve coverage limits, unknowns, and separate
+  gas. Stored results cannot prove chat delivery. Restored games and orders
+  are history only. Exclude viewing grants and live strategy bindings from
+  backups.
+
 ### Intent and financial evidence
 
 Resolve supported natural-language asset groups from the pinned registry
@@ -146,7 +204,7 @@ requires the current evidence policy and the relevant tools. Each evidence respo
 and limits without borrowing meaning from the status response. Expose the supported group,
 required choices and response-local basis for the answer. No USDC, USDT
 or other settlement asset is fiat USD, a bank cash-out amount or evidence
-of a peg. Fiat cash-out, P&L, tax and cost-basis support require a separate
+of a peg. Fiat cash-out, general P&L, tax and cost-basis support require a separate
 product decision and are outside current and immediate review scope.
 
 A quote alone cannot establish payment coverage, shortfall, funding,
@@ -159,8 +217,8 @@ quotes to manufacture it.
 
 Sui MCP uses protocol-agnostic adapter contracts. Extensibility across Sui
 DeFi protocols remains a core product boundary. DeepBook is the current concrete
-protocol surface: it provides scoped conversion, price, orderbook,
-account-inventory, and swap-review evidence. Concrete tools, SDK calls, registry
+protocol surface. It provides scoped conversion, price, orderbook,
+account inventory, swap review and Predict evidence. Concrete tools, SDK calls, registry
 fields, and implemented adapter details may name DeepBook. Product-level plans
 and new evidence producer work must still use shared adapter contracts;
 a single installed adapter must not turn shared code into a custom-only path.
@@ -301,7 +359,7 @@ Use `Ready for your review`, `Review needs updating` and `Review blocked`
 to describe review information only.
 
 1. Independently construct or verify the account-bound transaction inside
-   the backend. Bind the exact material, digest, ownership, quote and policy,
+   the backend. Bind the exact material, digest, ownership, applicable quote and policy,
    human-readable facts, programmable transaction block (PTB) visualization
    and simulation to the review. Preserve both supported DeepBook swap
    directions and their funding checks.
@@ -312,9 +370,16 @@ to describe review information only.
 3. Ask the wallet to sign only that transaction. Verify returned bytes by
    digest and verify the signature against the admitted signer. Recheck
    current network, wallet session, grant, deadlines, interruption and
-   target at the required steps. Consume submission authority once. Keep
-   executable bytes and signatures between the private backend and wallet,
-   never in model responses, card display state, public backups or logs.
+   target at the required steps. Consume submission authority once.
+   Keep executable transaction bytes and signatures exclusively within
+   the private backend and connected wallet, with only the following
+   disclosures by the backend to the configured Sui node. The node may
+   receive transaction bytes for simulation, the transaction and
+   signature for submission, and for zkLogin verification the bytes,
+   corresponding signature and address per signing zkLogin member.
+   Only the private backend may send signing material to the wallet.
+   Check ordinary signatures locally. Never expose executable bytes or
+   signatures in model responses, card display state, public backups or logs.
 4. The backend checks Sui mainnet before submitting at most once.
    Only independently read chain effects establish execution success or
    failure. If the reply is lost, read the same digest.
@@ -325,7 +390,10 @@ to describe review information only.
 
 Keep account-independent planning separate from account-bound review.
 
-- `ActionPlan`: proposal created before wallet connection.
+- `ActionPlan` describes proposed terms independently of wallet verification.
+  Constructing a proposal requires no assumption about a wallet. Opening a
+  transaction Review requires a usable current Sui account and fixes its
+  connection before preparation. External proposals stay non-signable.
 - `ReviewState`: wallet/account-bound verification result.
 - Adapters that need original user intent captured for local activity analysis
   should put the sanitized intent object at `ActionPlan.adapterData.requestedIntent`.
@@ -432,7 +500,10 @@ never elapsed duration as a proxy for correctness.
 ## Review Server Safety
 
 - Bind the local review server to `127.0.0.1`.
-- Use a dynamic port unless a fixed port is explicitly required.
+- Use a dynamic port unless a fixed port is explicitly required. The shared
+  backend requires one agreed port across participating apps (default 8765).
+  Authenticate the owner and match the data format and configuration before
+  joining. Never replace an incompatible listener automatically.
 - Implement Host and Origin checks in the review server itself.
 - Do not treat Host or Origin checks as authentication. Private MCP/control
   routes require their runtime credential; internal app actions must validate
@@ -739,6 +810,11 @@ policies, local work, private settings, credentials, sources and test
 material from the package and from MCP resources. Verify the installed
 artifact, including bundled card notices, against the intended release.
 Operational instructions must describe the capability actually shipped.
+Distinguish the published package from a source checkout even when their
+versions match. Identify features by the running tool registrations and
+contracts. Use the database and backup format checks for compatibility.
+Keep incompatible profiles separate and preserve unresolved transaction
+references before switching.
 
 ## Documentation review
 
@@ -820,7 +896,7 @@ protect readers on separate surfaces:
 
 - the top-level boundary against autonomous execution, private-key signing or
   custody, venue ranking, route choice, silent settlement-token selection, fiat
-  cash-out, P&L and signing-readiness claims; user-approved wallet signing and
+  cash-out, general P&L and signing-readiness claims; user-approved wallet signing and
   independently verified backend submission are distinct supported operations;
 - the core answer path that `read_preview_intent_evidence.responseSummary` and
   response-local `userAnswerUse.answerFields` identify fields for

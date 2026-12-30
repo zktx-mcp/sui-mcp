@@ -1,31 +1,35 @@
 # Signable Adapter and PTB Visualization Contract
 
 This document defines the contract boundary for wallet-review adapters.
-It is a product and implementation contract, not a current feature announcement.
+For the transaction types available in a running installation, see [MCP Tools](MCP_TOOLS.md#action-tools).
 
 The backend builds local account-bound DeepBook transaction material and
-binds its Sui digest to verified review evidence. Only explicit user selection
-and wallet approval allow the backend WalletConnect request. Returned bytes and
+binds its Sui digest to verified review evidence. An explicit permitted Review selection admits the wallet request.
+The person approves the exact transaction in the wallet. Returned bytes and
 signer must match the admission before submission. No model or card receives
 transaction bytes or signatures.
 
 The source-level schema for this contract lives in
 `src/core/action/signableAdapterContract.ts`.
 
-## Current Status
+## Review evidence
 
 The contract schema is implemented in TypeScript and Zod, and the runtime
-DeepBook account-bound swap reviews emit it. When an account-bound review
+DeepBook swap, Predict funding and Predict order reviews emit it. When an account-bound review
 completes every evidence stage (local unsigned transaction material, internal
-digest commitment, object ownership, quote/policy provenance, human-readable
-review facts, and review-time simulation), the review layer assembles those
+digest commitment, object ownership, action-specific terms, human-readable
+review facts and review-time simulation), the review layer assembles those
 private artifacts into a schema-validated `TransactionReviewData` and
-records it on the public review state as `transactionReviewData` on a
-`ready_for_wallet_review` status. If any required evidence is
-missing or fails contract validation, no contract is emitted and the review
-stays blocked with `blockedReason: "wallet_review_contract_emit_missing"`.
+publishes it as `transactionReviewData` only in the `ready_for_wallet_review`
+state. Missing or invalid required evidence blocks approval. Swaps require
+quote and policy provenance. A swap contract emission failure reports
+`blockedReason: "wallet_review_contract_emit_missing"`. A missing diagram
+alone leaves an emitted swap contract intact. Predict funding and orders
+require both the contract and diagram. If either is unavailable at assembly,
+the result is `refresh_required` with `review_update_failed` and the
+`predict_contract` check.
 
-If that stored failure's private evidence later becomes invalid, current state
+If a stored swap failure's private evidence later becomes invalid, current state
 retains the failure reason and stage provenance with `evidenceValidity:
 "invalidated"` and removes the material-derived public summaries. Fresh
 computation still validates every required summary; invalidation does not permit
@@ -36,16 +40,15 @@ the backend to the wallet through WalletConnect after atomic admission; there
 is no browser handoff endpoint. The adapter contract itself never signs or
 executes. The platform owns request authority and verified chain outcomes.
 
-## Final Acceptance Gate
+## Checks before wallet approval
 
 This contract defines the data checks required before wallet admission; it does
-not authorize a signature request. The current backend WalletConnect workflow
-requires an explicit permitted Review card action and approval in the wallet.
+not authorize a signature request. Only a permitted Review card action requests a wallet signature.
+Submission requires individual approval in the wallet and backend checks.
 The term signable adapter identifies this transaction-review contract, not a
 claim that every displayed proposal is eligible for signing.
 
-The gate binds three views of the action to one transaction commitment, so a
-user cannot sign something different from what they reviewed:
+The backend binds review, simulation and wallet handoff to one transaction commitment.
 
 - The commitment is a digest (hash) of the exact serialized transaction bytes
   that will be signed, represented as the Sui transaction digest. The commitment
@@ -57,11 +60,10 @@ user cannot sign something different from what they reviewed:
   that same commitment.
 - Any bytes handed to the wallet must hash to that same commitment.
 
-The acceptance criterion is strict equality: review-commitment equals
-simulation-commitment equals handoff-commitment. If any is missing or differs,
+Review, simulation and handoff must have the same digest. If any is missing or differs,
 the contract is invalid and signing stays blocked.
 
-### Transaction byte lifecycle (closes the handoff loophole)
+### Transaction byte lifecycle
 
 The signable bytes must have exactly one origin and one handoff path, so an
 adapter cannot display a commitment while signing different bytes through a side
@@ -74,9 +76,11 @@ channel:
   `reviewSessionId`. They never appear in an MCP tool response or in the
   review-API JSON an AI client reads; those surfaces carry the commitment hash
   only.
-- Transport: the only byte path is the private backend to the wallet through
-  its approved WalletConnect session. No browser signer or MCP response carries
-  bytes or signatures.
+- Only the backend sends bytes to the wallet for signing through WalletConnect.
+  The configured Sui node also receives bytes for review simulation, signed
+  material for submission and the required verification inputs for
+  [zkLogin](WALLET_CONNECTION.md#transaction-approval). No browser signer or
+  MCP response carries bytes or signatures.
 - Binding: before requesting a signature, recompute the stored bytes' digest
   and require equality with both reviewed producers. Verify the returned bytes'
   digest and selected account's signature again before one backend submission.
@@ -89,13 +93,13 @@ channel:
   outcomes retain the known digest and may be read again, never resubmitted.
   A later explicit reviewed revision has a new attempt while prior facts remain.
 
-The current DeepBook adapter requests a DEEP-fee quote first. A positive quoted fee can be allocated from the DEEP balance available after reserving any DEEP input principal. For a quote with zero DEEP allocation, a DEEP output, or insufficient available DEEP, it obtains an input-fee quote and builds with a zero-DEEP coin. The final quote supplies the principal, expected input spend and return, expected output, fee treatment and observation time. The Review shows a separate fee allocation only when the builder supplies a fee coin with positive value. An input-inclusive fee has no itemized amount. Gas is assessed separately.
+The DeepBook swap adapter requests a DEEP-fee quote first. A positive quoted fee can be allocated from the DEEP balance available after reserving any DEEP input principal. For a quote with zero DEEP allocation, a DEEP output, or insufficient available DEEP, it obtains an input-fee quote and builds with a zero-DEEP coin. The final quote supplies the principal, expected input spend and return, expected output, fee treatment and observation time. The Review shows a separate fee allocation only when the builder supplies a fee coin with positive value. An input-inclusive fee has no itemized amount. Gas is assessed separately.
 
 The public quote and the account-bound Review date each quote when its final raw response arrives. The 30-second window for a new approval starts at that instant for the selected fee mode. Waiting for a fee-policy or account read consumes the remaining time.
 
 Swap policy evidence v3 binds these facts to the material. The requested tolerance in basis points sets the raw minimum to `expected − floor(expected × bps / 10000)`. The adapter evaluates the selected quote after receipt and the 30-second deadline is exclusive. The installed adapter verifies its enforcement method against the decoded final transaction, including the payment asset and destination, principal, positive output floor, fee cap, and return of change. The minimum failure display requires a matching digest and guarded command or the precise protocol abort. Preserve the observed outcome when optional details fail validation. Public historical reviews retain the values recorded when prepared.
 
-Predict account funding uses `predict_funding_review`. The shared contract binds the selected account, reviewed digest, gas, ownership and checks-enabled simulation. The funding review carries the existing wrapper exposure observed for this same account. A USDC movement carries the exact raw transfer quantity. Creation alone carries the gas budget. The movement and destination come from the verified transaction commands, and the output policy is `not_required_for_action`.
+Predict account funding uses `predict_funding_review` without a market quote. Creation with an initial deposit binds both actions to one transaction. The shared contract binds the selected account, reviewed digest, gas, ownership and checks-enabled simulation. The funding review carries the existing wrapper exposure observed for this same account. A USDC movement carries the exact raw transfer quantity. Creation alone carries the gas budget. The movement and destination come from the verified transaction commands, and the output policy is `not_required_for_action`.
 
 A `predict_order_review` binds one game revision, owner, wrapper, internal account, market, direction and account quote to the reviewed digest. The MCP request supplies proposed amounts and tolerance without establishing user authorship. The quote and request tolerance determine the adapter's floor. Card input and wallet approval remain separate. Its conditional floor is the first whole lot at or above the quoted gross winning payout reduced by the chosen basis points. The signed transaction caps the desk fee, checks the retained balance and passes the remaining budget and floor to `enqueue_exact_cost`. A checked read of the returned record enforces the strict pricing cutoff. Ownership, simulation and final material verification apply before wallet dispatch. SUI gas is separate. The floor applies only to a winning fill. Later queue evidence determines actual delivery.
 
@@ -418,8 +422,10 @@ produce a valid review. The existing human review evidence explains the funding
 form without publishing private artifacts or creating signing authority.
 
 Different gas owners, sponsor withdrawals, unsupported reservation formats, and
-unverified funding remain blocked. Supported adapters still require the same quote,
-amount, ownership, human review, simulation, wallet approval, and digest checks.
+unverified funding remain blocked. The gas funding method leaves each
+adapter’s required amount, ownership, human review, simulation, wallet
+approval and digest checks intact. Swaps and Predict orders also retain
+their respective quote checks.
 
 The current review producer uses `client.transactionExecutionService.simulateTransaction`.
 A stored public record identifies the provider that produced its evidence; reading

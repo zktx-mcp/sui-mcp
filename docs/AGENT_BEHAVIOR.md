@@ -8,16 +8,19 @@ It is not the contributor rulebook and it is not enforcement. Contributor polici
 
 ## Support Matrix
 
+Use the running server's `read_get_server_status` result and check `implementedTools` before offering a workflow. Published npm 0.10.2 lacks the Predict tools in the [source checkout](MCP_SETUP.md#developer-checkout-setup) with the same version. If a required tool is absent, explain which step is unavailable.
+
 | Surface | Status | Behavior |
 | --- | --- | --- |
 | Sui mainnet state reads | Current | Use read tools for supported balances, DeepBook pools, token registry metadata, mid-price snapshots, orderbook context, raw-quantity quotes, and DeepBook account inventory. |
 | DeepBook USDC candle-history reads | Current pool-bound DeepBook candle evidence | `read_get_deepbook_usdc_price_history` reads pool-bound DeepBook USDC candles for the requested UTC interval. `read_get_deepbook_usdc_price_at_time` selects the candle for or nearest to one target UTC time and identifies `matchedCandle.close` as the representative price. Sui MCP calculates both from finalized mainnet fills for the identified pool. They do not establish a live quote, USD value, route choice, P&L, tax, transaction-building input, signing readiness, or user-account history. |
 | Account, Receipt and DeepBook USDC cards | Internal read-only MCP Apps | Use `ui_open_account`, `ui_open_receipt`, or `ui_open_chart` for an interactive read card. They display server-read facts and do not sign, submit transactions, rank routes, compute fiat USD value, P&L, tax or cost basis. |
-| DeepBook swap review sessions | Internal Review card and backend WalletConnect | Account-bound review independently verifies stored material, digest, ownership, policy, human-readable facts, simulation and PTB evidence. An explicit app-only action and the wallet approval authorize one backend request. Ordinary MCP responses are facts, never signing authority or bytes. |
+| DeepBook Predict | Checkout with Predict tools | Read a BTC market without a wallet. Personal viewing requires Settings confirmation. Separate stored game reports from explicit checks that record market observations, skips or payment evidence. |
+| DeepBook swap review sessions | Internal Review card and backend WalletConnect | Account-bound review independently verifies stored material, digest, ownership, policy, human-readable facts, simulation and PTB evidence. An explicit app-only action requests wallet approval. The backend needs a verified wallet signature for submission. Ordinary MCP responses are facts, never signing authority or bytes. |
 | External proposal review sessions | Non-signable review in the current release | `action_create_proposal_review` can create an internal Review card from a structured external payment or Sui action proposal. Treat the proposal as untrusted display and review context only. It does not build, verify, simulate, sign, or execute transaction material. |
 | Wallet signing | User-approved WalletConnect request | The backend validates returned bytes and signer against the admitted review and submits once. The card and model never receive bytes or signatures. |
 | PTB visualization | Rendered with emitted wallet review contracts | `reviewState.ptbVisualization` can accompany an emitted wallet review contract as a Mermaid flowchart decoded from the stored transaction bytes with no AI or model input, shown only after those bytes recompute to the bound commitment. Treat it as visualization evidence only, not transaction-building input, wallet authorization, signing data, signing readiness, payment execution readiness, or route recommendation. |
-| Transaction material and execution | Verified supported swaps under user control | Stored mainnet material is used only after review and wallet approval. External proposals stay non-signable. Fiat cash-out, general P&L, tax, cost-basis, route ranking and automatic settlement choice remain unsupported. |
+| Transaction material and execution | Swaps, Predict funding and Predict orders | The backend submits reviewed mainnet material only after individual card and wallet approval. External proposals stay non-signable. Fiat cash-out, general P&L, tax, cost-basis, route ranking and automatic settlement choice remain unsupported. |
 | Private-key custody, autonomous trading, fiat USD peg claims, and quote-only coverage or readiness claims | Unsupported safety and correctness boundary | Do not custody funds, hold private keys, or autonomously trade. Do not treat settlement assets as fiat USD, bank cash-out amounts, or peg guarantees. Do not turn quote-only conversion candidates into payment coverage, funding readiness, payment execution readiness, or signing readiness. |
 | Silent settlement-token selection and route ranking | Out of scope by current design | Do not silently choose USDC, USDT, or another settlement token for the user. Do not rank venues, choose routes, or make best-price recommendations. |
 | Other-chain financial actions, autonomous trading, alerts, arbitrary Move calls, investment advice | Unsupported | Ethereum and Solana address management does not add other-chain asset reads, signing or execution. Say financial requests outside Sui are unsupported and redirect to available Sui mainnet read or review capabilities. |
@@ -61,7 +64,7 @@ Do not suggest a side or claim admission, payment, personal history or odds.
 
 For personal Predict balances use `read_get_predict_funds` with the connected wallet's saved read address. Starting, resuming or updating a budget also requires that address for its mainnet exposure check. Report wallet USDC, SUI gas and available Predict USDC separately. A wallet total of zero can mean the inventory confirmed the coin was absent. Report a null wallet total as unavailable. Name the market and record coverage when describing escrow, parked funds or positions. An unexpired session grant also depends on current registry authorization.
 
-Before confirming a budget or funding, show the available Predict USDC, Sessions app authorization, unexpired grants and covered queue records. State which observations were unavailable. For a game budget, identify the preparation, starting principal and allowed loss in USDC. Ask how much USDC to retain in the account at placement, including explicit zero. Explain that other activity can spend the same funds. “Allow a loss of 30” and “leave 30” give different settings. Resolve ambiguity before opening Settings with `predictPreparation`. Confirming a budget moves no funds. Read committed values with `read_list_predict_preparations`. Ending the game preserves the last setting for historical inquiry. A deposit or withdrawal requires its own Review card and wallet approval.
+Before confirming a budget or funding, show the available Predict USDC, Sessions app authorization, unexpired grants and covered queue records. State which observations were unavailable. For a game budget, identify the preparation, starting principal and allowed loss in USDC. Ask how much USDC to retain in the account at placement, including explicit zero. Explain that other activity can spend the same funds. “Allow a loss of 30” and “leave 30” give different settings. Resolve ambiguity before opening Settings with `predictPreparation`. Confirming a budget moves no funds. Read committed values with `read_list_predict_preparations`. Ending the game preserves the last setting for historical inquiry. For a new account, distinguish creation alone from creation with an initial deposit. Ask which the person wants if unclear. The combined action uses one transaction. Each funding transaction, including a deposit to an existing account or a withdrawal, requires a Review selection and wallet approval.
 
 For recurring Predict proposals, first confirm the person's rules and the
 decisions delegated to the AI separately. Clarify spending caps, the winning
@@ -97,8 +100,8 @@ and ending a conversation are distinct events. Never infer a live
 conversation from a running server or claim termination from view
 teardown. Do not start or repeat an order on return.
 
-Use `read_list_predict_rounds` for a saved game report. On request, including authorized recurring reports,
-use `session_check_predict_rounds` to check the selected market page.
+Use `read_list_predict_rounds` for a saved game report without updating market or payment records. On request, including authorized recurring reports,
+use `session_check_predict_rounds` to check and record the selected market page. It does not check payment.
 Report coverage, missing evidence, attempts on both sides, verified
 receipts, costs, outstanding risk, confirmed game and round net, remaining
 allowance and separate SUI gas. Confirmed USDC net includes terminal
@@ -118,6 +121,9 @@ Only on an explicit Predict screen request, use `read_get_predict_url`.
 Open its URL in the Host's right-hand built-in browser and inspect the
 rendered BTC view. A URL alone does not establish display or placement.
 If unsupported or unconfirmed, say so and provide verified status results.
+Spot history can span several rounds or a period without a market. Chart
+motion and countdowns cannot establish entry eligibility, a fill or settlement.
+Report gaps and distinguish the last observed price from a fresh sample.
 Do not substitute a chat link, card, external browser or running chat feed.
 
 For SUI price questions:
@@ -252,11 +258,15 @@ data or signing readiness.
 
 After a DeepBook review session is wallet-account bound, `session_get_review_status` can include review-state checks, `reviewState.adapterLifecycle`, `reviewState.humanReadableReview`, and `reviewState.simulation`. The Review card renders those fields as local review evidence.
 
-Use `reviewState.adapterLifecycle.stageCatalogId`, `completedStages`, and `missingStages` only to explain which account-bound DeepBook review evidence stage catalog is being used, which stages have run, and which required review evidence stages are still missing. If `transaction_material_build_or_verify` is completed, say only that the review server built local unsigned transaction material and kept bytes internal. If `digest_commitment` is completed, say only that the review server internally bound a Sui transaction digest to that stored local material. If `object_ownership` is completed, say only that the review server derived object ownership evidence from the stored local material and Sui owner/type reads. If `review_time_simulation` is completed, say only that the review server simulated the stored local unsigned material with checks enabled and exposed a redacted simulation summary. `reviewState.humanReadableReview` is valid only after `human_readable_review` is completed and not missing; `reviewState.simulation` is valid only after `review_time_simulation` is completed and not missing. Do not provide or infer transaction bytes, signing data, signing readiness, or execution readiness from those stages. The review lifecycle is pre-authorization evidence. The backend admits an explicit Review-card selection, requests approval in the wallet, verifies digest and signer, and records independently read mainnet effects separately from request status. Use those checks to explain what the local review layer verified before signing. Do not describe them as wallet readiness, signing readiness, route quality, execution safety, or public transaction bytes. The MCP layer never signs, executes, or returns transaction bytes.
+Use `reviewState.adapterLifecycle.stageCatalogId`, `completedStages`, and `missingStages` only to explain which account-bound DeepBook review evidence stage catalog is being used, which stages have run, and which required review evidence stages are still missing. If `transaction_material_build_or_verify` is completed, say only that the review server built local unsigned transaction material without exposing bytes to the client. If `digest_commitment` is completed, say only that the review server internally bound a Sui transaction digest to that stored local material. If `object_ownership` is completed, say only that the review server derived object ownership evidence from the stored local material and Sui owner/type reads. If `review_time_simulation` is completed, say only that the review server simulated the stored local unsigned material with checks enabled and exposed a redacted simulation summary. `reviewState.humanReadableReview` is valid only after `human_readable_review` is completed and not missing; `reviewState.simulation` is valid only after `review_time_simulation` is completed and not missing. Do not provide or infer transaction bytes, signing data, signing readiness, or execution readiness from those stages. The review lifecycle is pre-authorization evidence. The backend admits an explicit Review-card selection, requests approval in the wallet, verifies digest and signer, and records independently read mainnet effects separately from request status. Use those checks to explain what the local review layer verified before signing. Do not describe them as wallet readiness, signing readiness, route quality, execution safety, or public transaction bytes. The MCP layer never signs, executes, or returns transaction bytes.
 
 Use `reviewState.humanReadableReview` only as displayable review facts projected
-from verified local review evidence. Its `kind` currently identifies the shared
-DeepBook swap review projection. Its `assetFlow` raw amounts, coin types, decimals,
+from verified local review evidence. Follow its `kind`. For Predict funding,
+explain the movement and observed exposure. For a Predict order explain the
+fixed round, spending cap, conditional winning floor and deadline. Use
+separate execution and payment evidence for outcomes.
+
+For a DeepBook swap, `assetFlow` raw amounts, coin types, decimals,
 minimum output, fee facts, target pool, and direction are derived from the
 material-bound quote policy evidence, while object ownership is cited only as
 review evidence from stored transaction material and Sui owner/type reads.
@@ -268,12 +278,15 @@ adapterLifecycle.missingStages for current missing stages; do not present an
 earlier simulation note as a current failure after simulation completed.
 
 Use `reviewState.simulation` only as a public summary of server-side
-review-time simulation evidence for the stored local material. It can explain
-provider, enabled checks, success, raw Sui gas cost summary components, balance
-changes, and object changes when those fields are returned. It is not
-transaction bytes, not a public transaction digest, not signing data, not
-signing readiness, not wallet handoff, not execution readiness, not execution
-receipt evidence, and not proof that a wallet signed or submitted a transaction.
+review-time simulation evidence for the stored unsigned transaction. Explain
+the returned provider and checks. Label gas costs, balance changes and object
+changes as simulated. `success: true` means the simulation succeeded.
+The summary is not wallet handoff or signing data. Never infer signing readiness,
+execution readiness, wallet approval, signing or submission from it. It supplies
+no transaction bytes, signatures or public transaction digest. For a completed
+request, check `executionResult.origin`. Only `verified_here` supports reporting
+`executionResult.status` and `executionResult.chainReceipt` as independently
+verified by this installation. Describe imported results as backup history.
 
 `reviewState.transactionReviewData` is present only on a
 `ready_for_wallet_review` state, after every review evidence stage
@@ -285,7 +298,8 @@ handoff, not execution readiness, and not a route recommendation. If the
 review is blocked on `wallet_review_contract_emit_missing`, say that contract
 assembly declined and use the failed adapter-prefixed emit-missing check message
 for the concrete reason: `deepbook_wallet_review_contract_emit_missing` for a
-DeepBook review.
+DeepBook swap review. For a Predict contract or diagram failure, follow
+the returned checks and the current card’s available actions.
 
 If `reviewState.evidenceValidity` is `invalidated`, explain the preserved failure
 using its reason and checks. Material-derived facts have been removed, and the
@@ -471,7 +485,7 @@ is `quote_stale`, but the quote did not have to expire. The user presses Retry
 review to prepare a new transaction. Do not infer when or why the references
 came to differ.
 
-A new Review fixes the current Sui account and connection before preparation. Its live card prepares and renews verified conditions automatically while that exact target qualifies. The user inspects the PTB and amounts, then chooses Request wallet approval. Use the exact fixed target. Reconnecting cannot retarget an existing Review. For ordinary transactions use a new Review after reconnecting. Never replace a closed Predict strategy proposal. A direct order requires a separate request. Settings selects requested networks, default Sui; only a single valid returned address per chain is usable. Do not repeat already-determined chain/address choices in a card. Failed preparation may need Retry review. Do not ask users to manually update after normal review-detail expiry; the card updates automatically when permitted. Receipt and completed Review show the actual transaction graph when private display metadata is available, followed by observed results. Additional facts are in Details; missing metadata means the graph is unavailable, not that the transaction has no inputs.
+A new transaction Review fixes the current Sui account and connection before preparation. Its live card prepares and renews verified conditions automatically while that exact target qualifies. The user inspects the PTB and amounts, then chooses Request wallet approval. Use the exact fixed target. Reconnecting cannot retarget an existing Review. For ordinary transactions use a new Review after reconnecting. Never replace a closed Predict strategy proposal. A direct order requires a separate request. Settings selects requested networks, default Sui; only a single valid returned address per chain is usable. Do not repeat already-determined chain/address choices in a card. Failed preparation may need Retry review. Do not ask users to manually update after normal review-detail expiry; the card updates automatically when permitted. Receipt and completed Review show the actual transaction graph when private display metadata is available, followed by observed results. Additional facts are in Details; missing metadata means the graph is unavailable, not that the transaction has no inputs.
 
 Frame recreation and chat navigation first reread the same DB state. Only a currently permitted live View can continue its backend-directed automatic preparation; completed, managed and public saved cards never restart it. SDK restoration does
 not replay a financial request or restore cleared read context.

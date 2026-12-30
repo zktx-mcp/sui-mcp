@@ -1,6 +1,6 @@
 # Sui DeFi Mainnet Contract Survey
 
-Status: GitHub-tracked protocol research note. This file is not an npm package
+This mainnet research note is not an npm package
 document, not an MCP resource, not a registry allowlist, not a supported-protocol
 list, not a live liquidity source, not a quote source, not a route
 recommendation source, not signing readiness, and not a safety guarantee.
@@ -13,7 +13,7 @@ inspect the package or object onchain, and compare the result with the pinned
 SDK/source that this repository actually uses.
 
 The implemented matching rules and their limits are described in
-`protocols/sui-defi-activity-classifier-spec.md`. This file does not set future
+`protocols/sui-defi-activity-classifier-spec.md`. This file does not set
 adapter, inventory, routing or signing requirements.
 
 ## Current Product Boundary
@@ -55,7 +55,7 @@ Resolution source: direct POST to `https://mainnet.mvr.mystenlabs.com/v1/resolut
 | `@cetuspackages/clmm` | `0x25ebb9a7c50eb17b3fa9c5a30fb8b5ad8f97caaf4928943acbcff7153dfee5e3` | Cetus CLMM package at the source snapshot. |
 | `@suilend/core` | `0xe53906c2c058d1e369763114418f3c144d1b74960d29b2785718a782fec09b61` | Suilend current MVR package; the recorded market type package remains separate evidence. |
 
-The same probe did not resolve the guessed names `@deeptrade/core`,
+The snapshot contains no verified resolutions for `@deeptrade/core`,
 `@aftermath/afsui`, `@aftermath/aftermath`, `@aftermath/staking`,
 `@aftermath/liquid-staking`, or `@aftermath-finance/afsui`. Do not add an MVR
 name for those surfaces without a verified source or a successful resolution.
@@ -69,7 +69,7 @@ deliberate refresh compares current MVR resolution, historical package IDs, and
 the source material named in each row.
 
 MVR current package resolution is package provenance, not a freshness guarantee
-for future labels. Shared objects require separate source or mainnet object
+for activity labels. Shared objects require separate source or mainnet object
 verification because MVR does not verify registries, pools, vaults, markets,
 caps, or protocol configuration objects. Changing a package, shared object,
 source note, or label claim must be paired with classifier docs/tests before it
@@ -234,7 +234,7 @@ Surfaces identified by the research snapshot:
 
 - afSUI liquid staking: stake, unstake, exchange-rate read, epoch handling,
   referral, and treasury components.
-- The first transaction activity classifier pass uses the afSUI package rows
+- The transaction activity classifier uses the afSUI package rows
   only for event/object/package evidence until callable entrypoints are
   verified.
 - AMM pool, liquidity provider position, pool registry, protocol fee vault,

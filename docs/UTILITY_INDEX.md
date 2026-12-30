@@ -6,7 +6,7 @@ This document owns manual utility and script boundaries. It distinguishes source
 
 Tool behavior references live in `docs/MCP_TOOLS.md`. Installation and client setup live in `docs/MCP_SETUP.md`.
 
-Rows that name MCP tools describe existing product tools.
+Rows that name MCP tools describe the [source checkout](MCP_SETUP.md#developer-checkout-setup). Published npm 0.10.2 lacks the Predict tools and inputs. Check `implementedTools` on the running server.
 
 Rows that name `npm` commands or `scripts/` files describe manual utility surfaces only.
 
@@ -28,8 +28,8 @@ Source-checkout scripts are not packaged product commands, MCP tools, review-tim
 | DeepBook USDC price at time | `read_get_deepbook_usdc_price_at_time` | Implemented | Selects the pool-bound DeepBook USDC candle for or nearest to one target UTC time. Not a utility script, live quote, USD value, P&L, route recommendation, transaction-building input, or signing readiness. |
 | Predict strategy | `session_check_predict_strategy`, `action_start_review` | Implemented | A confirmed game and a Host-verified conversation allow a round decision and a separate Review. Only the person can request and approve a wallet transaction. |
 | Predict rounds | `read_list_predict_rounds`, `session_check_predict_rounds` | Implemented | Reads a game’s recorded attempts, results, payment evidence and loss allowance. Explicit history checks look up bounded BTC market slots. |
-| Direct Predict orders | `action_start_review`, `session_get_execution_result` | Implemented | Reviews one BTC direction and fee-inclusive budget, requests wallet approval and checks the recorded attempt for queue events, settlement and delivery. |
-| Predict funds and game preparation | `read_get_predict_funds`, `read_list_predict_preparations`, `settings_create_local_settings_session`, `action_start_review` | Implemented | Reads wallet and Predict balances, confirms game budgets in Settings and reviews account creation or USDC transfers. |
+| Direct Predict orders | `action_start_review`, `session_get_execution_result` | Implemented | Opens Review for one BTC direction and fee-inclusive budget. Only the person can request approval on the card. The result tool checks an eligible attempt for queue events, settlement and delivery. |
+| Predict funds and game preparation | `read_get_predict_funds`, `read_list_predict_preparations`, `settings_create_local_settings_session`, `action_start_review` | Implemented | Reads wallet and Predict balances, opens Settings for the person to confirm a game budget, and opens Review for account creation or USDC transfers. |
 | DeepBook USDC candle chart card | `ui_open_chart` | Implemented | Internal read-only MCP Apps card displaying USDC-denominated candles from DeepBook Indexer or onchain fills. Shows the selected pool, requested UTC range and candle limit with the saved result. Not a utility script, live feed, wallet connection, trading interface, fiat USD value, P&L, route recommendation, transaction-building input, or signing readiness. |
 | Quote calculation | `read_quote_deepbook_action` | Implemented | Quotes raw integer DeepBook quantities with pinned SDK transaction builders and raw `u64` simulation return values. |
 | Display amount quote | `read_quote_deepbook_display_amount` | Implemented | Converts explicit source display amounts through pinned DeepBook token units before quoting; returns exact decimal display quote strings plus raw quote evidence. Quote semantics mark payment coverage and shortfall contribution unavailable. |

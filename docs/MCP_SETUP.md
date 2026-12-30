@@ -4,11 +4,16 @@ This is the setup guide for Sui MCP clients. It owns installation, MCP client co
 
 It does not define tool field contracts or response wording. Use `docs/MCP_TOOLS.md` for the MCP API reference and `docs/AGENT_BEHAVIOR.md` for the answer playbook.
 
-The normal path is **install once with npm → register the command in each app → ask your first question**. No source checkout or special installation folder is required.
+## Choose your installation
 
-These instructions describe `@zktx.io/sui-mcp@0.10.2`. Check the version available from npm before installing or changing an existing registration. For a different release, use its versioned guide.
+| Installation | Launch command | Data and capabilities |
+| --- | --- | --- |
+| [Published npm package](#published-package-setup) | `sui-mcp` | `sui-mcp.local-data.3`. Public reads, activity, cards and wallet-approved DeepBook swaps. No Predict tools. |
+| [Source checkout with Predict](#developer-checkout-setup) | `node` with the absolute path to the built script | `sui-mcp.local-data.7`. Adds one-minute BTC markets, games, funding and individually approved orders. |
 
-Already using Sui MCP? Follow [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation) before replacing a running installation.
+Both report `@zktx.io/sui-mcp` version `0.10.2`. [Check the running tools](#1-confirm-the-running-server) in each app. Apps that read MCP resources receive the documents from the installation they run.
+
+**Already installed?** [Follow the update steps first](#updating-an-existing-sui-mcp-installation). Resolve outstanding requests, stop the shared server and keep each format's data and backups separate. Switching formats requires an empty folder on first use.
 
 - [Install with npm](#published-package-setup)
 - Choose your app: [Codex](#codex), [Claude Desktop](#claude-desktop), [Claude Code](#claude-code), [Cursor](#cursor), or [Antigravity App](#antigravity-app)
@@ -29,11 +34,13 @@ node --version
 npm --version
 ```
 
-Look for `v24.x` or `v22.x` and an npm version number. If either command is missing, install Node.js and reopen the terminal. You can run the installation commands from any folder.
+Look for `v24.x` or `v22.x` and an npm version number. If either command is missing, install Node.js and reopen the terminal. Run the global npm install from any folder. Build a checkout from its project root.
 
 Interactive cards require the app's MCP Apps support. A local stdio connection alone does not establish card support. Clients without it can use ordinary read tools, including public-address reads, but cannot run Connect, Disconnect, Review or Settings workflows. The wallet-free text example below works without cards.
 
 ## Published Package Setup
+
+For public reads and swaps, install once with npm and register the command in each app. For Predict, go directly to [Developer Checkout Setup](#developer-checkout-setup).
 
 ### Install once with npm
 
@@ -64,6 +71,8 @@ Tell the agent which app you use and which published version you want. For examp
 > Set up the published Sui MCP package for **[my app]**. Check the available version of `@zktx.io/sui-mcp` on npm and use the matching setup guide. Preserve my other MCP servers. If my data format is incompatible, explain the options and preserve my data unless I explicitly choose deletion. If Sui MCP is already registered, inspect that registration and follow the update instructions before replacing anything. If the tool is missing, check the local app’s Sui MCP startup log or ask me for its error line. After the app reloads, call `read_get_server_status` in that same app and report the returned package, version and network. If you cannot make the call, tell me how to run it and leave the running version unconfirmed.
 
 ## Codex
+
+The app examples use the global npm command. Menu labels vary by version. Card display and file transfer depend on the current connection. For the source checkout, use the [checkout command, arguments and data folder](#developer-checkout-setup) in the same registration.
 
 Codex Desktop, CLI and IDE integrations on the same Codex host share MCP configuration. You can configure the desktop app without installing the CLI separately.
 
@@ -183,6 +192,8 @@ Use Sui MCP to show its package name, server name, version and network.
 
 The app should call `read_get_server_status`. Confirm `packageName` is `@zktx.io/sui-mcp`, `serverName` is `sui-mcp`, `version` is `0.10.2` and `network` is `mainnet`. These are the expected identifiers, not a sample observation. If the version differs, use [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation) rather than assuming the new installation replaced a running server.
 
+Both builds use these identifiers. Ask the app to check `implementedTools` in the same response. The checkout described here lists `read_get_deepbook_predict`, `read_get_predict_url` and `session_check_predict_strategy`. Published 0.10.2 has none of them. If the tools differ from what you expect, check the actual command, arguments and data folder in every app. Stop all connections before changing builds. A version match alone cannot identify the executable.
+
 ### 2. Try a read without connecting a wallet
 
 ```text
@@ -225,11 +236,11 @@ Before evidence-policy checks, record `packageName`, `version`, `evidencePolicy.
 
 ## Using Multiple Apps
 
-You can use Sui MCP from several local apps at the same time, for example Codex and Claude Desktop on the same computer under the same operating-system user. Install the npm package once and register `sui-mcp` in each app; you do not need a separate server installation or wallet pairing per app.
+You can use Sui MCP from several local apps at the same time, for example Codex and Claude Desktop on the same computer under the same operating-system user. Install the npm package once or build the checkout once. Register the same installation in each app under `sui-mcp`; you do not need a separate server installation or wallet pairing per app.
 
 With default settings, the apps automatically use the same local backend, data folder, saved settings and one current wallet connection. A connection made or disconnected in one app affects the current connection seen by the others. There is still only one connection with one fixed address per approved chain, not one wallet connection per app. Completed cards keep their original results; another app's actions do not reopen or rewrite them. Transaction approval is required for every transaction.
 
-All participating apps must use the same package release and configuration. If you deliberately override `SUI_MCP_DATA_DIR` or `SUI_MCP_REVIEW_PORT`, use the same values in every app; these overrides are not needed for normal setup. An incompatible running backend is refused rather than replaced. This sharing is local to the computer/user, not a remote or cloud connection.
+All participating apps must use the same build, package release and configuration. For a checkout, reuse the same absolute script path and dedicated data folder in each app. Use identical data directory, port and [endpoint overrides](#advanced-runtime-settings) across participating apps, including which variables are unset. A fresh npm installation needs no overrides. An incompatible running backend is refused rather than replaced. This sharing is local to the computer/user, not a remote or cloud connection.
 
 When updating the package or applying stored endpoint changes, stop Sui MCP in all participating apps and let the shared backend exit before reopening them. Closing one chat or one app may leave the backend running for the others. Follow [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation); an ordinary second-app registration does not require reinstalling the package or repeating a completed connection test.
 
@@ -270,47 +281,50 @@ messages. See [MCP Tools](MCP_TOOLS.md) for request and error semantics.
 
 ## Developer Checkout Setup
 
-Use Node.js 22.12 or newer within 22.x, or Node.js 24 or newer, for source builds
-and tests. These ranges satisfy Vite, Rolldown and Vitest together. The installed
-package's runtime requirement remains Node.js 22 or newer.
+For DeepBook Predict, build the source tree containing this guide. If obtaining a copy from the [source repository](https://github.com/zktx-mcp/sui-mcp), select a revision that includes Predict before cloning or downloading its archive. The default branch may lack these tools.
 
-This is optional for contributors and unpublished source builds. Normal npm installation does not require Git, a repository checkout, build commands or a custom runtime path. Install Git as well as Node.js before using this path:
+Check that your copy contains `src/predict/view.ts`, `src/core/session/predictStrategy.ts` and `package-lock.json` before building for Predict. A public branch can have the same package version and different tools. If these files are missing, use the source revision that includes Predict. Installing the published package cannot add it.
 
-```bash
-git clone https://github.com/zktx-mcp/sui-mcp.git
-cd sui-mcp
-npm install
-npm run build
-```
+Use Node.js 24 with npm, network access for dependencies and Sui mainnet, and a local stdio client. Node.js 22.12 or later in 22.x and Node.js 26 or later also satisfy the build and test tools’ Node ranges. The package runtime declares Node.js 22 or newer.
 
-After building, use the app-specific registration instructions above, but replace the global command with `node` and the absolute path to the built file. Replace the example path with your checkout location; no particular checkout folder is required:
+1. If switching installations, [finish outstanding work and stop all participating apps](#updating-an-existing-sui-mcp-installation). Keep the published data folder and backups intact. Choose an unused absolute path outside the source tree and let Sui MCP create its private data directory. If you provide an existing directory for first use, it must be empty. On macOS and Linux it must belong to your OS user with no group or other permissions. Keep that path for subsequent launches. Use a separate directory for each incompatible format.
+2. Open a terminal in the source folder containing `package.json` and `package-lock.json`. Install dependencies including development packages, build, then print the absolute Node executable and script paths.
 
-Generic stdio MCP configuration:
+   ```sh
+   npm install --include=dev
+   npm run build
+   node -p "process.execPath"
+   node -p "require('node:path').resolve('dist/runtime/start.js')"
+   ```
 
-```json
-{
-  "command": "node",
-  "args": ["/absolute/path/to/sui-mcp/dist/runtime/start.js"]
-}
-```
+3. In the [app configuration](#codex), add or edit one local stdio server named `sui-mcp`. Set **Command** to the first path, **Arguments** to the second path as one argument, and **Environment** to `SUI_MCP_DATA_DIR` with your dedicated absolute directory. Replace all example paths. Use forward slashes or escaped backslashes in Windows JSON strings.
 
-Do not wrap the MCP stdio command in a shell script that writes ordinary text to stdout.
+   For a JSON client, the entry under `mcpServers` looks like this.
 
-On native Windows clients that need `cmd`, use the same command through `cmd /c`:
+   ```json
+   {
+     "sui-mcp": {
+       "command": "/absolute/path/to/node",
+       "args": ["/absolute/path/to/sui-mcp/dist/runtime/start.js"],
+       "env": { "SUI_MCP_DATA_DIR": "/absolute/path/to/sui-predict-data" }
+     }
+   }
+   ```
 
-```json
-{
-  "command": "cmd",
-  "args": ["/c", "node", "C:\\absolute\\path\\to\\sui-mcp\\dist\\runtime\\start.js"]
-}
-```
+   For Codex, use the equivalent server table.
 
-To delegate local setup to an AI coding agent, tell it:
+   ```toml
+   [mcp_servers.sui-mcp]
+   command = "/absolute/path/to/node"
+   args = ["/absolute/path/to/sui-mcp/dist/runtime/start.js"]
 
-```text
-Register this repository as a local stdio MCP server using the built /absolute/path/to/sui-mcp/dist/runtime/start.js file.
-Use the default Sui mainnet endpoint unless I explicitly ask for a custom provider.
-```
+   [mcp_servers.sui-mcp.env]
+   SUI_MCP_DATA_DIR = "/absolute/path/to/sui-predict-data"
+   ```
+
+4. Save and reload each app with those same paths and shared port. The app launches Node directly. Keep standard output free of shell messages. [Check the tools and list pools](#first-use-flow), then ask for [DeepBook Predict status](#deepbook-predict) without a wallet. A fresh profile needs a new wallet connection only for wallet-dependent features.
+
+To return to npm, settle outstanding work, stop all connections and restore the published command and its own data path in every app. Remove the checkout argument. If the published installation used the default folder, remove the checkout data override. Never import backups across formats.
 
 ## Commands
 
@@ -357,14 +371,16 @@ This downloads the requested published package as needed. On native Windows clie
 
 ### Updating an Existing Sui MCP Installation
 
-**Updating from 0.10.0 or 0.10.1?** Keep your existing data folder and backups. Published versions 0.10.0, 0.10.1 and 0.10.2 use `sui-mcp.local-data.3`. Skip step 3 when updating among those published releases. You still need to stop the shared backend because all connected apps must run the same package release.
+**Before changing builds**, resolve wallet prompts and check unconfirmed transactions in the original installation. Keep the review ID, attempt ID and digest for each unresolved transaction. Never resend to find out what happened. Stop Sui MCP in every app and wait for the shared backend to exit before switching.
 
-**Switching to the Predict-enabled source checkout?** Stop the published runtime in every app. Keep its folder and backups with that installation. Configure every app to launch the built checkout using the [developer checkout setup](#developer-checkout-setup) and a new empty `SUI_MCP_DATA_DIR`. Reconnect the wallet there. The checkout also reports version 0.10.2. Check its advertised tools for `session_check_predict_strategy`; its backups identify their format as `sui-mcp.local-data.7`. The npm commands below install the published package.
+**Switching between npm and the Predict checkout?** Follow [Developer Checkout Setup](#developer-checkout-setup) for the command and dedicated data path in either direction. Keep each folder and its backups with the matching build. The numbered steps below apply only to published npm upgrades.
+
+**Updating from 0.10.0 or 0.10.1?** Keep your existing data folder and backups. Published versions 0.10.0, 0.10.1 and 0.10.2 use `sui-mcp.local-data.3`. Skip step 3 when updating among those published releases. You still need to stop the shared backend because all connected apps must run the same package release.
 
 **Updating the published package from 0.9.5 or earlier?** Version 0.10.2 cannot open that folder or import its backups. It refuses the incompatible database at startup and leaves it unchanged. Follow step 3 to preserve the old records or explicitly discard them.
 
-1. [Check that npm has the exact version you intend to install](#published-package-setup). Before closing your current installation, settle pending wallet prompts. For an admitted transaction with an unknown outcome, keep the attempt ID and look up the same transaction digest. Resending a swap could execute it twice.
-2. Disable Sui MCP in every participating app or fully quit those apps. Wait for the shared backend to exit. Closing just a chat or window can leave the old process running.
+1. [Check that npm has the exact version you intend to install](#published-package-setup). Keep the existing installation if the target version is unavailable.
+2. Confirm that all participating apps have released the shared backend. Closing just a chat or window can leave the old process running.
 3. **For a database format change**, move the entire old Sui MCP data folder aside to keep it, or delete that folder if you explicitly choose to discard its contents. To read the preserved records, use an older Sui MCP release that supports their format. On restart the server creates a fresh, empty folder at the same path. If you prefer to leave the old folder in place, point every participating app to the same empty directory instead. See [folder locations and deletion effects](#database-format-mismatch).
 4. For a global install, run `npm install -g @zktx.io/sui-mcp@0.10.2` once and keep the `sui-mcp` launch command. If you use npx, update the exact package version in each registration.
 5. Reopen the connections. In each app [confirm the running version](#1-confirm-the-running-server) with `read_get_server_status`. Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.10.2` and `mainnet`. A fresh data folder starts with default settings. Reapply any custom endpoints or networks you use there and connect a wallet when needed.
@@ -442,7 +458,9 @@ Card addresses use `suimcp://` and `ui://sui-mcp/`; see
 
 ## DeepBook Predict
 
-Check that your connected server lists `read_get_deepbook_predict` and
+These instructions, including personal games, direct orders and recurring proposals, apply to the [Predict source checkout](#developer-checkout-setup). The published npm package at 0.10.2 does not include these tools.
+
+For a wallet-free public read, check that your connected server lists `read_get_deepbook_predict` and
 `read_get_predict_url`. Ask for Predict status for a single result, or ask to
 open Predict in the app's right-hand built-in browser. The browser must be
 able to reach the same computer's local Sui MCP port. No extra installation
@@ -495,7 +513,7 @@ code someone gives you. Check the wallet, viewing scope and deadline.
 Choose **Allow reading games**, then **Reload saved results** on Predict.
 If copying is unavailable, select the text and copy it manually.
 
-Choose a game or enter a starting budget. A game control prepares a
+Choose an existing game or enter the starting principal, allowed loss and amount to retain in the Predict account in USDC. A game control prepares a
 request to copy to chat. Confirm the change in Settings and reload the
 saved results. **Stop game** suspends new orders. **Resume game** opens
 a new revision. **End game permanently** closes that game. Changes stop
@@ -541,17 +559,17 @@ ask for saved rounds in chat with the game ID and wallet address.
 
 ## Direct Predict orders
 
-Use the source checkout with a new empty `SUI_MCP_DATA_DIR` and reconnect on mainnet. Keep folders and backups from `sui-mcp.local-data.3`, `.4`, `.5` or `.6` with the matching installation. The current format is `sui-mcp.local-data.7`. Restoring a compatible backup replaces local risk records. Imported games and orders are history only.
+Use the [Predict checkout](#developer-checkout-setup) with its dedicated data folder and a mainnet wallet connection. Keep folders and backups from `sui-mcp.local-data.3`, `.4`, `.5` or `.6` with the matching installation. The checkout uses `sui-mcp.local-data.7`. Restoring a compatible backup replaces local risk records. Imported games and orders are history only.
 
-1. Ask for Predict funds. Check the wallet's SUI for gas, available Predict USDC and other access to the account. If needed, review account creation or a deposit separately.
+1. Ask for Predict funds. Check the wallet's SUI for gas, available Predict USDC and other access to the account. For a new account, you can create it alone or include the first USDC deposit in the same transaction. For an existing account, request a deposit if needed. Each funding transaction requires its own Review and wallet approval before you place an order.
 2. State the game’s starting principal, maximum loss and how much USDC to leave in the Predict account on each order. Say zero explicitly if no reserve is needed. Confirm in Settings. The loss limit uses confirmed results across edits and holds back outstanding risk. Other apps can still spend from this account.
 3. Enter a total USDC budget on the Predict page and select UP or DOWN. Copy the fixed terms to chat, or identify the exact BTC round in chat. Name the game and choose a percentage tolerance for the quoted gross payout if you win.
-4. Check the reference, expiry, fee cap, maximum spend, winning payout floor and remaining approval time in Review. Approve this transaction on the card and in the mobile wallet. A late reply can miss the round. Select a new round explicitly if needed.
+4. Check the reference, expiry, fee cap, maximum spend, winning payout floor and remaining approval time in Review. To proceed, select **Request wallet approval** on the card, then approve the exact transaction in your mobile wallet. A late reply can miss the round. Select a new round explicitly if needed.
 5. Ask for the result of that order. Check again after expiry for market settlement and payment. A successful transaction can still lead to a refund with a retained fee. A losing fill can pay zero. Missing events, skipped payments and parked funds remain unresolved until the relevant evidence arrives.
 
 ## Recurring Predict proposals
 
-Direct orders work without a strategy or schedule. For recurring checks the
+Use the [Predict checkout](#developer-checkout-setup). Direct orders work without a strategy or schedule. For recurring checks the
 Host needs current-conversation scheduling aligned to UTC minute openings, a conversation identity on tool
 calls, access to Sui MCP during scheduled turns, and interactive cards.
 A schedule can run while the window is closed. A busy or unavailable Host
@@ -559,7 +577,7 @@ can miss a market or delay a report.
 
 1. Prepare a game as above. In the same chat describe your rules, what the AI may decide, the fee-inclusive order and round limits you want, and your winning payout tolerance or explicit permission to choose it. Ask to see the saved rules or change them in chat. Confirm each change in Settings. Limits apply to manual orders in this game too.
 2. Ask for a check at the opening of every one-minute BTC market and a report after each round here. Have the Host check the saved schedule against the market's UTC opening times. A timer started partway through a minute can miss every entry window. If the Host cannot confirm this alignment or run the tools here, recurring decisions cannot proceed.
-3. Review each proposed order. Choose wallet approval and approve on mobile, cancel the Review, or let the window expire. A closed proposal cannot be replaced or moved to the next market. A direct order needs your own separate request. Check the saved rounds for missed messages, decisions and late payments.
+3. Review each proposed order. Select **Request wallet approval** and approve in your mobile wallet, cancel the Review, or let the window expire. A closed proposal cannot be replaced or moved to the next market. A direct order needs your own separate request. Check the saved rounds for missed messages, decisions and late payments.
 4. Ask to stop or end the game and confirm in Settings. Check separately that the Host stopped the matching schedule. Closing the window or pausing the schedule alone does not revoke a pending wallet request. After a restart, confirm the strategy again before resuming checks. Review any withdrawal to the connected wallet separately.
 
 ## Wallet Connection Boundary
@@ -610,7 +628,7 @@ Restarting does not cancel a transaction on Sui or confirm remote disconnection.
 Check retained connections in your wallet app. Saved results and the known
 digests of submitted transactions remain available after restart. Nothing is resent automatically.
 An unsubmitted transaction needs a fresh Review and explicit wallet approval.
-A closed Predict strategy proposal cannot be replaced. A direct order requires
+In the Predict checkout, a closed strategy proposal cannot be replaced. A direct order requires
 a separate request. Normal initialization is not a failure warning.
 
 All clients sharing a data folder must use the same package release and the same
@@ -622,7 +640,7 @@ The product database names its own format, and the runtime also compares its
 structure with the current one. It checks the private SDK storage structure
 directly.
 
-Review requires an explicit card action and individual wallet approval. The
+Proceeding from Review to submission requires an explicit card action and individual wallet approval. The
 backend uses Sui sign-only requests, verifies returned bytes/digest/signer and
 submits once. Wallet support must be confirmed through its normal sign-only
 flow; an advertised namespace or rejected request is not sufficient. Account,
@@ -636,7 +654,7 @@ A card accepts one read selection. Moving between chats or recreating its frame 
 
 ## Local data format
 
-First-time installations automatically create the default data folder and database with built-in mainnet endpoints and initial Sui connection scope. No data-directory override or custom endpoint is required. Wallet-dependent features require a connection; public-address reads do not.
+First-time npm installations automatically create the default data folder and database with built-in mainnet endpoints and initial Sui connection scope. No data-directory override or custom endpoint is required. Wallet-dependent features require a connection; public-address reads do not.
 
 A mismatched existing database is refused before writes; incompatible databases and backups are not migrated or converted. The published 0.10.2 package uses `sui-mcp.local-data.3`. The Predict-enabled source checkout uses `sui-mcp.local-data.7`. Each installation accepts only its own database and backup format. A database with different table, constraint or field definitions also requires an empty data folder. Startup leaves existing files and their committed records in place. Follow [Database format mismatch](#database-format-mismatch) to preserve the old files or explicitly choose a fresh start. Environment overrides keep their existing precedence. See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for the current format, backup scope and card-result retention. Card results do not expire with the input period and can increase DB size. Reset/import removes them along with the affected local data; it is not a card-only space cleanup operation.
 
@@ -661,6 +679,8 @@ keeps its result:
 - delete local records and saved settings;
 - check or restart the wallet connection service;
 - select a custom Sui network address or return to a built-in default.
+
+For the Predict checkout, backups also include game revisions, strategy text, decisions and order records. Protect the file as private data. Replacement can erase unresolved local exposure records. Imported games are history only. Viewing permissions and live strategy bindings do not transfer.
 
 Backups include chain-qualified address history, reviews, transaction and activity
 records, requested wallet networks and Sui endpoint settings. They do not contain
@@ -696,34 +716,35 @@ Settings validation rules:
 
 ## Advanced Runtime Settings
 
-`SUI_MCP_GRPC_URL` and `SUI_MCP_GRAPHQL_URL` are advanced temporary overrides for operators and smoke tests. They win over the stored local setting for the current process and do not mutate SQLite:
+Temporary endpoint overrides take precedence over saved addresses without changing SQLite. Set them in the app’s **Sui MCP server registration**. Starting a separate server in a terminal leaves the app’s environment unchanged. All apps sharing the backend must supply exactly the same overrides, even when an override matches a default.
 
-```bash
-SUI_MCP_GRPC_URL="https://fullnode.mainnet.sui.io:443" node /absolute/path/to/sui-mcp/dist/runtime/start.js
-```
+### Recover a failed endpoint
 
-```bash
-SUI_MCP_GRAPHQL_URL="https://graphql.mainnet.sui.io/graphql" node /absolute/path/to/sui-mcp/dist/runtime/start.js
-```
+1. Stop Sui MCP in every participating app and wait for the shared backend to exit. Keep the existing command, arguments, data directory and port. Use one app that supports Settings cards for recovery. Leave the other connections stopped.
+2. In that app’s server environment, set the variable for the failing service to its built-in mainnet address. Use `SUI_MCP_GRPC_URL` for a failing Sui node at startup or `SUI_MCP_GRAPHQL_URL` for a failing activity service. The examples show both entries. Merge only the needed entries into the existing environment, preserving any `SUI_MCP_DATA_DIR` and unrelated settings.
 
-Use this only when you need a one-run override or need to recover from a stored custom endpoint that no longer starts.
+   For JSON clients, merge these keys into the server’s `env` object.
 
-After the MCP server starts with the override:
+   ```json
+   {
+     "SUI_MCP_GRPC_URL": "https://fullnode.mainnet.sui.io:443",
+     "SUI_MCP_GRAPHQL_URL": "https://graphql.mainnet.sui.io/graphql"
+   }
+   ```
 
-1. Open the Settings card.
-2. Restore the default endpoint or save a new endpoint.
-3. Remove the environment override.
-4. Restart the client.
+   For Codex, add the keys under the existing environment table or create it once.
 
-Restoring default returns the stored endpoint to the built-in default.
+   ```toml
+   [mcp_servers.sui-mcp.env]
+   SUI_MCP_GRPC_URL = "https://fullnode.mainnet.sui.io:443"
+   SUI_MCP_GRAPHQL_URL = "https://graphql.mainnet.sui.io/graphql"
+   ```
 
-If the custom provider is only temporarily unavailable, keep using the environment override or save a new custom endpoint instead.
+3. Restart that app and ask for the [Settings card](#local-settings). Under **Advanced settings**, expand **Details** to check **Network address in use**. For the affected service, confirm **Use default network address** or save a working mainnet address. Check the saved result. For a temporary outage you can leave the saved address unchanged and keep the override until the provider recovers.
+4. Stop all participating connections again and wait for the backend to exit. Remove the temporary entries from the server environment in every app where set. Preserve the original data path and other settings. Reopen the apps with matching configurations.
+5. Open **Advanced settings → Details** in a fresh Settings card and compare **Saved network address** with **Network address in use**. Retry the affected read. GraphQL verification occurs on the first activity request.
 
-`SUI_MCP_DATA_DIR` stays outside SQLite because the database path must be known before the database opens:
-
-```bash
-SUI_MCP_DATA_DIR="/path/to/local/app-data" node /absolute/path/to/sui-mcp/dist/runtime/start.js
-```
+`SUI_MCP_DATA_DIR` stays outside SQLite because the database path must be known before the database opens. Change it in the app registration only when deliberately selecting a different data folder.
 
 For local-data changes during normal operation, use the confirmed Settings
 actions. For incompatible-data startup recovery or an explicitly chosen empty
@@ -856,6 +877,34 @@ It is not part of CI or `release:check`.
 `SUI_MCP_SMOKE_INSPECT_DIGEST` is optional. Use a digest whose sender or returned balance-change owner is `SUI_MCP_SMOKE_ADDRESS` to exercise the stored digest-lookup path; otherwise the lookup can still return `ok` with `persistence.stored: false`.
 `SUI_MCP_SMOKE_INSPECT_RANDOM_LATEST=true` checks current transaction-read shape without pinning a specific user address and without exercising the stored relation path.
 
+### Optional account-bound review smoke
+
+To include a read-only swap review, set `SUI_MCP_SMOKE_SWAP_PROTOCOL` to
+`deep` and provide `SUI_MCP_SMOKE_SWAP_FROM_SYMBOL`,
+`SUI_MCP_SMOKE_SWAP_TO_SYMBOL` and `SUI_MCP_SMOKE_SWAP_AMOUNT_DISPLAY` together.
+A partial group is a configuration error. The last value is a display amount
+such as `1` for 1 SUI, separate from the raw `SUI_MCP_SMOKE_QUOTE_AMOUNT`.
+The script uses 50 bps unless you set `SUI_MCP_SMOKE_SWAP_MAX_SLIPPAGE_BPS`.
+
+The session store and review computation use the product's runtime composition
+and share one transaction material store and its evidence checks. The temporary
+database supplies known-account history for that explicit address. It does not create a current
+wallet connection, saved read context or proof of ownership. This check can
+involve mainnet simulation but never wallet pairing, signing or submission.
+
+Check the timestamped JSON result file. The top-level `ok` describes
+the whole run. For example, if a later activity read fails, the command exits
+with code 1 and records `ok: false` while retaining the earlier review result.
+
+Read `accountBoundSwapReview.status` to see how far the review got.
+
+- `not_reached` means an earlier step failed. `not_run` means the optional input group was absent.
+- `completed` means storage and verified read-back agreed. Check `reviewReady` at `readBackAt`. A blocked or refresh-required review has `reviewReady: false`.
+- `failed` includes the review error category. For `review_verification_failed`, check `verificationStage` and, if present, `materialDeadlineReached`. An elapsed deadline alone cannot explain a failed check.
+
+Readiness at that time grants no approval or signing authority. See the
+[smoke report fields and failure examples](UTILITY_INDEX.md#optional-account-bound-review-smoke).
+
 ## Troubleshooting
 
 ### Global installation permission error
@@ -924,8 +973,8 @@ cannot erase an earlier fatal or signal exit. SDK service unavailability is a
 separate condition and does not by itself shut down the parent read service.
 
 - If the reason says the review port is held by a foreign or incompatible runtime, identify the process using that port. If it is an older Sui MCP instance, disable its MCP connection or fully quit the app that owns it, then reopen the participating apps with the same package release, data directory and port. Closing a window alone may not stop that instance. If another application owns the port, use an available shared port in all participating Sui MCP clients. Do not delete local data or assign a different port to each app to bypass the conflict.
-- If a stored custom endpoint fails, temporarily start with `SUI_MCP_GRPC_URL`, open the Settings card, restore the default Sui gRPC URL or save a new endpoint, remove the override, and restart.
-- If an environment override is present, confirm it has scheme, host, and explicit port only.
+- If a stored custom endpoint fails, [recover the endpoint through the app registration](#recover-a-failed-endpoint).
+- For a gRPC override, check the scheme, host and explicit port. For GraphQL, use HTTPS and retain the service path. See [endpoint rules](#local-settings).
 - If the startup chain identifier guard fails, use a Sui mainnet gRPC endpoint. If a Sui activity tool fails its GraphQL chain identifier guard, use a Sui mainnet GraphQL endpoint.
 - If the reason says `Local database format does not match this runtime`, use [Database format mismatch](#database-format-mismatch).
 
@@ -979,35 +1028,3 @@ publication result and registry configuration before retrying. Do not assume
 that the package exists solely because a local checkout builds successfully.
 Developer Checkout Setup or `npm run release:check` can test local changes;
 neither substitutes for public publication.
-
-## Client Snippets
-
-The app sections above link to each client's configuration guide. Menu labels can vary by version. Card display and file transfer depend on the capabilities and function responses of the current connection.
-
-### Optional account-bound review smoke
-
-To include a read-only swap review, set `SUI_MCP_SMOKE_SWAP_PROTOCOL` to
-`deep` and provide `SUI_MCP_SMOKE_SWAP_FROM_SYMBOL`,
-`SUI_MCP_SMOKE_SWAP_TO_SYMBOL` and `SUI_MCP_SMOKE_SWAP_AMOUNT_DISPLAY` together.
-A partial group is a configuration error. The last value is a display amount
-such as `1` for 1 SUI, separate from the raw `SUI_MCP_SMOKE_QUOTE_AMOUNT`.
-The script uses 50 bps unless you set `SUI_MCP_SMOKE_SWAP_MAX_SLIPPAGE_BPS`.
-
-The session store and review computation use the product's runtime composition
-and share one transaction material store and its evidence checks. The temporary
-database supplies known-account history for that explicit address. It does not create a current
-wallet connection, saved read context or proof of ownership. This check can
-involve mainnet simulation but never wallet pairing, signing or submission.
-
-Check the timestamped JSON result file. The top-level `ok` describes
-the whole run. For example, if a later activity read fails, the command exits
-with code 1 and records `ok: false` while retaining the earlier review result.
-
-Read `accountBoundSwapReview.status` to see how far the review got.
-
-- `not_reached` means an earlier step failed. `not_run` means the optional input group was absent.
-- `completed` means storage and verified read-back agreed. Check `reviewReady` at `readBackAt`. A blocked or refresh-required review has `reviewReady: false`.
-- `failed` includes the review error category. For `review_verification_failed`, check `verificationStage` and, if present, `materialDeadlineReached`. An elapsed deadline alone cannot explain a failed check.
-
-Readiness at that time grants no approval or signing authority. See the
-[smoke report fields and failure examples](UTILITY_INDEX.md#optional-account-bound-review-smoke).

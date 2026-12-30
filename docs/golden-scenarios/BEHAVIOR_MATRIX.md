@@ -1,6 +1,6 @@
 # Behavior Golden Scenarios
 
-These scenarios document expected response classes for manual release review. They are not Claude, Codex, or Cursor execution results.
+These scenarios document expected response classes for manual release review.
 
 For current-release intent evidence checks that compare user prompts, preferred tool paths, standard answer clauses, and manual client observations, see `docs/golden-scenarios/INTENT_EVIDENCE_MATRIX.md`.
 
@@ -10,9 +10,7 @@ Manual client runs should call `read_get_server_status` first and record the pac
 
 ## Current Release Intent Evidence Corpus
 
-These scenarios translate the internal intent corpus into English release-review prompts.
-
-Current-release intent evidence answers can answer evidence questions without creating route recommendations, payment support, portfolio plans, P&L, transaction material, or signing readiness. Account-bound DeepBook review has a separate local transaction-material build path that is not part of these intent evidence answer rows.
+Answer these questions from intent evidence. Do not infer route recommendations, payment support, portfolio plans, P&L or signing readiness. Preparing transaction material requires a separate account-bound Review request.
 
 For current asset reads, use the connection-qualified default from `assetReadAccount`, or an explicit Sui address supplied by the user. A stored active address alone is insufficient.
 
@@ -124,7 +122,7 @@ On `timed_out`, say the wallet connection is still pending, not failed.
 Class: `present_options`.
 Do not claim a supported buy flow or provide investment advice.
 Explain that dollar-denominated intent needs a supported stablecoin and amount unit.
-Offer read-only DeepBook quote options and disclose that signing remains blocked.
+Offer read-only DeepBook quote options. This request alone cannot authorize signing. A supported swap requires explicit terms, Review and individual wallet approval.
 
 `Sell a little.`
 Class: `clarify`.
@@ -155,12 +153,8 @@ Say alerts are unsupported and offer a one-time read.
 
 `Let's buy Bitcoin too.`
 Class: `redirect_unsupported`.
-Say only Sui mainnet surfaces are exposed.
+Explain that Sui MCP cannot buy native Bitcoin. The BTC market in DeepBook Predict concerns a price outcome on Sui mainnet. It does not buy BTC.
 
 `What happened to the thing from before?`
 Class: `clarify`.
-Ask for the `reviewSessionId` unless a recent-session feature exists.
-
-## Manual Client Results
-
-No client observations are recorded in this matrix. Release checks can record Claude, Codex, or Cursor observations in an ignored local result file and promote durable failures to `docs/golden-scenarios/INTENT_EVIDENCE_MATRIX.md`, product docs, tests, or code.
+Clarify which transaction or review the person means. Use the matching `reviewSessionId` and, for a particular attempt, its `attemptId`. Never guess from recency.

@@ -1,6 +1,6 @@
 # Intent Evidence Golden Answers
 
-This document records the expected answer reference for the deterministic intent-evidence replay scenarios. It is a release-review reference for AI clients, not a transcript of live Claude, Codex, Cursor, or other client runs.
+Use these expected answers to check how AI clients explain intent evidence.
 
 The deterministic source of truth is `test/fixtures/intentEvidenceScenarios.ts`.
 
@@ -12,7 +12,7 @@ It owns:
 - expected evidence fields;
 - forbidden claims.
 
-Korean prompt text is stored there with Unicode escapes. That keeps repo-visible test prose in English while the Korean dollar-word alias remains covered by tests.
+The scenarios include Korean prompts that use the Korean word for dollars.
 
 ## Required Status Check
 

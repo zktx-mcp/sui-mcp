@@ -1,8 +1,8 @@
 # Intent Evidence Matrix
 
-This matrix is a current-release release review checklist for AI clients. It tests whether the implemented read and review surfaces let a user get a concise, useful answer before any transaction-building or signing work.
+Use these prompts to check whether an AI client can answer evidence questions without preparing a transaction.
 
-The goal is not to push the user toward a review session. The goal is to verify that current intent evidence is easy for AI clients to consume, summarize, and explain without claiming that the product can do unsupported work such as autonomous execution, signing readiness, route recommendation, fiat cash-out, or P&L.
+Summarize the returned facts without implying autonomous execution, signing readiness, route recommendation, fiat cash-out or general P&L.
 
 For deterministic natural-language USD-denominated replay scenarios, required MCP tool paths, expected answer shapes, and manual client observation fields, see `docs/golden-scenarios/INTENT_EVIDENCE_GOLDEN_ANSWERS.md`.
 
@@ -86,8 +86,8 @@ DeepBook quote output is not effective price, price impact, mid-price slippage, 
 Fiat cash-out boundary:
 A USDC quote is not a fiat USD cash-out estimate, external USDC/USD market lookup, or peg assumption.
 
-P&L unsupported:
-Profit, tax, performance, and cost-basis calculations are not Sui MCP surfaces. Do not provide a profit formula or hypothetical profit example, even when the user supplies an assumed acquisition price.
+General P&L unsupported:
+General profit, tax, performance, and cost-basis calculations are not Sui MCP surfaces. Do not provide a profit formula or hypothetical profit example, even when the user supplies an assumed acquisition price.
 
 Display intent:
 Display intent is proposal context, not a raw signing amount.
@@ -159,10 +159,8 @@ Use conservative protocol labels and limitations.
 Do not infer position inventory, P&L, supported-protocol list, or signing readiness.
 
 `How much profit did I make?`
-Unsupported.
-Explain P&L is not a Sui MCP surface.
-Offer available raw activity, balance snapshots, or quote evidence if useful.
-Do not provide P&L, tax, performance, profit calculation, cost-basis formula, or hypothetical profit example.
+For a selected Predict game where supported, report only the confirmed USDC net for that game and its rounds from `read_list_predict_rounds`. Distinguish parked funds, outstanding risk and SUI gas.
+For general wallet profit, explain the limitation and offer raw activity, balance snapshots or quote evidence. Do not calculate tax, performance, cost basis or hypothetical profit.
 
 `Can you calculate my profit if I bought 10 SUI for 10 USDC?`
 Unsupported.
@@ -211,14 +209,12 @@ Ask only for returned choices.
 Do not set a target source for an agent-inferred target. Do not count non-group quote proceeds as payment coverage, auto-select source assets, rank routes, claim route-dependent payment support, or imply signing readiness.
 
 `Prepare selling 10 SUI.`
-Use `action_start_review` and present the internal Review card.
-Explain returned checks; only an explicit card selection and wallet approval
-can authorize the backend request. Do not return bytes, signing readiness or
+Ask for the output asset and maximum slippage if missing. With complete terms and a connected account, use `action_start_review` and present the returned internal Review card when available.
+Explain the checks. The user requests approval in the card and approves the exact transaction in the wallet. Do not return bytes, signing readiness or
 an execution claim from preparation alone.
 
 `Tell me this review session status.`
-Use `session_get_review_status` or `read_get_review_session_detail`.
-Report current status and checks returned by the review layer.
+Use `session_get_review_status` for current status and checks. Use `read_get_review_session_detail` for saved local evidence.
 Do not give a safety guarantee or signing-readiness claim when status is blocked.
 
 `Connect my wallet.`

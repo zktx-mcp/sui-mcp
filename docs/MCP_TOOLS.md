@@ -1,6 +1,6 @@
 # MCP Tools
 
-Sui MCP tools are grouped by authority.
+Check `read_get_server_status.implementedTools` on the running server. This reference covers the [source checkout](MCP_SETUP.md#developer-checkout-setup). The published npm package also reports 0.10.2 but lacks Predict tools, Predict inputs and game records. Use the resources served by the running installation for its contracts.
 
 This document is the MCP API reference. It owns tool contracts, response fields, statuses, follow-up fields, and output boundaries.
 
@@ -35,6 +35,8 @@ not grant input permission; a saved card is read through its bound resource.
 
 ## Read-Only Tools
 
+These tools do not submit transactions or request wallet approval. Reads can still update local state. Wallet reads can cache coin metadata and activity reads can save normalized facts for known accounts. Check each tool's persistence result where provided. [Predict session checks](#predict-session-checks) can record market evidence or strategy choices.
+
 | Tool | Status | Purpose |
 | --- | --- | --- |
 | `read_get_server_status` | Implemented | Returns package, version, evidence policy, network, runtime, `implementedToolsCount`, resources, prompts, and tool implementation status. |
@@ -46,8 +48,6 @@ not grant input permission; a saved card is read through its bound resource.
 | `read_get_predict_funds` | Implemented | Reads the connected mainnet wallet's USDC and SUI, canonical Predict wrapper, available USDC, grants and scoped queue records. |
 | `read_list_predict_preparations` | Implemented | Reads confirmed budgets for the connected wallet. Specify a preparation ID to select one game, or `historicalAccount` for historical inquiry. |
 | `read_list_predict_rounds` | Implemented | Reads a saved game report with BTC rounds and attributed orders. |
-| `session_check_predict_strategy` | Implemented | Observes one BTC round or records an intentional skip for a confirmed strategy in the original conversation. |
-| `session_check_predict_rounds` | Implemented | Checks and records a bounded page of market facts for a connected wallet’s local game on explicit request. |
 | `read_get_deepbook_predict` | Implemented | Observes the one-minute BTC/USD market and preceding round without a wallet. |
 | `read_get_predict_url` | Implemented | Returns the local address of the read-only Predict view. |
 | `read_get_deepbook_usdc_price_history` | Implemented | Returns pool-bound DeepBook USDC candle evidence for a requested UTC interval. |
@@ -141,6 +141,15 @@ their own Predict screen directly to that card. The browser holds its
 own verifier. Keep both values out of chat and tool arguments supplied by
 the model. The viewing decision applies only to that screen and account
 until the stated deadline or loss of eligibility.
+
+## Predict session checks
+
+| Tool | Status | Purpose |
+| --- | --- | --- |
+| `session_check_predict_strategy` | Implemented | Observes one BTC round or records an intentional skip for a confirmed strategy in the original conversation. |
+| `session_check_predict_rounds` | Implemented | Checks and records a bounded page of market facts for a connected wallet’s local game on explicit request. |
+
+Both use `readOnlyHint: false`. Reading the saved report with `read_list_predict_rounds` makes neither check. Neither check starts a wallet request or establishes a payout.
 
 ### Predict strategy
 
@@ -911,7 +920,7 @@ In reviewed order terms, `capacityRaw` and `balanceRaw` record the game loss cap
 
 The Review rounds the conditional floor up to a whole position lot. SUI gas is separate. A losing fill can pay zero. The approval deadline can precede market expiry. A stale game, market or price window requires a fresh selection and review.
 
-For Predict funding pass `intent.type` as `predict_funding` and choose `movement` from `create`, `create_and_deposit`, `deposit` and `withdraw`. Supply `amountUsdc` as a positive decimal string for each transfer. Creation alone takes no amount. Withdrawals return to the connected owner. The funding Review includes the existing Predict balance, delegation and covered queue observations. A successful execution can have unconfirmed funding details. A later balance has its own observation time.
+For Predict funding pass `intent.type` as `predict_funding` and choose `movement` from `create`, `create_and_deposit`, `deposit` and `withdraw`. Use `create_and_deposit` for a new account with an initial deposit in one transaction, with one Review selection and one wallet approval. Supply `amountUsdc` as a positive decimal string for each transfer. Creation alone takes no amount. Withdrawals return to the connected owner. The funding Review includes the existing Predict balance, delegation and covered queue observations. A successful execution can have unconfirmed funding details. A later balance has its own observation time.
 
 `action_start_review` accepts a protocol-neutral swap `intent`
 (`type: "swap"`, `from.symbol`, `from.amount`, `to.symbol`,
@@ -1028,7 +1037,7 @@ adapter-owned stage catalog; it is not a core lifecycle enum shared by every
 protocol adapter.
 Completed stages are review progress only. If
 `transaction_material_build_or_verify` is completed, it means the local review
-server built unsigned transaction material and kept the bytes internal. If
+server built unsigned transaction material without exposing bytes to the client. If
 `digest_commitment` is completed, it means the server internally derived a Sui
 transaction digest from that stored material; the schema-validated transaction-review contract may expose its commitment
 hash, while transaction bytes remain private. The hash is not signing authority
@@ -1036,16 +1045,18 @@ or a wallet handoff. Missing stages explain why the review
 remains blocked. This lifecycle covers review evidence producer stages through
 review-time simulation. Wallet requests, signature verification, submission and
 chain observation are platform responsibilities after review, separate from
-adapter lifecycle stages. Only a user selection and wallet approval admit that
-backend path; ordinary model calls do not authorize it.
+adapter lifecycle stages. Only a permitted user selection can request wallet approval. Submission requires the wallet signature and backend checks. Ordinary model calls authorize neither step.
 Public producer projections are tied to those stage states:
 `reviewState.humanReadableReview` is valid only after `human_readable_review`
 is completed and not listed as missing, and `reviewState.simulation` is valid
 only after `review_time_simulation` is completed and not listed as missing.
 
 When `reviewState.humanReadableReview` is present, it is displayable review
-evidence projected from verified review artifacts. Its `kind`
-currently identifies the first swap review projection. Its `assetFlow` raw
+evidence projected from verified review artifacts. Choose fields by `kind`.
+
+- `predict_funding_review` carries `funding` terms and observed `exposure`.
+- `predict_order_review` carries the reviewed `order` terms. The Predict catalogs are `deepbook_predict_funding_v1` and `deepbook_predict_order_v1`. The order catalog includes `order_terms_verified`. Neither review establishes execution or payment.
+- For `swap_human_readable_review`, the `assetFlow` raw
 amounts, coin types, decimals, minimum output, and fee facts come from the
 material-bound quote policy evidence. Its target pool and direction come from
 the same quote source. Its object-ownership evidence reference comes from
@@ -1053,27 +1064,33 @@ stored transaction material and Sui owner/type reads. Use it to explain the
 current local review facts only. Do not use it as transaction bytes, public transaction digest values, signing data, signing readiness, route quality, wallet handoff, or execution readiness. Any display amount in this field is
 presentation context only and is not a signing or simulation input.
 
-When `reviewState.simulation` is present, it is a public summary projected from
-private review-time simulation evidence for the stored local transaction
-material. It may include provider, enabled checks, success, raw Sui gas cost
-summary components, balance changes, and object changes. It
-does not expose transaction bytes or the internal transaction digest. It is not
-wallet handoff, not signing data, not signing readiness, not execution
-readiness, and not proof that a wallet has signed or submitted anything.
+When present, `reviewState.simulation` is a public summary projected from private
+review-time simulation evidence for the stored unsigned transaction. It reports
+`provider`, `checksEnabled`, `success`, raw Sui gas costs in `gasCostSummary`,
+`balanceChanges` and `objectChanges`. These changes are simulated.
+The summary excludes transaction bytes, signatures and the internal digest.
+It is not wallet handoff or signing data. It establishes neither signing readiness
+nor execution readiness. A successful simulation proves no wallet approval,
+signature, submission or onchain result.
 
-If the lifecycle runs through review-time simulation and every required
-evidence artifact passes contract assembly, account-bound review returns
+When all required stages, contract assembly and any required diagram
+production succeed, account-bound review returns
 `ready_for_wallet_review` and records the schema-validated contract in
 `reviewState.transactionReviewData`.
 The contract carries the transaction commitment hash only; it is not
 transaction bytes, not signing data, not signing readiness, and not
 execution readiness.
-If contract assembly declines, the review returns `blocked` with
-`blockedReason: "wallet_review_contract_emit_missing"` and a failed
-adapter-prefixed check such as `deepbook_wallet_review_contract_emit_missing`
-naming the concrete reason. In
-the contract-missing blocked state, wallet signature requests and execution
-remain unavailable. In the `ready_for_wallet_review` state,
+
+- For a DeepBook swap, declined contract assembly returns `blocked` with
+  `blockedReason: "wallet_review_contract_emit_missing"`. The failed
+  `deepbook_wallet_review_contract_emit_missing` check explains why.
+- For Predict funding and orders, if assembly declines or the diagram
+  cannot be produced, the result is `refresh_required` with
+  `refreshReason: "review_update_failed"` and a failed `predict_contract`
+  check. No contract is returned. Offer **Retry review** only if the card allows it.
+
+Neither failure permits a wallet request or execution.
+In the `ready_for_wallet_review` state,
 `reviewState.adapterLifecycle.missingStages` is empty and the human-readable
 review plus simulation public summaries are present as pre-signing review
 evidence. The backend verifies stored bytes against that digest before requesting
@@ -1107,9 +1124,9 @@ recommendations, funding readiness, or execution readiness. Only a
 backend admit a user-selected WalletConnect request; its byte transfer is
 not an MCP response.
 
-Do not describe those checks as wallet readiness, signing readiness, route quality, or execution safety. Mention local transaction material only when `transaction_material_build_or_verify` is completed, and state that bytes remain internal. Mention digest commitment only when `digest_commitment` is completed, and state that it is an internal binding to stored material, not a public signing artifact.
+Do not describe those checks as wallet readiness, signing readiness, route quality, or execution safety. Mention local transaction material only when `transaction_material_build_or_verify` is completed, and state that the client receives no transaction bytes. Mention digest commitment only when `digest_commitment` is completed, and state that it is an internal binding to stored material, not a public signing artifact.
 
-In the current release, prepared review plans label `assetFlowPreview` entries with `amountKind: "display_intent"`.
+Prepared swap plans label `assetFlowPreview` entries with `amountKind: "display_intent"`.
 
 Nested `assetFlowPreview.amount` strings remain display-intent text and are not raw signable quantities.
 
@@ -1117,8 +1134,8 @@ These amounts are explanation/display context only, including unresolved placeho
 
 They are not minimum outputs, simulation results, or transaction-building inputs.
 
-DeepBook transaction material build uses the derived raw quote policy in the
-account-bound review layer, not `assetFlowPreview.amount` display strings.
+The DeepBook swap builder uses the raw quote policy derived during account-bound
+review. Predict funding uses verified movement terms without a market quote.
 
 Any adapter that returns a signable review contract must keep a separate
 contract before any wallet request. The source-level contract is
@@ -1151,16 +1168,22 @@ deterministic renderer with no AI or model input, and only after those bytes
 recompute to the bound commitment; the Mermaid source keeps raw package
 addresses for independent cross-check.
 
-The review layer renders the artifact when an account-bound review emits the
-wallet review contract and the pinned renderer succeeds. The artifact is
-returned as `reviewState.ptbVisualization` next to
-`reviewState.transactionReviewData`. A renderer failure adds a warning
-`deepbook_ptb_visualization_unavailable` check instead and does not invalidate
-the emitted contract. PTB visualization is not a transaction builder,
-not wallet handoff, and not a signing data source.
-It is not a signing readiness signal. Review-state checks are pre-signing review evidence; wallet signing happens afterward on the internal Review card under the user's control.
+A successful rendering can appear as `reviewState.ptbVisualization`
+alongside `reviewState.transactionReviewData`. For a DeepBook swap,
+renderer failure adds the warning `deepbook_ptb_visualization_unavailable`
+and leaves an emitted contract intact. Predict requires the diagram for
+both funding and orders, as described above.
+
+The diagram cannot build a transaction, supply signing data or hand a
+transaction to the wallet. Review checks explain the proposal. The person selects
+**Request wallet approval** on the permitted Review card to initiate a
+request. The connected wallet asks for approval and signs the exact
+transaction only if the person approves. The backend checks the returned
+transaction and signer before submission.
 
 ## Session Tools
+
+[Predict session checks](#predict-session-checks) record round observations and strategy choices. Use the separate execution result tool for an eligible order payment check.
 
 | Tool | Input and result |
 | --- | --- |

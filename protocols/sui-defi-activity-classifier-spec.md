@@ -1,12 +1,12 @@
 # Sui DeFi Activity Classifier Spec
 
-Status: GitHub-tracked research specification. This file is not an npm package
+This research specification is not an npm package
 document, not an MCP resource, not a runtime registry, not a registry allowlist,
 not a supported-protocol list, not a live liquidity source, not a quote source,
 not a route recommendation source, not signing readiness, and not a safety
 guarantee.
 
-Use this note to review the first-pass transaction activity classifier that is
+Use this note to review the transaction activity classifier that is
 derived from already available activity detail facts. Do not add adapters,
 registry entries, or MCP tools from this note alone.
 
@@ -20,12 +20,12 @@ execution errors. Those facts are enough to design conservative protocol
 attribution rules. They are not enough to infer wallet positions, portfolio
 exposure, P&L, route quality, or signing readiness.
 
-This spec defines the first classifier candidate set and the evidence rules used
+This spec defines the classifier scope and the evidence rules used
 by the current pure classifier helper.
 
-## Implementation Status
+## Classifier output
 
-The first-pass classifier is implemented as a pure core helper at
+The classifier is implemented as a pure core helper at
 `src/core/activity/transactionActivityClassifier.ts` and is exposed only through
 derived `compact.protocolMatches` fields on transaction activity responses. It
 does not read this Markdown file at runtime, does not call network providers,
@@ -194,9 +194,9 @@ Rules for the output:
 - `limitations` must name truncation, package conflicts, wrapper dependency
   evidence, or missing object/event details.
 
-## First-Pass Rule Records
+## Classification rules
 
-These records shape the first classifier implementation. They are not runtime
+These records describe the classifier rules. They are not runtime
 registry policy and do not imply support beyond transaction activity labels.
 
 ### DeepBook V3
@@ -265,7 +265,7 @@ Boundary:
 
 - The implemented DeepTrade rule labels a DeepBook wrapper in normalized
   transaction facts.
-- DeepTrade app Margin and Earn surfaces are not classified in the first pass
+- DeepTrade app Margin and Earn surfaces are not classified
   unless their concrete package/module/function evidence is separately verified.
 
 Direct Move-call evidence:
@@ -320,7 +320,7 @@ False-positive controls:
 
 Boundary:
 
-- First pass covers the CLMM package, global config object, and pools table
+- The classifier covers the CLMM package, global config object, and pools table
   object recorded in the survey.
 - DCA, farming, limit order, vault, dividends, and xCETUS require separate
   package verification.
@@ -356,7 +356,7 @@ False-positive controls:
 
 Boundary:
 
-- First pass covers the Suilend main market facts recorded in the survey.
+- The classifier covers the Suilend main market facts recorded in the survey.
 - SpringSui and STEAMM are separate product surfaces and are not included.
 
 Direct evidence:
@@ -389,7 +389,7 @@ False-positive controls:
 
 Boundary:
 
-- First pass covers afSUI liquid staking packages, vault objects, treasury, and
+- The classifier covers afSUI liquid staking packages, vault objects, treasury, and
   staking event package recorded in the survey.
 - Aftermath AMM, routing, DCA, limit order, farm, perpetual, and dynamic gas are
   separate surfaces.
@@ -410,11 +410,11 @@ Direct evidence:
 
 Action grouping:
 
-- The first classifier pass does not emit an Aftermath primary action from Move
+- The classifier does not emit an Aftermath primary action from Move
   calls because direct callable entrypoints have not been verified.
 - Event and object evidence can identify the afSUI surface, but `declaredAction`
   remains `unknown`.
-- Future stake, unstake, receipt-token mint/burn, fee, reward, or treasury
+- Stake, unstake, receipt-token mint/burn, fee, reward, or treasury
   labels require verified callable entrypoints or verified event semantics.
 
 False-positive controls:
@@ -423,8 +423,7 @@ False-positive controls:
   delayed-unstake availability, validator exposure, or staking recommendation.
 - Vault object evidence without package/event evidence is `shared_object`
   matchBasis at most.
-- AMM package evidence belongs to a later Aftermath AMM classifier rule, not this
-  afSUI rule.
+- AMM package evidence cannot establish an afSUI match.
 
 ## Conflict And Ambiguity Rules
 
@@ -451,7 +450,7 @@ Use these rules before adding code:
 - If a transaction has no protocol evidence, return no classifier match. Do not
   invent an "unknown DeFi" label.
 
-## Fixture Requirements Before Implementation
+## Fixture requirements
 
 Before extending the classifier, gather fixture transactions or synthetic
 fixtures from the normalized detail model for:

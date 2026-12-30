@@ -1,87 +1,52 @@
 # Sui MCP
 
-Ask your AI app what a Sui address holds, how a token price has changed, or what happened in a transaction. Sui MCP runs on your computer and reads the Sui blockchain. **You can start without connecting a wallet.**
+Ask your AI app about Sui mainnet balances, DeepBook prices or a transaction result. **No wallet is needed for public reads.** Sui MCP runs on your computer and contacts network services.
 
-If you want to swap tokens on DeepBook, an exchange on Sui, you can check the amounts and fees before deciding. **You approve each swap in your own wallet.** Sui MCP never holds your wallet’s private keys, takes custody of your funds or trades on its own.
+## Install from npm
 
-## What can I ask?
+Use [Node.js 24 with npm](https://nodejs.org/en/download) and an app that can run a local Model Context Protocol (MCP) server.
 
-Replace the bracketed text with a public address or transaction ID.
+**Already using Sui MCP?** [Check compatibility before switching](docs/MCP_SETUP.md#updating-an-existing-sui-mcp-installation). Keep your data and backups. **DeepBook Predict** requires the [source checkout](docs/MCP_SETUP.md#developer-checkout-setup) and a separate data folder. Both builds report `0.10.2`.
 
-| Ask in chat | What you can check |
-| --- | --- |
-| “Which coins does [Sui address] hold?” | Current coin balances for that address. |
-| “Could the stablecoins at [Sui address] cover a $100 payment?” | Which supported tokens count toward the target and any shortfall. No payment is sent. |
-| “Show me the SUI/USDC chart on DeepBook for the last week.” | Price and volume over time, in apps with card support. |
-| “Check DeepBook Predict.” | A wallet-free snapshot of the one-minute BTC market. Ask to [open Predict](docs/MCP_SETUP.md#deepbook-predict) for an updating view in supported apps. |
-| “Did [transaction ID] succeed? What did it cost?” | The outcome, balance changes and network fee reported by Sui. |
-| “How much USDC might I get for 10 SUI on DeepBook?” | An estimate for that amount. A quote does not start a trade. |
+1. In a terminal, install the scoped package. The unscoped package belongs to another project.
 
-Some AI apps show **interactive cards** in chat. The Account card shows balances. The internal Receipt card looks up receipt facts by transaction ID (called a digest). You can also ask about balances and transactions in plain text.
+   ```sh
+   npm install -g @zktx.io/sui-mcp@0.10.2
+   ```
 
-## Install
+2. Add a local **stdio** server in your app. Set both name and command to `sui-mcp`. Leave arguments and environment empty for a new installation. [Codex](docs/MCP_SETUP.md#codex) · [Claude Desktop](docs/MCP_SETUP.md#claude-desktop) · [Claude Code](docs/MCP_SETUP.md#claude-code) · [Cursor](docs/MCP_SETUP.md#cursor) · [Antigravity](docs/MCP_SETUP.md#antigravity-app)
 
-Use an AI app that can run a local **Model Context Protocol (MCP)** server. MCP lets the app call tools on your computer. For a new installation, get [Node.js 24 LTS with npm](https://nodejs.org/en/download).
+3. Reload the app and try this question in a new chat.
 
-**1. Check availability.** This guide covers **0.10.2**. Run this in Terminal or PowerShell.
+   > Show the Sui MCP package, server name, version and network. Which USDC trading pairs are in the DeepBook pool list?
 
-```sh
-npm view @zktx.io/sui-mcp@0.10.2 version
-```
+Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.10.2` and `mainnet` from `read_get_server_status`, then trading pairs from the built-in pool list via `read_list_deepbook_pools`. For npm, expect no Predict tools in `implementedTools`. Live prices require a separate read. [Troubleshooting](docs/MCP_SETUP.md#troubleshooting)
 
-Continue only if it prints `0.10.2`. If npm returns 404, [check the available release](docs/MCP_SETUP.md#published-package-setup) and use its guide, for example [0.10.1](https://github.com/zktx-mcp/sui-mcp/blob/v0.10.1/docs/MCP_SETUP.md).
+## Try it
 
-> **Already installed?** Follow the [update steps](docs/MCP_SETUP.md#updating-an-existing-sui-mcp-installation) first. Resolve pending wallet requests and check unconfirmed transactions by their original digest. Stop Sui MCP in every app and wait for the shared server to exit.
->
-> - **0.10.0 or 0.10.1** — Keep your folder and backups. They use the same `sui-mcp.local-data.3` format as 0.10.2.
-> - **0.9.5 or earlier** — 0.10.2 cannot open that database or import its backups. [Preserve the old folder before starting with an empty one](docs/MCP_SETUP.md#database-format-mismatch). An update never requires deleting your records.
+- Ask which coins a public Sui address holds or whether its supported stablecoins could cover a payment. No payment is sent.
+- Ask for the DeepBook SUI/USDC mid price. For a chart, use an app with MCP Apps support. These apps can also show balances in an Account card and receipt facts by transaction ID (digest) in an internal Receipt card.
+- To review a swap, [connect a wallet](docs/MCP_SETUP.md#3-optionally-connect-your-wallet-for-asset-reads) and ask to review 10 SUI for USDC with 0.5% maximum slippage. Check the account, spend, minimum output, fees and gas. You can stop here.
 
-The source build supports [recurring strategy proposals](docs/MCP_SETUP.md#recurring-predict-proposals) in a compatible chat and [direct BTC orders](docs/MCP_SETUP.md#direct-predict-orders) with one wallet approval per order. Review the total USDC limit, conditional payout floor and separate SUI gas. Ask for the order result again to check later payment. On the same Predict screen, choose **Show my games** and confirm read access in Settings to see saved rounds and remaining loss allowance.
-
-This build uses `sui-mcp.local-data.7`. Preserve any `.4`, `.5` or `.6` folder and backups with their matching build. Keep any published 0.10.2 profile and its backups for that release. Set `SUI_MCP_DATA_DIR` to a new empty directory for the source build and reconnect your wallet there.
-
-**2. Install the [official npm package](https://www.npmjs.com/package/@zktx.io/sui-mcp).** Include `@zktx.io/`. The unscoped npm package `sui-mcp` belongs to another project.
-
-```sh
-npm install -g @zktx.io/sui-mcp@0.10.2
-```
-
-**3. Connect your app.** Add a local MCP server named `sui-mcp` in your app’s settings (choose `stdio` if asked). Set the command to `sui-mcp` and leave arguments and environment variables empty for the default setup. Your app starts the server.
-
-[Codex](docs/MCP_SETUP.md#codex) · [Claude Desktop](docs/MCP_SETUP.md#claude-desktop) · [Claude Code](docs/MCP_SETUP.md#claude-code) · [Cursor](docs/MCP_SETUP.md#cursor) · [Antigravity](docs/MCP_SETUP.md#antigravity-app) · [Ask an agent to set it up](docs/MCP_SETUP.md#ask-an-agent-to-set-it-up)
-
-**4. Check the connection.** Start a new chat and ask this question.
-
-> What Sui MCP package, server name, version and network are you using? Then list the DeepBook trading pairs.
-
-The app should call `read_get_server_status` and report `@zktx.io/sui-mcp`, `sui-mcp`, `0.10.2` and `mainnet`. The trading pairs come from a built-in list. To check card support separately, try the chart question above and look for the chart in your app.
-
-If tools are missing, [check the registration and startup log](docs/MCP_SETUP.md#server-does-not-appear-in-the-client). If your assistant cannot see the log, share only the error line after removing private details. An empty tool list alone cannot diagnose a [database mismatch](docs/MCP_SETUP.md#database-format-mismatch).
-
-## How a swap works
-
-1. In an app with **MCP Apps** card support, ask to [connect your wallet](docs/MCP_SETUP.md#3-optionally-connect-your-wallet-for-asset-reads) through WalletConnect. Connecting alone gives no permission to trade.
-2. Ask “Review a swap of 10 SUI for USDC on DeepBook with 0.5% maximum slippage.” This example limits how far the USDC amount can fall below the quote. Check the account, expected spend, estimated output, minimum output and fees. You can stop here.
-3. To proceed, choose **Request wallet approval** on the Review card, then check and approve the exact transaction in your wallet. Sui MCP checks that the signed transaction and signer match your review before submitting it once. The assistant and card never receive executable transaction bytes or signatures.
-4. Check the receipt for the independently verified chain result. If the submission reply is lost, Sui MCP checks the same transaction on Sui mainnet. An unknown outcome does not mean failure. Do not resend the swap to find out.
-
-[Wallet help and approvals](docs/WALLET_CONNECTION.md#transaction-approval) · [Using several apps](docs/MCP_SETUP.md#using-multiple-apps) · [Settings and backups](docs/MCP_SETUP.md#local-settings)
+**Transactions use real funds.** Only choose **Request wallet approval** if you intend to proceed. Approve each exact transaction in your wallet. The backend verifies the transaction and signer before submitting once. The assistant and card never receive executable transaction bytes or signatures. If a submission reply is lost, Sui MCP checks the same transaction on Sui mainnet. Check the independently verified chain result before acting. Never resend to resolve uncertainty.
 
 ## Limits and privacy
 
-- Financial actions are limited to Sui mainnet, where swaps use real funds. External payment and action proposals are for inspection only. A review cannot guarantee safety or execution.
-- You choose the tokens. Sui MCP does not rank venues, choose routes or recommend a best price. A quote cannot guarantee a minimum amount or execution. Never combine separate quotes to calculate payment coverage or a shortfall.
-- USDC and USDT are tokens. Their prices can move away from one US dollar. Sui MCP can report confirmed USDC net results for a selected Predict game and its rounds. Bank cash-out, general profit and loss, taxes and cost basis remain unsupported.
-- Public reads contact network services. Local records can include addresses, reviews and [requested activity scans](docs/TRANSACTION_ACTIVITY_LOG.md). These scans cover a limited range. Never paste a private key, recovery phrase or wallet pairing code into chat.
+- Sui MCP never holds your wallet’s private keys, takes custody or trades autonomously. External proposals are for inspection only. Review cannot guarantee safety or execution.
+- A quote is an estimate. You choose the tokens. Sui MCP does not rank venues, choose routes or recommend a best price. Never combine separate quotes to calculate payment coverage or a shortfall.
+- USDC and USDT can diverge from fiat USD. Bank cash-out, general profit and loss, taxes and cost basis are unsupported.
+- Local records can include addresses, reviews and [limited activity scans](docs/TRANSACTION_ACTIVITY_LOG.md). Keep recovery phrases, private keys and pairing codes out of chat.
 
 ## Guides
 
 [Setup and troubleshooting](docs/MCP_SETUP.md) · [Tool reference](docs/MCP_TOOLS.md) · [AI answer guide](docs/AGENT_BEHAVIOR.md) · [Wallet connections](docs/WALLET_CONNECTION.md)
 
+[Agent setup](docs/MCP_SETUP.md#ask-an-agent-to-set-it-up) · [Using multiple apps](docs/MCP_SETUP.md#using-multiple-apps) · [Settings and backups](docs/MCP_SETUP.md#local-settings) · [Predict in the source checkout](docs/MCP_SETUP.md#deepbook-predict)
+
 <details>
 <summary>Document map, tool details and contributor references</summary>
 
-Runtime-facing MCP resources currently include these documents, which connected AI apps can read.
+Runtime-facing MCP resources currently include these files from the running installation. For Predict, check the [checkout tools](docs/MCP_SETUP.md#1-confirm-the-running-server) before using the linked guides.
 
 - `README.md`: Public entry document: product purpose, current release boundary, setup path, and documentation map.
 - `docs/MCP_SETUP.md`: Setup guide: installation, MCP client connection, first-use flow, settings, and troubleshooting.
