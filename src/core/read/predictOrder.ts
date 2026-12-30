@@ -3,8 +3,9 @@ import { MAINNET_CONFIG as mainnet, PredictClient, binaryRangeTicks, deriveQueue
 import type { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Transaction } from "@mysten/sui/transactions";
 import { minimumWinningQuantity, orderTermsSchema, type OrderSelection, type PredictOrderTerms } from "../action/predictOrder.js";
-import type { PredictPreparation } from "../session/predictPreparation.js";
+import type { OrderPreparation } from "../session/predictPreparation.js";
 import { predictClock, predictMarkets, readMarketQueue } from "./deepbookPredict.js";
+import { ordered } from "./predictObservation.js";
 import { accountBalance, predictWrapperState } from "./predictFunds.js";
 
 const config = toOrdersConfig(mainnet), btc = mainnet.underlyings.BTC!;
@@ -18,7 +19,7 @@ export function verifyOrderCoordinates(t: PredictOrderTerms) {
     throw Error("Order market or direction mismatch.");
 }
 
-async function orderWindow(client: SuiGrpcClient, signal: AbortSignal, selection: OrderSelection, p: PredictPreparation) {
+async function orderWindow(client: SuiGrpcClient, signal: AbortSignal, selection: OrderSelection, p: OrderPreparation) {
   const expiry = BigInt(Date.parse(selection.expiresAt));
   const { current: m } = await predictMarkets(client, expiry, signal);
   if (typeof m !== "object" || m.id !== selection.marketId || m.reference !== BigInt(selection.referenceRaw) ||
@@ -47,12 +48,16 @@ export async function confirmOrderWindow(client: SuiGrpcClient, t: PredictOrderT
   const current = await orderWindow(client,signal,t.selection,t.preparation);
   const timing = await current.timing();
   return current.tickSize === t.tickSize && current.policy.orderFee <= BigInt(t.feeRaw) &&
-    BigInt(timing.checkpoint) >= BigInt(t.checkpoint) && BigInt(timing.ledgerMs) >= BigInt(t.ledgerMs) &&
+    ordered(t,timing) &&
     BigInt(timing.tauMs) < BigInt(t.cutoffMs) && BigInt(timing.ledgerMs) + current.policy.delayMs < BigInt(t.cutoffMs);
 }
 
+export function orderWindowDeadline(start:number, cutoff:bigint, delay:bigint, ledger:bigint) {
+  return start + Number(cutoff - delay - ledger);
+}
+
 export async function quotePredictOrder(client: SuiGrpcClient, signal: AbortSignal, selection: OrderSelection,
-  preparation: PredictPreparation, capacityRaw: string, expiresAt: string, clock: () => Date) {
+  preparation: OrderPreparation, capacityRaw: string, expiresAt: string, clock: () => Date) {
   const w = await orderWindow(client,signal,selection,preparation);
   const fee = w.policy.orderFee, maxCost = BigInt(selection.budgetRaw) - fee;
   const tx = new Transaction(), market = selection.marketId;
@@ -68,9 +73,9 @@ export async function quotePredictOrder(client: SuiGrpcClient, signal: AbortSign
   if (policy.order_fee !== fee) throw Error("Order fee changed.");
   const start = clock().getTime();
   const timing = await w.timing();
-  const remaining = BigInt(timing.cutoffMs) - BigInt(timing.delayMs) - BigInt(timing.ledgerMs);
+  const deadline = orderWindowDeadline(start,BigInt(timing.cutoffMs),BigInt(timing.delayMs),BigInt(timing.ledgerMs));
   return orderTermsSchema.parse({ route: "wallet_connect", selection, preparation, capacityRaw, balanceRaw: w.balanceRaw,
-    ...w.coordinates, tickSize: w.tickSize, ...timing, approvalDeadline: new Date(Math.min(start + Number(remaining),Date.parse(expiresAt))).toISOString(),
+    ...w.coordinates, tickSize: w.tickSize, ...timing, approvalDeadline: new Date(Math.min(deadline,Date.parse(expiresAt))).toISOString(),
     feeRaw: String(fee), maxCostRaw: String(maxCost), minQuantityRaw: String(minimumWinningQuantity(q.quantity,selection.slippageBps)),
     quote: { quantity: String(q.quantity), premium: String(q.premium), tradingFee: String(q.trading_fee),
       subsidy: String(q.fee_incentive_subsidy), builderFee: String(q.builder_fee), penalty: String(q.penalty_fee),

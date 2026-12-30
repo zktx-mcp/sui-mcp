@@ -2,7 +2,7 @@ import { predictDeployment } from "../../core/read/predictDeployment.js";
 import { predictExposureRows } from "../../../review-app/src/ui/predictExposureView.js";
 import { displayPredictUsdc } from "../../core/read/predictUnits.js";
 import { isInitialChainObservation, lookupFailureMessages, receiptObservationMessages } from "../../core/session/transactionRequest.js";
-import { LOCAL_SETTLEMENT_REASONS } from "../../core/session/workflowState.js";
+import { LOCAL_SETTLEMENT_REASONS, STRATEGY_RECOVERY } from "../../core/session/workflowState.js";
 import type { TransactionRequest } from "../../core/session/transactionRequest.js";
 import { reviewViewSchema, closedReviewCardSchema, type ReviewView, type ClosedReviewCard } from "../../core/session/workflowView.js";
 import { section, element, row, accordion, button, mono, monoShort, timeValue } from "../../../review-app/src/ui/ui.js";
@@ -158,7 +158,7 @@ function displayedReviewAccount(data: ReviewFacts): string | undefined {
 
 function reviewedConditions(data: ReviewFacts): HTMLElement {
   const review = data.review!, human = review.state?.humanReadableReview, plan = review.plan;
-  const node = section(human?.proposedAction.title ?? plan.title);
+  const node = section(human?.kind==="predict_order_review" ? plan.title : human?.proposedAction.title ?? plan.title);
 
   const address = displayedReviewAccount(data);
   const receivesHere = human?.recipients.some((item) => item.role === "output_recipient" && item.address === address);
@@ -178,6 +178,8 @@ function reviewedConditions(data: ReviewFacts): HTMLElement {
       row("Estimated premium",usdc(q.premium)), row("Trading fee",usdc(q.tradingFee)), row("Subsidy",usdc(q.subsidy)),
       row("Inventory impact",usdc(q.impact)), row("Penalty",usdc(q.penalty)), row("Builder fee",usdc(q.builderFee)),
       row("Available at review",usdc(order.balanceRaw)), row("Retained at placement",usdc(p.retainedRaw)),
+      ...(p.rules?.orderLimitRaw != null ? [row("Order limit",usdc(p.rules.orderLimitRaw))] : []),
+      ...(p.rules?.roundLimitRaw != null ? [row("Round limit",usdc(p.rules.roundLimitRaw))] : []),
       row("Game loss capacity at review",usdc(order.capacityRaw)), row("Game",p.preparationId + " · revision " + p.revision),
       row("Pricing must precede",instant(order.cutoffMs)), row("Pricing preview",instant(order.tauMs)),
       row("Reference ticks",order.lowerTick + " – " + order.higherTick), row("Market",mono(s.marketId)),
@@ -315,7 +317,7 @@ function liveReviewView(initial: CardSnapshot, initialData: ReviewView, act: (in
     };
     const renderDetails = () => {
       const body = reviewDetails(shown.review!);
-      body.append(element("p", "ui-note", "To change the transaction, ask for a new review in chat."), element("p", "ui-note", data.boundary));
+      body.append(element("p", "ui-note", shown.review.strategyProposal ? STRATEGY_RECOVERY : "To change the transaction, ask for a new review in chat."), element("p", "ui-note", data.boundary));
       detail.body.replaceChildren(body); detailsRendered = true;
     };
     const renderControls = () => {
@@ -538,7 +540,7 @@ function reviewView(snapshot: CardSnapshot, display?: CardReceiptDisplay, act?: 
       primary.append(decision); node.append(primary);
       if (!proposal) node.append(details("Details", (body) => {
         if (request) body.append(row("Transaction hash", mono(request.transactionDigest)), row("Request updated", timeValue(request.updatedAt)));
-        body.append(reviewDetails(review, !!request), element("p", "ui-note", "To change the transaction, ask for a new review in chat."), element("p", "ui-note", data.boundary));
+        body.append(reviewDetails(review, !!request), element("p", "ui-note", review.strategyProposal ? STRATEGY_RECOVERY : "To change the transaction, ask for a new review in chat."), element("p", "ui-note", data.boundary));
       }));
     }
     return { node, dispose: () => { disposed = true; disposePtbGraphs(node); } };
@@ -584,6 +586,8 @@ export const reviewRenderer = {
     if (snapshot?.state === "closed") {
       const result = closedReviewCardSchema.safeParse(snapshot.data);
       if (result.success && (result.data.review?.plan.reviewModel || result.data.request?.execution)) return undefined;
+      if (result.success && result.data.review?.strategyProposal &&
+          (!result.data.request || ["stopped", "request_failed"].includes(result.data.request.requestStatus))) return STRATEGY_RECOVERY;
       if (result.success && !result.data.request && snapshot.reason === "failed") return result.data.result.message;
       return result.success && result.data.request && !["stopped", "request_failed"].includes(result.data.request.requestStatus)
         ? "This card is closed. To check this transaction later, ask in chat for a new result card."
@@ -596,6 +600,8 @@ export const reviewRenderer = {
     if (!context.confirmed || !parsed.success) return context.recoveryNeeded
       ? "Ask in chat to check this review's status before starting another review." : undefined;
     const data = parsed.data, review = data.review;
+    if (review?.strategyProposal && !data.request && (snapshot?.reason === "cancelled" || review.status === "expired" || context.readOnly))
+      return STRATEGY_RECOVERY;
     if (snapshot?.reason === "cancelled") return data.request
       ? "This card is closed. To check this transaction later, ask in chat for a new result card."
       : "This card is closed. Ask in chat for a new transaction review.";

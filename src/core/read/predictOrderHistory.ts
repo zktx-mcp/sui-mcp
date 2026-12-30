@@ -8,6 +8,7 @@ import type { PredictOrderTerms } from "../action/predictOrder.js";
 import { reconcileOrder } from "../session/predictOrderAccounting.js";
 import { grpcHistoryTransactions } from "./deepbookChainHistory.js";
 import { decodePredictMarket, predictClock } from "./deepbookPredict.js";
+import { ordered } from "./predictObservation.js";
 import { accountBalance, predictUsdc } from "./predictFunds.js";
 
 const queuePrefix = MAINNET_CONFIG.packages.predictOrdersV1 + "::queue_events::";
@@ -142,7 +143,7 @@ export async function observePredictOrder(client: SuiGrpcClient, order: OrderRes
     evidence = reconcileOrder(t,{ ...evidence, ...changes },digest,false,true,"success").evidence;
   };
   const tip = await predictClock(client,signal);
-  if (tip.checkpoint < BigInt(evidence.observedTip ?? t.checkpoint)) throw Error("Stale ledger.");
+  if (!ordered(t,tip) || evidence.observedTip && tip.checkpoint < BigInt(evidence.observedTip)) throw Error("Stale ledger.");
   merge({ observedTip: String(tip.checkpoint) });
   check.tip = "observed";
   if (evidence.enqueue) check.placement = "stored";
@@ -182,7 +183,7 @@ export async function observePredictOrder(client: SuiGrpcClient, order: OrderRes
       if (m.settlement === null) check.market = "pending";
       else {
         const stamp = await predictClock(client,signal);
-        if (stamp.checkpoint < tip.checkpoint) throw Error("Stale settlement.");
+        if (!ordered(tip,stamp)) throw Error("Stale settlement.");
         merge({ settlement: { marketId: m.id, referenceRaw: s.referenceRaw, tickSize: t.tickSize, expiresAt: s.expiresAt,
           priceRaw: String(m.settlement), checkpoint: String(stamp.checkpoint) } });
         check.market = "observed";
@@ -193,7 +194,7 @@ export async function observePredictOrder(client: SuiGrpcClient, order: OrderRes
     signal.throwIfAborted();
     const balance = await accountBalance(client,t.preparation.account,signal);
     const end = await predictClock(client,signal);
-    if (!balance || end.checkpoint < tip.checkpoint || end.checkpoint < BigInt(evidence.balanceAfter?.checkpoint ?? "0"))
+    if (!balance || !ordered(tip,end) || evidence.balanceAfter && !ordered(evidence.balanceAfter,end))
       throw Error("Balance unavailable.");
     merge({ balanceAfter: { wrapperId: t.preparation.wrapperId, availableRaw: balance.raw, ledgerMs: String(end.time), checkpoint: String(end.checkpoint) } });
     check.balance = "observed";

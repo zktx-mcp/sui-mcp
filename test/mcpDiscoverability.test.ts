@@ -670,7 +670,14 @@ describe("MCP discoverability", () => {
         });
         const text = firstContent && "text" in firstContent ? firstContent.text : "";
         expect(text.length).toBeGreaterThan(0);
+        if (expectedResource.uri === "suimcp://docs/mcp-tools") {
+          const status = text.slice(text.indexOf("`statusCategory` is the one current decision"));
+          expect(status).toMatch(/closed Predict strategy\s+proposal[\s\S]*?Never request a replacement\.\s+A direct order requires a separate user request/);
+        }
         if (expectedResource.uri === "suimcp://docs/agent-behavior") {
+          expect(text).toMatch(/at each BTC market opening[\s\S]*current\.opensAt[\s\S]*saved recurrence targets those openings/);
+          expect(text).toMatch(/each wake inspect the exact automation by ID[\s\S]*If any is uncertain, suspend decisions/);
+          expect(text).toMatch(/session_check_predict_strategy[\s\S]*strategyReason[\s\S]*Stop the exact heartbeat separately/);
           const answer = text.split("\n").find(line => line.includes("How much profit did I make?"));
           expect(answer).toMatch(/selected Predict game.*read_list_predict_rounds.*confirmed USDC net/i);
           expect(answer).toMatch(/general profit.*not Sui MCP surfaces/i);
@@ -873,11 +880,12 @@ describe("MCP discoverability", () => {
         });
       }
 
-      for (const name of [TOOL_NAMES.settingsCreateLocalSettingsSession, TOOL_NAMES.readListPredictRounds, TOOL_NAMES.sessionCheckPredictRounds]) {
+      for (const name of [TOOL_NAMES.settingsCreateLocalSettingsSession, TOOL_NAMES.readListPredictRounds, TOOL_NAMES.sessionCheckPredictStrategy, TOOL_NAMES.sessionCheckPredictRounds]) {
         const description = toolsByName.get(name)?.description;
         expect(description?.length).toBeLessThanOrEqual(180);
         expect(description).not.toMatch(/\b(always|never|must|should|critical|important)\b/i);
       }
+      expect(toolsByName.get(TOOL_NAMES.sessionCheckPredictStrategy)?.annotations).toMatchObject({readOnlyHint:false,openWorldHint:true});
       expect(toolsByName.get(TOOL_NAMES.settingsCreateLocalSettingsSession)).toMatchObject({
         annotations: { readOnlyHint: false, openWorldHint: true },
         inputSchema: { properties: {

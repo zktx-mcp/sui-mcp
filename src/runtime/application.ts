@@ -23,7 +23,7 @@ import { predictAccountIdentity } from "../core/read/predictAccountIdentity.js";
 import { predictClock, readPredictSlots } from "../core/read/deepbookPredict.js";
 import { accountBalance, predictWrapperState, readPredictExposure, readPredictFunds } from "../core/read/predictFunds.js";
 import { mainnetPredictSource, predictReadClient } from "../core/read/deepbookPredict.js";
-import { PREDICT_PAGE } from "../core/read/predictObservation.js";
+import { ordered, PREDICT_PAGE } from "../core/read/predictObservation.js";
 import { verifySuiChainReceipt } from "../core/action/suiChainReceiptVerifier.js";
 import { readPublicChainReceipt } from "../core/action/suiChainReceiptReader.js";
 import { createMcpServer } from "../mcp/server.js";
@@ -264,7 +264,7 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
           const start = await clock();
           const slots = await readPredictSlots(client,expiries.map(at => BigInt(Date.parse(at))),signal);
           const end = await clock();
-          if (end.time < start.time || end.checkpoint < start.checkpoint) throw Error("Stale market lookup.");
+          if (!ordered(start,end)) throw Error("Stale market lookup.");
           return slots.map((slot,i) => {
             const expiresAt = expiries[i]!, checkpoint = String(end.checkpoint);
             const registryRead = {start:{checkpoint:String(start.checkpoint),ledgerMs:String(start.time)},endLedgerMs:String(end.time)};

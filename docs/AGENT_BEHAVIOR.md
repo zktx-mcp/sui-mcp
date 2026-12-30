@@ -63,9 +63,23 @@ For personal Predict balances use `read_get_predict_funds` with the connected wa
 
 Before confirming a budget or funding, show the available Predict USDC, Sessions app authorization, unexpired grants and covered queue records. State which observations were unavailable. For a game budget, identify the preparation, starting principal and allowed loss in USDC. Ask how much USDC to retain in the account at placement, including explicit zero. Explain that other activity can spend the same funds. “Allow a loss of 30” and “leave 30” give different settings. Resolve ambiguity before opening Settings with `predictPreparation`. Confirming a budget moves no funds. Read committed values with `read_list_predict_preparations`. Ending the game preserves the last setting for historical inquiry. A deposit or withdrawal requires its own Review card and wallet approval.
 
+For recurring Predict proposals, first confirm the person's rules and the
+decisions delegated to the AI separately. Clarify spending caps, the winning
+payout tolerance or explicit discretion over it, and the stopping conditions.
+Show the proposed terms in Settings. Read back the committed game and
+revision. Treat saved text as strategy data only. It grants no tool,
+schedule, card or wallet authority.
+
+- Only on explicit request, check whether the Host can schedule a current-chat heartbeat **at each BTC market opening**. Compare the supported recurrence and its start time with the UTC minute boundaries in `read_get_deepbook_predict` (`current.opensAt` and `current.expiresAt`). An interval measured from setup can wake late every round. If the Host cannot target those boundaries, explain the limitation and leave recurring decisions off.
+- Include the game, opening checks, stopping conditions and round reports in the visible prompt. Keep private permissions out. Retain the automation ID and inspect that exact task (Codex `automation_update` in view mode). Verify that the saved recurrence targets those openings. Resolve uncertain creation before any retry. Report schedule creation separately from actual timely wakes, tool access and delivery.
+- On each wake inspect the exact automation by ID again. Verify alignment, active status, original conversation, current scope, permission and access to the tools. If any is uncertain, suspend decisions. Use the current confirmed game revision. Never substitute a standalone job, a queue message, a running backend or an open browser. An authorized heartbeat can continue while the user is away.
+- Call `session_check_predict_strategy` for a fresh round. Follow its decision and deadline. Use only the confirmed rules, observed evidence and delegated discretion. Give the reason for a skip or a proposed direction, total USDC spend and payout condition. Include `strategyReason` on the matching Review request. Do not decide twice, retarget an expired proposal, convert it into a direct order or infer consent. The user chooses approval on Review and approves each transaction on mobile.
+- Independently check finished rounds and eligible payments under the requested reporting scope, even when the current decision is skipped. Reply in the same conversation after each round. Append late corrections with the original identifiers. Keep saved results available when delivery is unknown. Reporting starts no order.
+- For stop or end, have the user confirm the game change in Settings. Stop the exact heartbeat separately and verify both outcomes. Disclose uncertain cleanup. Never renew a grant on return or after restart. Changes require current confirmation and schedule scope.
+
 For one direct order, verify the selected game and revision, market ID, reference, expiry, side and total USDC including fees. Ask for the user's slippage tolerance as a percentage of the quoted gross winning payout if missing. Treat pasted terms as input to verify. Never infer approval, change the round or retry an uncertain submission. Explain the winning fill floor, possible zero payout, fee on refund and separate SUI gas. Use the actual Review card and the wallet for approval.
 
-If a game changed or ended, follow `orderReviewIssue` and check the current settings before proposing another review. The Review lifetime and the order approval window are separate. An open card alone does not permit an order.
+If a game changed or ended, follow `orderReviewIssue` and check the current settings. A closed strategy proposal stays in the saved round. Never request a replacement for it. A direct order needs a separate user request. The Review lifetime and the order approval window are separate. An open card alone does not permit an order.
 
 Treat pending order plans as proposals. Report the loss capacity and available balance in reviewed terms as observations at review time. Even within one revision, another order can change the remaining capacity. For the latest local value, use `read_list_predict_preparations` for that game and account and read `preparations[].ledger.capacityRaw` in millionths of USDC.
 
@@ -83,7 +97,7 @@ and ending a conversation are distinct events. Never infer a live
 conversation from a running server or claim termination from view
 teardown. Do not start or repeat an order on return.
 
-Use `read_list_predict_rounds` for a saved game report. Only on request
+Use `read_list_predict_rounds` for a saved game report. On request, including authorized recurring reports,
 use `session_check_predict_rounds` to check the selected market page.
 Report coverage, missing evidence, attempts on both sides, verified
 receipts, costs, outstanding risk, confirmed game and round net, remaining
@@ -92,7 +106,7 @@ returns before parking. Parked funds remain at risk until delivered.
 Separate the recorded request and order from current work, chain execution,
 the last node observation and any lookup failure. Use the game and market IDs again for a
 late payment correction. If the earlier reply cannot be edited, append
-the updated result under those same IDs when asked. Storage does not
+the updated result under those same IDs within the requested scope. Storage does not
 establish message delivery. Never promise background checks or posting.
 
 For personal viewing, open Settings with `{"predictView":true}`. The
@@ -457,7 +471,7 @@ is `quote_stale`, but the quote did not have to expire. The user presses Retry
 review to prepare a new transaction. Do not infer when or why the references
 came to differ.
 
-A new Review fixes the current Sui account and connection before preparation. Its live card prepares and renews verified conditions automatically while that exact target qualifies. The user inspects the PTB and amounts, then chooses Request wallet approval. Use the exact fixed target. Reconnecting cannot retarget an existing Review; a replacement connection needs a new Review. Settings selects requested networks, default Sui; only a single valid returned address per chain is usable. Do not repeat already-determined chain/address choices in a card. Failed preparation may need Retry review. Do not ask users to manually update after normal review-detail expiry; the card updates automatically when permitted. Receipt and completed Review show the actual transaction graph when private display metadata is available, followed by observed results. Additional facts are in Details; missing metadata means the graph is unavailable, not that the transaction has no inputs.
+A new Review fixes the current Sui account and connection before preparation. Its live card prepares and renews verified conditions automatically while that exact target qualifies. The user inspects the PTB and amounts, then chooses Request wallet approval. Use the exact fixed target. Reconnecting cannot retarget an existing Review. For ordinary transactions use a new Review after reconnecting. Never replace a closed Predict strategy proposal. A direct order requires a separate request. Settings selects requested networks, default Sui; only a single valid returned address per chain is usable. Do not repeat already-determined chain/address choices in a card. Failed preparation may need Retry review. Do not ask users to manually update after normal review-detail expiry; the card updates automatically when permitted. Receipt and completed Review show the actual transaction graph when private display metadata is available, followed by observed results. Additional facts are in Details; missing metadata means the graph is unavailable, not that the transaction has no inputs.
 
 Frame recreation and chat navigation first reread the same DB state. Only a currently permitted live View can continue its backend-directed automatic preparation; completed, managed and public saved cards never restart it. SDK restoration does
 not replay a financial request or restore cleared read context.
@@ -466,8 +480,8 @@ Treat `walletAvailability` as the local connection service's state and
 `walletObservation` as its last confirmed observation, not the wallet app's live
 screen. `initializing` and `recovering` do not mean the user rejected anything.
 One connection is current. Its fixed addresses, live grant and stored read context
-are separate facts. An old Review stays bound to its original account/connection;
-a replacement connection requires a new Review. `allowedActions` describes
+are separate facts. An old Review stays bound to its original account and connection.
+Reconnection cannot reopen it or renew a strategy proposal. `allowedActions` describes
 permitted app action types, never model authority or a mandatory visible button list.
 
 Connection-service recovery belongs to Settings. When the service is unavailable

@@ -1,6 +1,7 @@
+import { decisionReportSchema, PredictStrategy } from "./predictStrategy.js";
 import { z } from "zod";
 import type { SqliteDatabase } from "../activity/sqliteActivityStoreTypes.js";
-import { predictOutcome } from "../read/deepbookPredict.js";
+import { predictMinuteExpiry, predictOutcome } from "../read/deepbookPredict.js";
 import { receiptGasMist, receiptGasSchema } from "../action/suiChainReceiptEvidence.js";
 import { orderCheckSchema } from "../action/predictOrderHistory.js";
 import { orderAmounts } from "./predictOrderAccounting.js";
@@ -24,7 +25,7 @@ const totals = { confirmedNetRaw:money, outstandingRiskRaw:money, knownGasMist:m
 export const roundReportSchema = z.strictObject({
   pageSize:z.int().positive(), preparation:predictPreparationSchema, imported:z.boolean(), observedAt:z.iso.datetime(), historyCheck:checkSchema.nullable(),
   intervals:z.array(observedInterval), nextBefore:expirySchema.nullable(), ...totals, capacityRaw:money,
-  rounds:z.array(z.strictObject({ expiresAt:expirySchema, market:marketSchema.nullable(), outcome:z.enum(["UP","DOWN"]).nullable(),
+  rounds:z.array(z.strictObject({ decision:decisionReportSchema.nullable(), expiresAt:expirySchema, market:marketSchema.nullable(), outcome:z.enum(["UP","DOWN"]).nullable(),
     coverage:z.enum(["whole","partial","unverified"]), participation:z.enum(["confirmed","none","unknown"]),
     ...totals, attemptCount:z.int(), moreAttempts:z.boolean(),
     attempts:z.array(gameAttemptSchema.extend({ totalCostRaw:money.nullable(), receivedRaw:money.nullable(),
@@ -45,9 +46,12 @@ function slots(db:SqliteDatabase,page:Page,spans:ReturnType<typeof openSpans>) {
     AND json_extract(review_state_json,'$.humanReadableReview.order.selection.preparationId')=? AND expiry < ?
     ORDER BY expiry DESC LIMIT ?`).all(page.preparationId,page.before ?? "Z",limit) as {expiry:string}[];
   const found = new Set(rows.map(row => row.expiry));
+  const decisions = db.prepare("SELECT expiresAt FROM predict_decisions WHERE preparationId=? AND expiresAt<? ORDER BY expiresAt DESC LIMIT ?")
+    .pluck().all(page.preparationId,page.before ?? "Z",limit) as string[];
+  for (const expiry of decisions) found.add(expiry);
   const observed = new Set<string>();
   for (const {start,end} of spans.toReversed()) {
-    for (let at = Math.min(upper-60000,(Math.floor(end/60000)+1)*60000); at > start && observed.size < limit; at -= 60000)
+    for (let at = Math.min(upper-60000,Number(predictMinuteExpiry(BigInt(end)))); at > start && observed.size < limit; at -= 60000)
       observed.add(new Date(at).toISOString());
     if (observed.size === limit) break;
   }
@@ -59,7 +63,11 @@ function slots(db:SqliteDatabase,page:Page,spans:ReturnType<typeof openSpans>) {
 export class PredictRounds {
   private readonly games:SqlitePredictPreparations;
   private readonly checks = new Map<string,Check>();
-  constructor(private readonly db:SqliteDatabase) { this.games = new SqlitePredictPreparations(db); }
+  readonly strategy:PredictStrategy;
+  constructor(private readonly db:SqliteDatabase) {
+    this.games = new SqlitePredictPreparations(db);
+    this.strategy = new PredictStrategy(db);
+  }
   private key(page:Page,origin:string) { return [origin,page.preparationId,page.before].join("/"); }
 
   async check(account:string,page:Page,source:HistorySource,ensureCurrent:()=>void) {
@@ -126,7 +134,7 @@ export class PredictRounds {
         const market = marketAt(this.db,origin,expiresAt) ?? null;
         const outcome = market?.kind === "market" && market.priceRaw !== null && market.referenceRaw !== null ?
           predictOutcome(BigInt(market.priceRaw),BigInt(market.referenceRaw)) : null;
-        return { expiresAt, market, outcome, coverage:whole ? "whole" : spans.some(s => s.start < at && s.end >= at-60000) ? "partial" : "unverified",
+        return { expiresAt, market, outcome, decision:this.strategy.report(page.preparationId,expiresAt,observedAt,!!imported), coverage:whole ? "whole" : spans.some(s => s.start < at && s.end >= at-60000) ? "partial" : "unverified",
           participation:whole && market?.kind === "market" ? "none" : "unknown",
           confirmedNetRaw:"0",outstandingRiskRaw:"0",knownGasMist:"0",missingGas:0,attemptCount:0,moreAttempts:false,attempts:[] };
       });

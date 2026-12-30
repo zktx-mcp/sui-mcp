@@ -1,9 +1,11 @@
-import { intervalSchema, marketRecordSchema, ordered, openSpans, projectOrder, type Interval } from "../session/predictMarkets.js";
-import { reviewedOrder } from "../action/predictOrder.js";
+import { matchesObservation, intervalSchema, marketRecordSchema, openSpans, projectOrder, type Interval } from "../session/predictMarkets.js";
+import { ordered } from "../read/predictObservation.js";
+import { decisionSchema, matchesDecision, orderPlanHeader } from "../session/predictStrategy.js";
+import { orderSelectionSchema, PREDICT_ORDER, reviewedOrder, type OrderSelection } from "../action/predictOrder.js";
 import { orderEvidenceSchema } from "../action/predictOrderHistory.js";
-import { reconcileOrder } from "../session/predictOrderAccounting.js";
+import { reconcileOrder, roundSpend } from "../session/predictOrderAccounting.js";
 import { predictAccountIdentity } from "../read/predictAccountIdentity.js";
-import { predictPreparationSchema } from "../session/predictPreparation.js";
+import { orderPreparation, withinOrderLimits, predictPreparationSchema, type OrderPreparation } from "../session/predictPreparation.js";
 import { scanContinuitySchema, scanPageFollows, validScanPageBounds, windowCompletion } from "./transactionActivityScanPolicy.js";
 import { SUI_MAINNET_CHAIN_IDENTIFIER } from "../suiEndpoint.js";
 import { parseSuiFunctionTarget } from "./suiFunctionTarget.js";
@@ -201,6 +203,7 @@ function backupRows<T>(schema: z.ZodType<T>, exactCount?: number) {
 }
 
 const payloadSchema: z.ZodType<LocalDataPayload> = z.object({
+  predictDecisions: backupRows(decisionSchema),
   predictIntervals: backupRows(intervalSchema), predictMarkets: backupRows(marketRecordSchema),
   predictPreparations: backupRows(predictPreparationSchema),
   accounts: backupRows(accountRowSchema),
@@ -292,7 +295,7 @@ function validatePayloadSemantics(
     const prior = revisions.get(prep.preparationId + "/" + (prep.revision - 1));
     if (prep.revision === 1 ? prep.status !== "open" :
         !prior || prior.status === "ended" || prior.account !== prep.account || prior.principalRaw !== prep.principalRaw ||
-        (prep.status !== prior.status && (prior.allowanceRaw !== prep.allowanceRaw || prior.retainedRaw !== prep.retainedRaw)))
+        (prep.status !== prior.status && (prior.allowanceRaw !== prep.allowanceRaw || prior.retainedRaw !== prep.retainedRaw || !isDeepStrictEqual(prior.rules,prep.rules))))
       throw invalidBackup("invalid_predict_revision");
     const identity = predictAccountIdentity(prep.account);
     if (identity.wrapperId !== prep.wrapperId || identity.accountId !== prep.accountId) throw invalidBackup("invalid_predict_account_binding");
@@ -314,6 +317,7 @@ function validatePayloadSemantics(
   ensureUnique(data.reviewRequests.map((row) => `${row.review_session_id}:${row.review_revision}`), "duplicate_review_request_revision");
   const suiAccountIds = new Set(data.accounts.filter((row) => row.chain_id === SUI_MAINNET_WALLET_CHAIN).map((row) => row.id));
   const accountAddressesById = new Map(data.accounts.map((row) => [row.id, row.address]));
+  const orderPlans = new Map<string,{selection:OrderSelection; createdAt:Date; expiresAt:string; title:string}>();
   for (const row of data.reviewSessions) {
     const plan = validateJsonColumn(row.plan_json, "plan_json", actionPlanSchema);
     const intent = row.intent_json === null ? undefined : validateJsonColumn(row.intent_json, "intent_json");
@@ -322,9 +326,40 @@ function validatePayloadSemantics(
     if (row.account_id !== null && !suiAccountIds.has(row.account_id)) {
       throw invalidBackup("invalid_review_session_account");
     }
+    if (plan.adapterId === PREDICT_ORDER.adapterId) {
+      const selection = orderSelectionSchema.safeParse(plan.adapterData);
+      if (!selection.success || !isoTimestamp.safeParse(plan.createdAt).success || !plan.expiresAt ||
+          !isoTimestamp.safeParse(plan.expiresAt).success) throw invalidBackup("invalid_order_plan");
+      orderPlans.set(row.id,{selection:selection.data,createdAt:new Date(plan.createdAt),expiresAt:plan.expiresAt,title:plan.title});
+    }
   }
   const sessionsById = new Map(data.reviewSessions.map((row) => [row.id, row]));
   const reviewSessionIds = new Set(sessionsById.keys());
+  ensureUnique(data.predictDecisions.map(d => d.preparationId+"/"+d.expiresAt),"duplicate_strategy_round");
+  const decisionReviews = new Map<string, { deadline: string; expected: string }>();
+  const proposals = new Map<string,RoundCommitment>();
+  for (const d of data.predictDecisions) {
+    const key = d.preparationId+"/"+d.revision, prep = revisions.get(key), period = periods.get(key);
+    if (!period || !prep?.rules?.strategy || prep.status!=="open") throw invalidBackup("invalid_strategy_game");
+    const slot = period.origin+"/"+d.expiresAt, m = markets.get(slot);
+    if (m && !matchesObservation(m,d)) throw invalidBackup("invalid_strategy_market");
+    if (m?.registryRead) unbound.delete(slot);
+    if (d.choice.kind!=="review") continue;
+    const session = sessionsById.get(d.choice.reviewSessionId);
+    if (!session || decisionReviews.has(session.id) || session.adapter_id!==PREDICT_ORDER.adapterId ||
+        !session.account_id || accountAddressesById.get(session.account_id)!==prep.account || session.current_attempt_id && d.ended)
+      throw invalidBackup("invalid_strategy_review");
+    const plan = orderPlans.get(session.id);
+    if (!plan || !matchesDecision(d,plan.selection,prep.rules.strategy.slippageBps) ||
+        !d.deadline || session.created_at >= plan.expiresAt)
+      throw invalidBackup("invalid_strategy_selection");
+    decisionReviews.set(session.id, { deadline: d.deadline, expected: plan.expiresAt });
+    proposals.set(session.id,{preparation:prep,selection:plan.selection,spend:0n});
+  }
+  for (const [id,plan] of orderPlans) {
+    const header = orderPlanHeader(plan.selection.side,plan.createdAt,decisionReviews.get(id)?.expected);
+    if (plan.expiresAt !== header.expiresAt || plan.title !== header.title) throw invalidBackup("invalid_order_origin");
+  }
   const approvedSnapshots = new Map<string, ReviewState>();
   for (const row of data.reviewStateSnapshots) {
     if (!reviewSessionIds.has(row.review_session_id) || !suiAccountIds.has(row.account_id)) {
@@ -346,13 +381,27 @@ function validatePayloadSemantics(
       approvedSnapshots.set(key, state);
     }
     const session = sessionsById.get(row.review_session_id)!;
+    const terms = reviewedOrder(state);
+    if (terms) {
+      const prep = revisions.get(terms.selection.preparationId + "/" + terms.selection.revision);
+      const plan = orderPlans.get(session.id);
+      if (!plan || prep?.status !== "open" ||
+          !isDeepStrictEqual(terms.selection, plan.selection) || !isDeepStrictEqual(terms.preparation, orderPreparation(prep)) ||
+          terms.approvalDeadline > plan.expiresAt) throw invalidBackup("invalid_order_binding");
+      const proposal = decisionReviews.get(session.id);
+      if (proposal && terms.approvalDeadline < proposal.expected) proposal.expected = terms.approvalDeadline;
+    }
     if (state.reviewSessionId !== row.review_session_id || state.account !== accountAddressesById.get(row.account_id) ||
         session.account_id !== row.account_id || session.plan_id !== row.plan_id || state.planId !== row.plan_id ||
         state.status !== row.status || (state.blockedReason ?? null) !== row.blocked_reason ||
         (state.refreshReason ?? null) !== row.refresh_reason || state.updatedAt !== row.updated_at) throw invalidBackup("invalid_review_snapshot_identity");
   }
+  for (const { deadline, expected } of decisionReviews.values()) {
+    if (deadline !== expected) throw invalidBackup("invalid_strategy_deadline");
+  }
   const orderDigests = new Set<string>(), orderEvents = new Set<string>(), records = new Set<string>();
   const requestsById = new Map(data.reviewRequests.map((row) => [row.attempt_id, row]));
+  const admissions = new Map<string,RoundCommitment>();
   const latestBySession = new Map<string, LocalDataPayload["reviewRequests"][number]>();
   const executionsById = new Map(data.reviewExecutions.map((row) => [row.attempt_id, row]));
   const resultsById = new Map(data.reviewExecutions.map(row => [
@@ -371,27 +420,30 @@ function validatePayloadSemantics(
     const admissionTime = Date.parse(row.created_at);
     const expiry = state.transactionReviewData?.expiry;
     const reviewedUntil = state.humanReadableReview?.freshness.expiresAt;
-    if (admissionTime < Date.parse(state.updatedAt) || expiry?.status === "expired" ||
+    const proposal = decisionReviews.get(session.id);
+    if (proposal && (row.created_at >= proposal.deadline || row.submission_admitted_at && row.submission_admitted_at >= proposal.deadline) ||
+        admissionTime < Date.parse(state.updatedAt) || expiry?.status === "expired" ||
         (expiry?.status === "current" && admissionTime >= Date.parse(expiry.expiresAt)) ||
         (reviewedUntil !== undefined && admissionTime >= Date.parse(reviewedUntil))) {
       throw invalidBackup("invalid_review_admission_time");
     }
     const result = resultsById.get(row.attempt_id);
     const terms = reviewedOrder(state);
+    if (proposal && (!terms || previous)) throw invalidBackup("invalid_strategy_attempt");
     if (terms) {
-      const plan = validateJsonColumn(session.plan_json, "plan_json", actionPlanSchema);
-      const prep = revisions.get(terms.selection.preparationId + "/" + terms.selection.revision);
-      if (prep?.status !== "open" || !row.predict_order_json || !isDeepStrictEqual(terms.selection, plan.adapterData) || !isDeepStrictEqual(terms.preparation,prep) ||
+      // The exact admitted snapshot above already binds the selection and game.
+      if (!row.predict_order_json ||
           (row.submission_admitted_at && (orderDigests.has(row.transaction_digest) || row.submission_admitted_at >= terms.approvalDeadline)))
         throw invalidBackup("invalid_order_binding");
       if (row.submission_admitted_at) orderDigests.add(row.transaction_digest);
       const evidence = validateJsonColumn(row.predict_order_json,"predict_order_json",orderEvidenceSchema);
       try {
-        const i = periods.get(prep.preparationId+"/"+prep.revision)!;
+        const i = periods.get(terms.selection.preparationId+"/"+terms.selection.revision)!;
         const slot = i.origin+"/"+terms.selection.expiresAt;
         unbound.delete(slot);
         const facts = projectOrder(terms,evidence,markets.get(slot),!!row.submission_admitted_at && result?.status === "success");
-        reconcileOrder(terms,facts,row.transaction_digest,row.request_status === "awaiting_signature",!!row.submission_admitted_at,result?.status);
+        const order = reconcileOrder(terms,facts,row.transaction_digest,row.request_status === "awaiting_signature",!!row.submission_admitted_at,result?.status);
+        admissions.set(row.attempt_id,{preparation:terms.preparation,selection:terms.selection,spend:roundSpend(order)});
       } catch { throw invalidBackup("invalid_order_evidence"); }
       if (evidence.enqueue) {
         const key = evidence.enqueue.marketId + "/" + evidence.enqueue.recordId;
@@ -472,7 +524,21 @@ function validatePayloadSemantics(
     if (result.status !== row.status || result.txDigest !== row.tx_digest || result.failureReason !== (row.failure_reason ?? undefined) ||
         result.chainReceipt.sender !== accountAddressesById.get(row.account_id)) throw invalidBackup("invalid_review_execution_status");
   }
-  validateReviewHistory(data, requestsById, executionsById);
+  const history = validateReviewHistory(data, requestsById, executionsById);
+  // Transition IDs establish admission order even for equal timestamps.
+  // Earlier reconciled amounts are a lower bound. The archive cannot tell
+  // when every release or fill was first observed locally.
+  const spent = new Map<string,bigint>();
+  for (const event of history) {
+    const commitment = event.event === "created" ? proposals.get(event.review_session_id) :
+      event.event === "request_admitted" ? admissions.get(event.attempt_id!) : undefined;
+    if (!commitment) continue;
+    const {preparation,selection,spend} = commitment;
+    const key = preparation.preparationId + "/" + selection.marketId;
+    const prior = spent.get(key) ?? 0n;
+    if (!withinOrderLimits(preparation,BigInt(selection.budgetRaw),prior)) throw invalidBackup("invalid_round_spending");
+    spent.set(key,prior+spend);
+  }
   validateScanLinks(data);
   const scanOwners = new Map(data.externalActivityScans.map((row) => [row.scan_id, row.account_id]));
   const txKeys = new Set(data.externalActivityTransactions.map((row) => `${row.account_id}:${row.digest}`));
@@ -505,6 +571,8 @@ function validatePayloadSemantics(
   }
   validateSettings(data);
 }
+
+type RoundCommitment = {preparation:OrderPreparation; selection:OrderSelection; spend:bigint};
 
 // Compare independently stored public facts in SQLite insertion order. Two
 // status changes can share a clock tick; backup array order is not authority.
@@ -601,6 +669,7 @@ function validateReviewHistory(
   for (const request of requests.values()) {
     validateRequestHistory(request, byAttempt.get(request.attempt_id) ?? [], executions.get(request.attempt_id));
   }
+  return transitions;
 }
 
 function validateRequestHistory(request: ReviewRequestExportRow, events: ReviewStatusTransitionExportRow[], execution?: ReviewExecutionExportRow) {
@@ -860,7 +929,7 @@ export function invalidBackup(reason: string, details: Record<string, unknown> =
 
 export function countsForPayload(data: LocalDataPayload): LocalDataCounts {
   return {
-    predictIntervals:data.predictIntervals.length, predictMarkets:data.predictMarkets.length,
+    predictDecisions:data.predictDecisions.length, predictIntervals:data.predictIntervals.length, predictMarkets:data.predictMarkets.length,
     predictPreparations: data.predictPreparations.length,
     predictOrderAttempts: data.reviewRequests.filter(row => row.predict_order_json !== null).length,
     accounts: data.accounts.length,

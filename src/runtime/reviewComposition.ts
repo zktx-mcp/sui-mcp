@@ -34,5 +34,5 @@ export function createRuntimeReviewComposition(options: {
     artifacts: store.createPrivateReviewArtifactStore(),
     ...(ownerId === undefined ? {} : { ownerId })
   });
-  return { sessions, computation: createRuntimeReviewDependencies({ ...network, materialStore, game: (account, selection) => store.predictGame(account,selection) }) };
+  return { sessions, computation: createRuntimeReviewDependencies({ ...network, materialStore, game: (account, selection, reviewSessionId) => store.predictGame(account,selection,reviewSessionId) }) };
 }

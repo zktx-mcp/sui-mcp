@@ -1,3 +1,4 @@
+import { roundSpend } from "./predictOrderAccounting.js";
 import { openInterval } from "./predictMarkets.js";
 import type { OrderSelection } from "../action/predictOrder.js";
 import { z } from "zod";
@@ -7,7 +8,7 @@ import { canCheckOrderResult, lookupFailureSchema, receiptObservationSchema, REQ
 import type { WalletWorkflow } from "./walletWorkflow.js";
 import { readStoredTransactionRequest, storedRequestWork } from "./sqliteTransactionRequest.js";
 import type Database from "better-sqlite3";
-import { predictPreparationSchema, type PredictPreparation, type PredictPreparationTarget } from "./predictPreparation.js";
+import { orderPreparation, withinOrderLimits, predictPreparationSchema, type PredictPreparation, type PredictPreparationTarget } from "./predictPreparation.js";
 import { SettingsConflict } from "./settingsOperation.js";
 
 export type GameWork = Pick<WalletWorkflow,"requestWork"|"requestWorkTime">;
@@ -33,6 +34,11 @@ export function gameAttempt(db:Database.Database, request:TransactionRequest, li
 export const GAME_PAGE_SIZE = 10;
 export type GamePage = { preparationId?: string | undefined; gameOffset?: number | undefined; orderOffset?: number | undefined };
 type StoredPreparation = PredictPreparation & { imported: number };
+export function storedPreparation(row: unknown): StoredPreparation {
+  const { rules, imported, ...base } = row as Record<string,unknown>;
+  return { ...predictPreparationSchema.parse({ ...base, ...(rules ? {rules:JSON.parse(String(rules))} : {}) }), imported:Number(imported) };
+}
+
 export class SqlitePredictPreparations {
   constructor(private readonly db: Database.Database) {}
 
@@ -41,14 +47,15 @@ export class SqlitePredictPreparations {
       const row = this.latest(account,page.preparationId);
       return row ? [row] : [];
     }
-    return this.db.prepare(`SELECT * FROM predict_preparations AS p WHERE account=?
+    return (this.db.prepare(`SELECT * FROM predict_preparations AS p WHERE account=?
       AND revision=(SELECT MAX(revision) FROM predict_preparations WHERE preparationId=p.preparationId)
-      ORDER BY updatedAt DESC, preparationId LIMIT ? OFFSET ?`).all(account,GAME_PAGE_SIZE,page.gameOffset ?? 0) as StoredPreparation[];
+      ORDER BY updatedAt DESC, preparationId LIMIT ? OFFSET ?`).all(account,GAME_PAGE_SIZE,page.gameOffset ?? 0) as unknown[]).map(storedPreparation);
   }
 
   private latest(account: string, id: string) {
-    return this.db.prepare("SELECT * FROM predict_preparations WHERE preparationId=? AND account=? ORDER BY revision DESC LIMIT 1")
-      .get(id,account) as StoredPreparation | undefined;
+    const row = this.db.prepare("SELECT * FROM predict_preparations WHERE preparationId=? AND account=? ORDER BY revision DESC LIMIT 1")
+      .get(id,account);
+    return row ? storedPreparation(row) : undefined;
   }
 
   current(p: Pick<PredictPreparation, "account" | "preparationId" | "revision">) {
@@ -115,8 +122,23 @@ export class SqlitePredictPreparations {
     const preparation = this.current({ ...selection, account });
     if (!preparation) return;
     const { capacityRaw } = this.capacity(preparation);
-    if (BigInt(selection.budgetRaw) > BigInt(capacityRaw)) return;
-    return { preparation, capacityRaw };
+    const budget = BigInt(selection.budgetRaw), rules = preparation.rules;
+    if (budget > BigInt(capacityRaw)) return;
+    let priorSpend = 0n;
+    if (rules?.roundLimitRaw != null) {
+      // Expenditure is independent of game profit. Count all revisions and both
+      // directions, replacing each reservation with its own evidenced cost.
+      const attempts = this.db.prepare(`SELECT attempt_id FROM review_requests WHERE predict_order_json IS NOT NULL
+        AND json_extract(review_state_json,'$.humanReadableReview.order.selection.preparationId')=?
+        AND json_extract(review_state_json,'$.humanReadableReview.order.selection.marketId')=?`)
+        .pluck().all(selection.preparationId,selection.marketId) as string[];
+      for (const id of attempts) {
+        const order = readStoredTransactionRequest(this.db,id)!.predictOrder!;
+        priorSpend += roundSpend(order);
+      }
+    }
+    if (!withinOrderLimits(preparation,budget,priorSpend)) return;
+    return { preparation: orderPreparation(preparation), capacityRaw };
   }
 
   proposed(target: PredictPreparationTarget, operationId: string, now: Date) {
@@ -133,7 +155,9 @@ export class SqlitePredictPreparations {
     }
     if ("allowanceRaw" in change && (BigInt(change.allowanceRaw) > BigInt(change.kind === "start" ? change.principalRaw : previous!.principalRaw) ||
         change.kind === "start" && change.principalRaw === "0")) throw new SettingsConflict("Starting principal must be positive and allowed loss cannot exceed it.");
+    const rules = ("rules" in change && change.rules) || previous?.rules;
     const next = predictPreparationSchema.parse({
+      ...(rules ? {rules} : {}),
       preparationId: change.kind === "start" ? operationId : change.preparationId,
       account: target.account, wrapperId: target.wrapperId, accountId: target.accountId,
       principalRaw: change.kind === "start" ? change.principalRaw : previous!.principalRaw,
@@ -150,8 +174,8 @@ export class SqlitePredictPreparations {
     return this.db.transaction(() => {
       const { next } = this.proposed(target, operationId, now);
       this.db.prepare(`INSERT INTO predict_preparations
-        (preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,retainedRaw,revision,status,updatedAt,imported)
-        VALUES (@preparationId,@account,@wrapperId,@accountId,@principalRaw,@allowanceRaw,@retainedRaw,@revision,@status,@updatedAt,0)`).run(next);
+        (preparationId,account,wrapperId,accountId,principalRaw,allowanceRaw,retainedRaw,revision,status,updatedAt,imported,rules)
+        VALUES (@preparationId,@account,@wrapperId,@accountId,@principalRaw,@allowanceRaw,@retainedRaw,@revision,@status,@updatedAt,0,@rules)`).run({...next,rules:next.rules ? JSON.stringify(next.rules) : null});
       if (next.status === "open") openInterval(this.db,next);
       if (next.revision === 1) this.initialize(next.preparationId);
       return next;

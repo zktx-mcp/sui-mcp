@@ -162,6 +162,13 @@ export function mountGames(open:HTMLElement,panel:HTMLElement) {
         element("p","Changes stop pending approvals. Submitted orders continue. Stopping allows a later resume. Ending is permanent. Neither withdraws funds."));
       if (p.status === "open") body.append(element("p","Select UP or DOWN in Compare outcomes to prepare a review for this game."));
     }
+    if (p.rules) {
+      const limit = (value:string|null) => value===null ? "No extra limit" : usdc(value)+" USDC";
+      body.append(element("p","Per order "+limit(p.rules.orderLimitRaw)+" · Per round "+limit(p.rules.roundLimitRaw)));
+      const s = p.rules.strategy;
+      if (s) body.append(element("p","Saved strategy · "+s.instructions),element("p","AI discretion · "+s.discretion),
+        element("p","Winning payout tolerance · "+(s.slippageBps===null ? "AI chooses" : s.slippageBps/100+"%")));
+    }
     body.append(element("h3","BTC rounds · UTC"),element("p","Amounts in USDC across all attempts. Confirmed net includes terminal returns before parking. Outstanding risk includes parked funds. Received excludes them. A win alone does not establish payment."));
     if (!r.imported) {
       const range = current.before ? "up to ten rounds before "+current.before : "the latest ten slots at check time";
@@ -178,6 +185,14 @@ export function mountGames(open:HTMLElement,panel:HTMLElement) {
       card.append(element("small",round.expiresAt),element("h3",m?.kind === "market" ? (round.outcome ?? "Outcome pending")+" · Reference "+usd(m.referenceRaw)+" · Settlement "+usd(m.priceRaw)
         : m?.kind === "longer" ? "Longer market" : m?.kind === "absent" ? "No registered market at observation" : "Market unverified"),
         element("p","Participation "+round.participation+" · Coverage "+round.coverage+" · "+round.attemptCount+" attempts"),totals(round));
+      const d = round.decision;
+      if (d) {
+        const s = d.selection;
+        card.append(element("p","Strategy v"+d.revision+" · "+d.choice.kind+" · "+(d.ended ?? d.entry)+
+          ("reason" in d.choice ? " · "+d.choice.reason : "")+" · observed "+d.observation.observedAt));
+        if (s && d.choice.kind==="review") card.append(element("p",s.side+" · up to "+usdc(s.budgetRaw)+
+          " USDC · tolerance "+s.slippageBps/100+"% · deadline "+d.deadline+" · Review "+d.choice.reviewSessionId));
+      }
       if (m) card.append(element("p",(m.kind === "market" ? m.marketId+" · ":"")+"Checkpoint "+m.checkpoint));
       if (m?.registryRead) card.append(element("p","Registry observed "+new Date(Number(m.registryRead.start.ledgerMs)).toISOString()+
         " to "+new Date(Number(m.registryRead.endLedgerMs)).toISOString()));

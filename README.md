@@ -36,9 +36,9 @@ Continue only if it prints `0.10.2`. If npm returns 404, [check the available re
 > - **0.10.0 or 0.10.1** — Keep your folder and backups. They use the same `sui-mcp.local-data.3` format as 0.10.2.
 > - **0.9.5 or earlier** — 0.10.2 cannot open that database or import its backups. [Preserve the old folder before starting with an empty one](docs/MCP_SETUP.md#database-format-mismatch). An update never requires deleting your records.
 
-The source build supports [direct BTC orders](docs/MCP_SETUP.md#direct-predict-orders) with one wallet approval per order. Review the total USDC limit, conditional payout floor and separate SUI gas. Ask for the order result again to check later payment. On the same Predict screen, choose **Show my games** and confirm read access in Settings to see saved rounds and remaining loss allowance.
+The source build supports [recurring strategy proposals](docs/MCP_SETUP.md#recurring-predict-proposals) in a compatible chat and [direct BTC orders](docs/MCP_SETUP.md#direct-predict-orders) with one wallet approval per order. Review the total USDC limit, conditional payout floor and separate SUI gas. Ask for the order result again to check later payment. On the same Predict screen, choose **Show my games** and confirm read access in Settings to see saved rounds and remaining loss allowance.
 
-This build uses `sui-mcp.local-data.6`. Preserve any `.4` or `.5` folder and backups with their matching build. Keep any published 0.10.2 profile and its backups for that release. Set `SUI_MCP_DATA_DIR` to a new empty directory for the source build and reconnect your wallet there.
+This build uses `sui-mcp.local-data.7`. Preserve any `.4`, `.5` or `.6` folder and backups with their matching build. Keep any published 0.10.2 profile and its backups for that release. Set `SUI_MCP_DATA_DIR` to a new empty directory for the source build and reconnect your wallet there.
 
 **2. Install the [official npm package](https://www.npmjs.com/package/@zktx.io/sui-mcp).** Include `@zktx.io/`. The unscoped npm package `sui-mcp` belongs to another project.
 

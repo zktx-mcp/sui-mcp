@@ -45,11 +45,11 @@ it("keeps available USDC and unexpired grants when registry authorization and co
   const grants = bcs.struct("grantField", { id: bcs.Address, name: bcs.bool(), value: SessionsData }).serialize({
     id: field, name: false, value: { sessions: { contents: [{ key: account, value: 100001n }, { key: grant, value: 100002n }] } }
   }).toBytes();
-  let clockReads = 0, closingAvailable = true;
+  let clockReads = 0, closingAvailable = true, closingCheckpoint = 51n;
   vi.spyOn(client.ledgerService, "getServiceInfo").mockImplementation(() => {
     const closing = ++clockReads % 2 === 0;
     if (closing && !closingAvailable) throw Error("No closing timestamp.");
-    return { response: Promise.resolve({ chainId: BUILD_CHAIN, timestamp: { seconds: 100n, nanos: closing ? 1000000 : 0 }, checkpointHeight: 50n }) } as never;
+    return { response: Promise.resolve({ chainId: BUILD_CHAIN, timestamp: { seconds: 100n, nanos: closing ? 1000000 : 0 }, checkpointHeight: closing ? closingCheckpoint : 50n }) } as never;
   });
   vi.spyOn(client.core, "getObject").mockImplementation(async ({objectId}) => {
     if (objectId === identity.wrapperId) return { object: { objectId, type: cfg.accountPackageId + "::account::AccountWrapper",
@@ -69,12 +69,16 @@ it("keeps available USDC and unexpired grants when registry authorization and co
   expect(funds).toMatchObject({ ...identity, wrapperStatus: "existing", availableUsdc: { raw: "31000001", display: "31.000001" },
     walletUsdc: { display: "70" }, walletGasSui: { raw: "0", display: "0" }, sessionsAppAuthorized: null,
     unexpiredGrants: [{ session: grant, expiresAtMs: "100002" }], coveredMarkets: [{ marketStatus: "absent" }, { marketStatus: "absent" }] });
+  closingCheckpoint = 50n;
+  expect(await readPredictFunds(client, account, new AbortController().signal)).toMatchObject({
+    unexpiredGrants:null,ledgerTimeAtEndMs:null,availableUsdc:{raw:"31000001"}
+  });
   closingAvailable = false;
   rows = [{ coinType: predictUsdc }, { coinType: SUI_TYPE_ARG, balance: 0n }];
   expect(await readPredictFunds(client, account, new AbortController().signal)).toMatchObject({
     unexpiredGrants: null, ledgerTimeAtEndMs: null, walletGasSui: { raw: "0", display: "0" }, walletUsdc: null, availableUsdc: { raw: "31000001" }
   });
-  expect(listReply).toHaveBeenCalledTimes(2);
+  expect(listReply).toHaveBeenCalledTimes(3);
   // A single-page wallet summary has no partial-row representation.
   await expect(client.core.listBalances({ owner: account })).rejects.toThrow("without a coin type or total");
   const balanceRead = vi.spyOn(client.stateService, "getBalance");

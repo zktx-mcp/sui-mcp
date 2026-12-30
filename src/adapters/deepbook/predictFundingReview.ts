@@ -1,5 +1,6 @@
 import { PREDICT_ORDER, orderHumanReview, orderSelectionSchema, type OrderSelection } from "../../core/action/predictOrder.js";
-import type { PredictPreparation } from "../../core/session/predictPreparation.js";
+import type { OrderPreparation } from "../../core/session/predictPreparation.js";
+import { orderPlanHeader } from "../../core/session/predictStrategy.js";
 import { quotePredictOrder } from "../../core/read/predictOrder.js";
 import { buildPredictOrder, verifyPredictOrder } from "./predictOrderCommands.js";
 import { displayPredictUsdc, predictUsdcDecimals } from "../../core/read/predictUnits.js";
@@ -54,10 +55,10 @@ export const predictOrderIntent = orderSelectionSchema.omit({ budgetRaw: true })
   type: z.literal("predict_order"), budgetUsdc: units, expiresAt: expiryInput
 });
 export function predictOrderPlan({ type: _, budgetUsdc, ...selection }: z.infer<typeof predictOrderIntent>, now: Date): ActionPlan {
-  return { ...PREDICT_ORDER, id: randomUUID(), title: "Queue BTC " + selection.side + " · 1 minute",
+  return { ...PREDICT_ORDER, id: randomUUID(), ...orderPlanHeader(selection.side,now),
     summary: "Maximum spend including fees " + budgetUsdc + " USDC. Review the account quote and winning payout floor.",
     assetFlowPreview: { outgoing: [{ symbol: "USDC", coinType: predictUsdc, amount: budgetUsdc, amountKind: "display_intent" }], expectedIncoming: [] },
-    createdAt: now.toISOString(), expiresAt: new Date(now.getTime()+DEFAULT_SESSION_TTL_MS).toISOString(),
+    createdAt: now.toISOString(),
     adapterData: orderSelectionSchema.parse({ ...selection, budgetRaw: parseDisplayAmountToRaw(budgetUsdc,predictUsdcDecimals) }) };
 }
 
@@ -72,7 +73,7 @@ export function validatePredictLifecycle(value: AdapterLifecycle) {
       value.stageCatalogId !== lifecycle.stageCatalogId || value.missingStages.length || value.completedStages.length !== lifecycle.completedStages.length ||
       lifecycle.completedStages.some((s,i) => s !== value.completedStages[i])) throw new Error("Invalid Predict review stages.");
 }
-export type GameLookup = (account: string, selection: OrderSelection) => { preparation: PredictPreparation; capacityRaw: string };
+export type GameLookup = (account: string, selection: OrderSelection, reviewSessionId:string) => { preparation: OrderPreparation; capacityRaw: string; deadline?:string };
 export function predictReviewComputer(options: { game?: GameLookup; clientForRead: (signal: AbortSignal) => SuiGrpcClient; materialStore: LocalTransactionMaterialStore;
   ownership: TransactionObjectOwnershipProducer; simulate: ReviewTimeSimulationProducer }): ReviewAdapterEvidenceComputer {
   return async input => {
@@ -89,13 +90,14 @@ export function predictReviewComputer(options: { game?: GameLookup; clientForRea
       }
       if (!plan.expiresAt || Date.parse(plan.expiresAt) <= now.getTime()) {
         return { result: refreshRequiredReviewResult("review_evidence_stale", [failReviewCheck(identity.actionKind + "_expired",
-          "Predict review expired", "Request a fresh review.", "adapter")]) };
+          "Predict review expired", options.game ? "Check the saved round in chat." : "Request a fresh review.", "adapter")]) };
       }
       const readSignal = AbortSignal.timeout(8_000);
       const client = options.clientForRead(readSignal);
       const selection = options.game && orderSelectionSchema.parse(plan.adapterData);
-      const game = selection && options.game!(account,selection);
-      const order = selection && game && await quotePredictOrder(client,readSignal,selection,game.preparation,game.capacityRaw,plan.expiresAt,clock);
+      const game = selection && options.game!(account,selection,input.reviewSessionId);
+      const order = selection && game && await quotePredictOrder(client,readSignal,selection,game.preparation,game.capacityRaw,
+        game.deadline && game.deadline < plan.expiresAt ? game.deadline : plan.expiresAt,clock);
       const funding = order ? undefined : predictFundingTermsSchema.parse({ ...plan.adapterData, ...predictAccountIdentity(account), coinType: predictUsdc });
       const required = funding && requiredWrapperStatus(funding.movement);
       const exposure = funding && await readPredictExposure(client, account, readSignal).catch(() => undefined);
@@ -117,7 +119,7 @@ export function predictReviewComputer(options: { game?: GameLookup; clientForRea
         });
       } catch (error) {
         if (buildSignal?.aborted) return { result: refreshRequiredReviewResult("review_update_failed", [
-          failReviewCheck(identity.actionKind + "_build_deadline", "Predict review", "The transaction build exceeded its deadline. Request a fresh review.", "adapter")
+          failReviewCheck(identity.actionKind + "_build_deadline", "Predict review", "The transaction build exceeded its deadline. Update this review if still available.", "adapter")
         ]) };
         const failure = buildFailureOutcome(error);
         return { result: failure.status === "blocked" ? blockedReviewResult(failure.blockedReason, failure.checks) :
@@ -142,7 +144,7 @@ export function predictReviewComputer(options: { game?: GameLookup; clientForRea
       const visual = await producePtbVisualizationArtifact({ materialStore: options.materialStore, verifiedMaterial, adapterId: plan.adapterId, now: clock() });
       if (assembled.status !== "emitted" || visual.status !== "rendered") {
         return { result: refreshRequiredReviewResult("review_update_failed", [failReviewCheck("predict_contract",
-          "Predict review", "Could not verify the complete review and transaction diagram. Request a fresh review.", "adapter")]) };
+          "Predict review", "Could not verify the complete review and transaction diagram. Update this review if still available.", "adapter")]) };
       }
       const result = walletReviewContractEmittedResult([...own.checks, ...sim.checks], lifecycle, review,
         publicTransactionSimulationSummaryFromEvidence(sim.evidence), assembled.contract, visual.artifact);
@@ -152,7 +154,7 @@ export function predictReviewComputer(options: { game?: GameLookup; clientForRea
           humanReadableReview: human, reviewTimeSimulation: sim.evidence } };
     } catch {
       return blocked("object_resolution_failed", options.game ?
-        "Check the game revision, remaining loss allowance, balance, selected market, quote, gas and pricing deadline. Select fresh terms before retrying." :
+        "Check the game revision, remaining loss allowance, balance, selected market, quote, gas and pricing deadline. Update this review only while eligible." :
         "The account, amount, gas, objects or funding commands could not be verified. Inspect funds and request a fresh review.");
     } finally { if (stored && !retained) options.materialStore.deleteTransactionMaterial(stored); }
   };

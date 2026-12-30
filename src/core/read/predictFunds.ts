@@ -10,7 +10,8 @@ import { Transaction } from "@mysten/sui/transactions";
 import { normalizeStructTag, SUI_DECIMALS, SUI_TYPE_ARG } from "@mysten/sui/utils";
 import { scanBalancePages } from "./accountInventoryReader.js";
 import { predictAccountIdentity } from "./predictAccountIdentity.js";
-import { predictClock, predictMarkets } from "./deepbookPredict.js";
+import { predictClock, predictMarkets, predictMinuteExpiry } from "./deepbookPredict.js";
+import { ordered } from "./predictObservation.js";
 import { formatRawAmount } from "./coinMetadata.js";
 
 const deployment = getAccountConfig("mainnet");
@@ -109,7 +110,7 @@ export function coveredQueueFunds(identity: ReturnType<typeof predictAccountIden
 }
 
 async function coveredRecords(client: SuiGrpcClient, identity: ReturnType<typeof predictAccountIdentity>, time: bigint, signal: AbortSignal) {
-  const slots = await predictMarkets(client, (time / 60000n + 1n) * 60000n, signal);
+  const slots = await predictMarkets(client, predictMinuteExpiry(time), signal);
   const sdk = new PredictClient({ client, network: "mainnet" });
   const observed: NonNullable<PredictFundsObservation["coveredMarkets"]> = [];
   for (const slot of [slots.current, slots.previous]) {
@@ -147,7 +148,7 @@ async function observePredictExposure(client: SuiGrpcClient, account: string, si
   const grants = wrapperStatus === "existing" ? await grantData(client, identity, signal) : null;
   const coveredMarkets = wrapperStatus === "existing" ? await coveredRecords(client, identity, stamp.time, signal).catch(() => null) : null;
   const end = await predictClock(client, signal).catch(() => null);
-  const closing = end && end.time >= stamp.time && end.checkpoint >= stamp.checkpoint ? end.time : null;
+  const closing = end && ordered(stamp,end) ? end.time : null;
   return { ...identity, source: "Sui mainnet gRPC and pinned DeepBook deployment. Fields were observed during the read.",
     wrapperStatus, checkpointAtStart: String(stamp.checkpoint), ledgerTimeAtStartMs: String(stamp.time),
     ledgerTimeAtEndMs: closing === null ? null : String(closing), walletUsdc: null, walletGasSui: null, availableUsdc, sessionsAppAuthorized,

@@ -1404,7 +1404,7 @@ describe("SqliteActivityStore", () => {
       const sourceLocalData = source.createLocalDataService(localDataOptions());
       const exported = await sourceLocalData.exportLocalData(new Date("2026-05-11T00:00:00.000Z"));
       expect(exported).toMatchObject({
-        format: "sui-mcp.local-data.6",
+        format: "sui-mcp.local-data.7",
         network: "mainnet",
         data: {
           externalActivityScans: [
@@ -2604,7 +2604,7 @@ it.each([
     const localData = store.createLocalDataService(localDataOptions());
     const at = new Date("2026-05-11T00:00:00.000Z");
     const exported = await localData.exportLocalData(at);
-    expect(exported.format).toBe("sui-mcp.local-data.6");
+    expect(exported.format).toBe("sui-mcp.local-data.7");
     await expect(previewBackup(localData, exported)).resolves.toMatchObject({ status: "valid" });
     const otherFormat = { ...exported, format };
     await expect(previewBackup(localData, otherFormat)).rejects.toMatchObject({ kind: "input_invalid", details: { reason: "invalid_backup_shape" } });

@@ -178,8 +178,8 @@ export class SuiReadService {
       coinType => this.resolveCoinUnit(coinType));
   }
 
-  readDeepbookPredict(input: { amount?: string | undefined }, signal?: AbortSignal) {
-    return observePredict(this.#predictSource, input, signal);
+  readDeepbookPredict(input: { amount?: string | undefined }, signal?: AbortSignal, lockMinute = false) {
+    return observePredict(this.#predictSource, input, signal, lockMinute);
   }
 
   async summarizeWalletAssets(input: WalletBalanceInput): Promise<WalletBalanceSummary> {

@@ -2,7 +2,7 @@ import type { PredictOrderTerms } from "../action/predictOrder.js";
 import { unavailableOrderCheck, type OrderCheck, type OrderResult, type OrderEvidence } from "../action/predictOrderHistory.js";
 import { requiredWrapperStatus, type PredictFundingTerms } from "../action/predictFunding.js";
 import { SUI_DECIMALS, SUI_TYPE_ARG } from "@mysten/sui/utils";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { attemptWorkFacts, lookupSettlement, lookupSettlementNextStep, fixedReviewTarget, workflowConnectionEligibility, walletActionDecision, type ConnectionContext, type EvaluatedWorkflowState, type LookupWork, type ReviewReadTarget } from "./workflowState.js";
 import { SessionStoreError } from "./sessionErrors.js";
 import { readWalletTransaction } from "./transactionMaterialStore.js";
@@ -809,6 +809,13 @@ export class WalletWorkflow {
     const settlement = lookupSettlement(authority,this.options.ownerId,work);
     return { ...attemptWorkFacts(authority,this.options.ownerId,work), lookupIssue:lookupSettlementNextStep(settlement)?.message };
   }
+  // Conversation routing is scoped to this live backend, wallet run and connection.
+  // Only Settings can commit the binding. It conveys no signing permission.
+  strategyBinding(thread:unknown, connectionId:string) {
+    const run = this.options.runtime.runId;
+    if (!run || typeof thread !== "string" || !thread.trim()) return;
+    return { walletRunId: run, connectionId, key: createHash("sha256").update(JSON.stringify([this.options.ownerId,thread])).digest("hex") };
+  }
   // The one server time at which a history read classifies its requests.
   requestWorkTime(): Date { this.assertCurrent(); return this.now(); }
   // When a lookup runs for the attempt, the end of that one read. It resolves
@@ -921,8 +928,10 @@ export class WalletWorkflow {
     // The same time as the evaluation that read this request and its record.
     const progress = request ? requestProgress(request.requestStatus,
       attemptWorkFacts(authority, this.options.ownerId, this.lookupWork(request.attemptId)), new Date(state.evaluatedAt)) : undefined;
-    const snapshot: ReviewSnapshot = { session, request,
-      ...(!request && state.hasReviewInput && state.orderReviewIssue ? { orderReviewIssue: state.orderReviewIssue } : {}), ...(orderCheck ? { orderCheck } : {}), ...(progress ? { requestProgress: progress } : {}), hasReviewInput: !boundReview && state.hasReviewInput,
+    const strategyEnded = !request && !!state.strategyWindow?.ended;
+    const snapshot: ReviewSnapshot = { session, request, ...(strategyEnded ? {strategyEnded} : {}),
+      ...(!request && (strategyEnded || state.hasReviewInput) && state.orderReviewIssue ? { orderReviewIssue: state.orderReviewIssue } : {}),
+      ...(orderCheck ? { orderCheck } : {}), ...(progress ? { requestProgress: progress } : {}), hasReviewInput: !boundReview && state.hasReviewInput,
       walletAvailability, walletObservation: this.observation(), lookupIssue: state.lookupIssue,
       connectionReconciliationRequired: state.connectionReconciliationRequired,
       progress: reviewProgress(!boundReview && !!session.preparationId, request, walletAvailability, progress),

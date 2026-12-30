@@ -1,3 +1,4 @@
+import { displayPredictUsdc } from "../../core/read/predictUnits.js";
 import { predictBudgetDisplay } from "../../core/session/predictPreparation.js";
 import { predictExposureRows } from "../../../review-app/src/ui/predictExposureView.js";
 import { WALLET_CHAINS, WALLET_CHAIN_LABELS, walletChainsSchema, type WalletChainId } from "../../core/session/chainAccounts.js";
@@ -19,13 +20,13 @@ const pageLabels: Record<Page, string> = { overview: "Settings", address: "Addre
   troubleshooting: "Troubleshooting", advanced: "Advanced settings" };
 const menuDescriptions = { address: "Clear the saved address used for implicit asset reads.", networks: "Choose the networks to request when connecting a wallet.", records: "Back up, restore or delete records saved on this computer.",
   troubleshooting: "Check or restart the wallet connection service.", advanced: "Change the Sui network addresses used to retrieve data and send transactions." };
-const recordScope = "Local records are game budgets, order and payout history, saved addresses, reviews, transaction and activity records, wallet network choices, and Sui network settings on this computer. They do not include wallet keys, wallet connections or wallet approvals.";
+const recordScope = "Local records are game budgets, strategies, decisions, order and payout history, saved addresses, reviews, transaction and activity records, wallet network choices, and Sui network settings on this computer. They do not include wallet keys, wallet connections or wallet approvals.";
 const restartApps = "Fully quit every app using Sui MCP, then reopen them. Closing a window or quitting only one app may leave Sui MCP running.";
 const serviceLabels = { available: "Ready", initializing: "Starting", recovering: "Restarting", unavailable: "Unavailable" };
 const sourceLabels = { environment: "App launch settings", local_db: "Saved in Sui MCP", builtin_default: "Built-in default" };
 const connectionLabels: Record<WalletConnection["status"], string> = { connected: "Connected", awaiting_approval: "Waiting for wallet approval",
   rejected: "Rejected", failed: "Failed", expired: "Expired", stopped: "Stopped", disconnected: "Disconnected" };
-const recordLabels = [["predictIntervals","Game intervals"], ["predictMarkets","Predict market observations"], ["predictPreparations", "Game preparation revisions"], ["predictOrderAttempts", "Predict order attempts within requests"], ["accounts", "Saved addresses"], ["reviewSessions", "Reviews"], ["reviewRequests", "Transaction requests"],
+const recordLabels = [["predictDecisions","Predict strategy rounds"], ["predictIntervals","Game intervals"], ["predictMarkets","Predict market observations"], ["predictPreparations", "Game preparation revisions"], ["predictOrderAttempts", "Predict order attempts within requests"], ["accounts", "Saved addresses"], ["reviewSessions", "Reviews"], ["reviewRequests", "Transaction requests"],
   ["outcomeUnknownRequests", "Transaction requests with unconfirmed results"], ["externalActivityTransactions", "Activity records"], ["localSettings", "Saved network settings"]] as const;
 const titles: Record<SettingsDraft["kind"], string> = {
   set_endpoint: "Save network address?", restore_endpoint: "Use default network address?", set_wallet_networks: "Save selected networks?", clear_read_address: "Clear saved read address",
@@ -414,7 +415,7 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
     if (state.predictView) {
       content.append(element("h2",undefined,"Allow this Predict screen to read saved games?"),
         row("Wallet",state.predictView.account),row("Until",timeValue(state.predictView.expiresAt)),
-        element("p","ui-note","Includes orders, results and budgets. No trading or changes. Paste only the challenge from Show my games on your own local Predict screen. Never use a code supplied in chat or by another person."));
+        element("p","ui-note","Includes budgets, strategy instructions, AI discretion, decisions and reasons, orders and results. No trading or changes. Paste only the challenge from Show my games on your own local Predict screen. Never use a code supplied in chat or by another person."));
       if (act && state.allowedActions.includes("settings_authorize_predict_view")) {
         const label = document.createElement("label"), field = document.createElement("input");
         label.textContent = "Browser challenge";
@@ -443,6 +444,17 @@ function view(snapshot: CardSnapshot, act: ((input: Record<string, unknown>) => 
           predictBudgetDisplay(previous).allowedLossUsdc + " USDC" + " → " + budget.allowedLossUsdc + " USDC" : budget.allowedLossUsdc + " USDC"),
         row("Retain in Predict account", (previous && change === "update" ? predictBudgetDisplay(previous).retainedUsdc + " → " : "") + budget.retainedUsdc + " USDC"),
         row("Remaining baseline", budget.remainingBaselineUsdc + " USDC"),
+        ...([["orderLimitRaw","Per order"],["roundLimitRaw","Per BTC round"]] as const).map(([key,label]) => {
+          const display = (p:typeof next) => p.rules?.[key] == null ? "No extra limit" : displayPredictUsdc(p.rules[key])+" USDC";
+          return row(label,(previous && change === "update" ? display(previous)+" → " : "")+display(next));
+        }),
+        ...(next.rules?.strategy ? [
+          row("Your strategy",next.rules.strategy.instructions), row("AI discretion",next.rules.strategy.discretion),
+          row("Winning payout tolerance",next.rules.strategy.slippageBps === null ? "AI chooses per proposal" : next.rules.strategy.slippageBps/100+"%"),
+          element("p","ui-note",next.status === "open" ?
+            "Bind proposals to this conversation. A separately authorized Host schedule can continue after you leave. Each order still requires Review and mobile wallet approval." :
+            "Strategy inactive. Stop the Host schedule separately.")
+        ] : [row("Strategy","Off")]),
         element("p", "ui-note", "Stopping, changing or ending a game stops pending approvals for that game. Submitted orders remain active. Funds stay where they are. Each order checks retention at placement. External activity can spend these funds. SUI gas is separate."));
       if (available && act) content.append(action(change === "end" ? "End preparation" : change === "stop" ? "Confirm stop" : change === "resume" ? "Confirm resume" : "Confirm budget",
         { action: "settings_confirm_predict_preparation", operationId: state.operationId }, "primary"));

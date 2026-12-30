@@ -124,6 +124,7 @@ it("transfers a browser challenge through the scoped Settings control and revoke
     const act = vi.fn();
     const rendered = settingsRenderer.controls(card.snapshot,act,undefined,undefined,undefined);
     const controls = rendered.node as unknown as Element, field = controls.querySelector("input")!;
+    expect(controls.textContent).toMatch(/strategy instructions.*AI discretion.*decisions and reasons/);
     field.value = code!.value;
     field.dispatchEvent(new Event("input"));
     controls.querySelectorAll("button").find(b => b.textContent === "Allow reading games")!.click();

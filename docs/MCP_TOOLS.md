@@ -46,6 +46,7 @@ not grant input permission; a saved card is read through its bound resource.
 | `read_get_predict_funds` | Implemented | Reads the connected mainnet wallet's USDC and SUI, canonical Predict wrapper, available USDC, grants and scoped queue records. |
 | `read_list_predict_preparations` | Implemented | Reads confirmed budgets for the connected wallet. Specify a preparation ID to select one game, or `historicalAccount` for historical inquiry. |
 | `read_list_predict_rounds` | Implemented | Reads a saved game report with BTC rounds and attributed orders. |
+| `session_check_predict_strategy` | Implemented | Observes one BTC round or records an intentional skip for a confirmed strategy in the original conversation. |
 | `session_check_predict_rounds` | Implemented | Checks and records a bounded page of market facts for a connected wallet’s local game on explicit request. |
 | `read_get_deepbook_predict` | Implemented | Observes the one-minute BTC/USD market and preceding round without a wallet. |
 | `read_get_predict_url` | Implemented | Returns the local address of the read-only Predict view. |
@@ -141,6 +142,14 @@ own verifier. Keep both values out of chat and tool arguments supplied by
 the model. The viewing decision applies only to that screen and account
 until the stated deadline or loss of eligibility.
 
+### Predict strategy
+
+Settings `predictPreparation` accepts optional `rules` on start and update. Omission retains existing rules. A supplied object replaces all three fields. `orderLimitRaw` and `roundLimitRaw` are nullable USDC millionths, inclusive of fees. Null removes that extra ceiling. They cover all orders in this game across revisions and sides. `strategy` is null for manual use alone, or contains `instructions`, `discretion` and `slippageBps`. Null tolerance represents explicit delegation. Confirmation scopes proposals to the current conversation and connection. It creates no Host task. The Host verifies the active task and its alignment to UTC minute openings independently. Missing conversation metadata prevents strategy use.
+
+`session_check_predict_strategy` takes `preparationId` and `revision`. The result includes the confirmed preparation, current BTC snapshot and stored decision. An unavailable clock can leave the decision null. Each decision fixes the original market observation and expiry. A duplicate check can return that earlier decision alongside a newer snapshot. Only `choice.kind` equal to `observed` with matching revision, no `ended` reason and remaining time permits a choice. `closed` and `unavailable` distinguish missed opportunities from deliberate skips. A skip supplies `skip` with the exact `marketId`, `expiresAt` and `reason` to that same tool. It returns a null snapshot.
+
+For a proposal, `action_start_review` takes the exact `predict_order` intent with `strategyReason`. The earliest of the initial deadline and all verified quote deadlines governs preparation and approval, even after the quote is invalidated. An identical repeated proposal returns `existing_strategy_review` with the saved decision and original Review reference, without another card permission. After closure read the saved round. The proposal cannot be replaced. Separately requested direct orders omit `strategyReason` and have no heartbeat prerequisite.
+
 ### Saved game reports
 
 Pass `preparationId` to `read_list_predict_rounds`. The connected wallet
@@ -150,7 +159,7 @@ selects stored records only. To check market evidence, use
 It requires the current connected account. Imported games cannot advance.
 Neither tool signs, submits or checks payment.
 
-Both return `report`. Up to ten newest slots appear on one page. Pass
+Both return `report`. Each round can carry a `decision` even without an attempt. Its `choice`, `ended` reason, `selection` and `attemptId` are separate from actual enqueue, execution and payment. A null decision proves no strategy skip. Up to ten newest slots appear on one page. Pass
 `nextBefore` as the exclusive `before` boundary for older slots. These
 timestamps are UTC with milliseconds. For `moreAttempts`, keep the same
 boundary and add `pageSize` to `attemptOffset` (initially zero) for the
@@ -357,7 +366,7 @@ An unconfirmed Cancel review, wallet disconnection or stop
 request retains its error and pauses new automatic preparation/pairing in that
 View. State reads still report already admitted work. Existing permitted actions
 can be retried explicitly. An unconfirmed Cancel review followed by expired
-material offers Continue review for the existing preparation action; a new
+material offers Continue review only while the original preparation remains eligible; a new
 Request click is still required to request wallet approval. Retry/Continue
 requires a fresh, accepted state read and an unchanged target before one send.
 A completed cancellation cannot be undone through these controls. This local
@@ -394,7 +403,7 @@ an actual read failure instead requires explicit recovery. A valid current read
 also clears an identified card's earlier opening-projection error. Neither path
 repairs malformed permissions or changes the card's target.
 
-Review displays its exact account and wallet connection without a dropdown. Its current authenticated View executes the backend-projected `automaticAction` to prepare or renew stale verified conditions. A new Review uses the one current fixed Sui account and connection. Its public input has no account/connection selector. Disconnecting requires a new Review for the replacement connection. A failed computation requires explicit retry. `review_evidence_stale` distinguishes invalidated verified material from a failed quote/computation. Only Request wallet approval authorizes a signature request for the displayed revision. Result cards show the correct PTB, actual chain facts and one Details slide; Review keeps earlier estimates in its Reviewed conditions section.
+Review displays its exact account and wallet connection without a dropdown. Its current authenticated View executes the backend-projected `automaticAction` to prepare or renew stale verified conditions. A new Review uses the one current fixed Sui account and connection. Its public input has no account/connection selector. A replacement connection requires a new Review for ordinary transactions. A closed strategy proposal stays closed. Retry a failed computation only when the original Review still permits it. `review_evidence_stale` distinguishes invalidated verified material from a failed quote/computation. Only Request wallet approval authorizes a signature request for the displayed revision. Result cards show the correct PTB, actual chain facts and one Details slide; Review keeps earlier estimates in its Reviewed conditions section.
 
 Cards provide no clipboard actions or copy buttons. Their text remains readable and selectable. Chart values remain USDC-denominated source candles, not fiat USD, peg guarantees, route advice, portfolio valuation or P&L. Cards do not fetch chain/Indexer endpoints directly or poll completed results.
 
@@ -865,7 +874,7 @@ This tool does not run scans, start a background indexer, create a price cache, 
 
 | Tool | Status | Purpose |
 | --- | --- | --- |
-| `action_start_review` | Transaction Review card | Creates a local review session for a supported swap, Predict funding or a direct Predict order. Funding reviews bind the movement, amount and destination to the reviewed transaction and simulation. Account-bound DeepBook reviews may build local unsigned transaction material inside the review server, internally bind a Sui transaction digest to it, and derive object ownership, quote/policy, human-readable review, review-time simulation, and PTB visualization evidence. When every required evidence stage completes, an explicit Review card selection can admit backend-mediated WalletConnect approval for that exact transaction. The MCP tool does not return transaction bytes, signing data, or signing readiness. |
+| `action_start_review` | Transaction Review card | Creates a local review session for a supported swap, Predict funding or a direct or strategy-proposed Predict order. Funding reviews bind the movement, amount and destination to the reviewed transaction and simulation. Account-bound DeepBook reviews may build local unsigned transaction material inside the review server, internally bind a Sui transaction digest to it, and derive object ownership, quote/policy, human-readable review, review-time simulation, and PTB visualization evidence. When every required evidence stage completes, an explicit Review card selection can admit backend-mediated WalletConnect approval for that exact transaction. The MCP tool does not return transaction bytes, signing data, or signing readiness. |
 | `action_create_proposal_review` | Non-signable review | Creates a local review session and internal Review card from an untrusted structured external proposal. It does not return transaction bytes. |
 
 `action_start_review` accepts only `intent` and verifies the requested adapter
@@ -890,7 +899,7 @@ For one BTC one-minute order use `intent.type` equal to `predict_order`. Supply 
 | `budgetUsdc` | Positive decimal string with up to six fractional digits, including the order fee |
 | `slippageBps` | Explicit integer from 0 through 9999, in hundredths of one percent of quoted gross winning payout |
 
-Read the market identity from `read_get_deepbook_predict` or the selected page terms. Read the game from `read_list_predict_preparations`. Its `ledger` provides confirmed net results, outstanding risk, remaining capacity and recorded orders across revisions. Raw USDC amounts use millionths. The account’s available balance after retention limits spending separately. A game marked historical cannot authorize a new order.
+For a direct order, read the market identity from `read_get_deepbook_predict` or the selected page terms. Read the game from `read_list_predict_preparations`. Its `ledger` provides confirmed net results, outstanding risk, remaining capacity and recorded orders across revisions. Raw USDC amounts use millionths. The account’s available balance after retention limits spending separately. A game marked historical cannot authorize a new order.
 
 The list returns up to ten games and ten attempts per game, newest first. Request another full page by adding `pageSize` to `gameOffset`. For `ledger.moreOrders`, specify `preparationId` and add `pageSize` to `orderOffset`. Keep the same account. Totals include attempts outside the returned page. `historicalAccountQuery` describes the query, `preparation.status` the game and `imported` the record source. Each attempt supplies `executionOrigin` when known. `canCheckResult` indicates whether an explicit result check can look up a receipt or update order evidence for that attempt. Ending a game preserves these checks. Imported rows have neither capability, even when the saved request was unresolved.
 
@@ -1087,7 +1096,7 @@ longer be used and new amounts must be prepared. The failed check gives the
 observed cause. `transaction_object_reference_mismatch` means the Sui mainnet
 read returned a different reference for an object than the prepared transaction
 names; it does not say when or why the two came to differ. Nothing was signed or
-submitted, and the user must press Retry to prepare a new transaction. A
+submitted. Retry requires eligible input on the same Review. A closed strategy proposal cannot be retried. A
 simulation result that belongs to another transaction is refused with
 `review_time_simulation_result_invalid`.
 
@@ -1199,8 +1208,7 @@ unconfirmed current-run observation is `unconfirmed`, never evidence of absence.
 This field does not change the saved connection status or grant input authority.
 A failed or expired connection may still need explicit disconnection. Once
 absence is confirmed and cleanup ends, the user can request a new Connect card.
-An ended card never offers a new connection. An existing Review bound to the ended connection requires a new Review
-after reconnection. A declined connection alone does not require a transaction
+An ended card never offers a new connection. Reconnection cannot revive an existing Review or replace a strategy proposal. For other transactions, start a new Review after reconnecting. A declined connection alone does not require a transaction
 Review. Stored connection messages in Details are historical facts, not current
 recovery instructions.
 
@@ -1220,7 +1228,7 @@ advisory guidance, never authorization. Read-address overview and current
 | `check_status` | Read the indicated existing request or session; no new wallet effect is authorized. |
 | `open_settings` | Open the named Settings section for configuration or explicit service recovery. |
 | `request_disconnect` | Ask for a new exact-target Disconnect card before changing the connection. |
-| `request_review` | Ask for a new transaction Review; the old target cannot be replaced. |
+| `request_review` | Ask for a new transaction Review. This step does not apply to closed strategy proposals. |
 
 The backend's message identifies the applicable condition. A saved preparation
 error does not override this guidance. Reasons such as `operation_busy`,
@@ -1355,12 +1363,14 @@ for a proposal review), the wait's end and the answer guidance follow it. An
 action review without a request whose Review card input has ended (cancelled,
 expired or replaced) while the wallet service is available is also `final`:
 nothing runs and no input remains, and the ended input is not offered again.
-Its recorded preparation `status` is unchanged. Ask for a new Review to
-continue.
+Its recorded preparation `status` is unchanged. For a closed Predict strategy
+proposal without an admitted request, `statusCategory` is `final` even if
+wallet service is unavailable or the card lifetime has time left. Follow
+`orderReviewIssue` and read the saved round. Never request a replacement.
+A direct order requires a separate user request and its own Review.
+For other transactions, start a new Review if the user wants to continue.
 
-A Review keeps its exact account and connection. Clearing the saved read address does not change its target. Disconnecting means
-a replacement connection needs a new Review. A new target requires
-a new Review; another connection with the same address cannot take over.
+A Review keeps its exact account and connection. Clearing the saved read address does not change its target. A replacement connection cannot take over even with the same address. A new target needs its own Review and cannot take over a strategy proposal.
 Preparation and signing still require that original binding's current grant,
 method/event scope, revision and material. Saved preparation errors remain
 separate from current eligibility. After signing admission, a management card

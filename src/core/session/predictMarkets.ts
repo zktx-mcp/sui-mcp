@@ -1,4 +1,4 @@
-import { expirySchema } from "../read/predictObservation.js";
+import { expirySchema, ordered } from "../read/predictObservation.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SqliteDatabase } from "../activity/sqliteActivityStoreTypes.js";
@@ -11,12 +11,6 @@ import { readStoredTransactionRequest } from "./sqliteTransactionRequest.js";
 const raw = makeCanonicalRawU64StringSchema("Predict observation");
 const ledgerMs = raw.refine(v => Number(v) > 0 && Number(v) < 253402300740000);
 const stamp = z.strictObject({ checkpoint: raw, ledgerMs });
-type Stamp = z.infer<typeof stamp>;
-export function ordered(first: Stamp, last: Stamp) {
-  if (![first.checkpoint,first.ledgerMs,last.checkpoint,last.ledgerMs].every(v => /^\d+$/.test(v))) return false;
-  return first.checkpoint === last.checkpoint ? first.ledgerMs === last.ledgerMs :
-    BigInt(first.checkpoint) < BigInt(last.checkpoint) && BigInt(first.ledgerMs) <= BigInt(last.ledgerMs);
-}
 export const observedInterval = z.strictObject({ preparationId: z.uuid(), revision: z.int().positive(),
   firstStamp: stamp.nullable(), lastStamp: stamp.nullable() });
 export const intervalSchema = observedInterval.extend({origin:z.uuid()}).refine(i => i.firstStamp && i.lastStamp ?
@@ -111,11 +105,19 @@ export function insertMarket(db: SqliteDatabase, { origin,data }: MarketRecord) 
   db.prepare("INSERT INTO predict_markets VALUES (?,?,?)").run(origin,data.expiresAt,JSON.stringify(data));
 }
 
+export function matchesObservation(m:MarketFact,decision:{marketId:string|null;referenceRaw:string|null}) {
+  return !decision.marketId || m.kind==="absent" || m.kind==="market" && m.marketId===decision.marketId &&
+    (!m.referenceRaw || !decision.referenceRaw || m.referenceRaw===decision.referenceRaw);
+}
+
 // A settlement is immutable. A later observation may fill a missing reference
 // or price. Check all existing event streams before the transaction can commit.
 export function mergeMarket(db: SqliteDatabase, origin:string, input: MarketFact, admission = false) {
   if (!db.inTransaction) throw Error("Market update needs a transaction.");
   const data = marketSchema.parse(input);
+  const decisions = db.prepare(`SELECT data FROM predict_decisions JOIN predict_intervals USING(preparationId,revision)
+    WHERE origin=? AND expiresAt=?`).pluck().all(origin,data.expiresAt) as string[];
+  if (decisions.some(d => !matchesObservation(data,JSON.parse(d)))) throw Error("Conflicting strategy market.");
   const old = marketAt(db,origin,data.expiresAt);
   if (!old) { insertMarket(db,{origin,data}); return true; }
   // Absence describes a registry read at its checkpoint. An expiry slot

@@ -61,9 +61,17 @@ export function hasOrderTerms(review: ReviewResponse) {
     !!review.orderReviewIssue || !!review.request?.predictOrder;
 }
 
+export const predictPriceRule = "On Sui mainnet, referenceRaw and settlement.priceRaw use billionths of USD per BTC.";
+export const predictObservationRules = [
+  "Use spot.priceUsd with its own decimals and sourceTime. Only spot.freshness equal to fresh supports a current spot at observation.observedAt.",
+  "Only a recorded settlement above reference means UP. Equality or lower means DOWN. Spot never establishes the winner."
+];
+export const predictEntryRule = "Use entry.status and notices for mint entry. Pricing can close before entry.pricingCutoff, even when entry.previewPricingTime is unavailable.";
+export const decisionEvidenceRule = "Use decision.spot and decision.referenceRaw at decision.observation.observedAt. A later snapshot cannot replace that evidence.";
+
 const orderTermRules = [
   "On a predict_order plan, adapterData contains proposed terms only. Its budgetRaw is in millionths of USDC including the order fee. A proposal establishes no reviewed quote, approval or payment.",
-  "For Sui mainnet BTC orders, referenceRaw and settlement.priceRaw are billionths of USD per BTC. tickSize uses that price scale. lowerTick and higherTick are tick indices.",
+  predictPriceRule + " tickSize uses that price scale. lowerTick and higherTick are tick indices.",
   "Raw order amounts, balances, fees, quote components and winning quantities including minQuantityRaw use millionths of USDC. Display amounts use USDC. selection.budgetRaw includes the order fee. SUI gas is separate.",
   "In reviewed order terms, capacityRaw and balanceRaw are review snapshots. For the latest local loss capacity use preparations[].ledger.capacityRaw from read_list_predict_preparations for the same account and preparationId.",
   "slippageBps is tolerance in basis points (100 = 1%) of the quoted gross winning payout. The quote and winning floor are conditional. A losing fill can pay zero.",

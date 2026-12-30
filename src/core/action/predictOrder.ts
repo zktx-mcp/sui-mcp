@@ -4,7 +4,7 @@ import { makeCanonicalRawU64StringSchema } from "../numeric/rawU64.js";
 import { predictAccountIdentity } from "../read/predictAccountIdentity.js";
 import { predictDeployment } from "../read/predictDeployment.js";
 import { displayPredictUsdc, predictUsdc } from "../read/predictUnits.js";
-import { predictPreparationSchema } from "../session/predictPreparation.js";
+import { orderPreparationSchema, withinOrderLimits } from "../session/predictPreparation.js";
 import type { HumanReadableReviewSummary, ReviewState } from "./types.js";
 
 export const PREDICT_ORDER = { adapterId: "deepbook_predict_order", actionKind: "predict_order", protocol: "deepbook" } as const;
@@ -21,7 +21,7 @@ export function minimumWinningQuantity(quantity: bigint, bps: number) {
   return lot * ((quantity * BigInt(10000 - bps) + denominator - 1n) / denominator);
 }
 export const orderTermsSchema = z.strictObject({
-  route: z.literal("wallet_connect"), selection: orderSelectionSchema, preparation: predictPreparationSchema,
+  route: z.literal("wallet_connect"), selection: orderSelectionSchema, preparation: orderPreparationSchema,
   queueId: address, tickSize: raw, lowerTick: raw, higherTick: raw,
   balanceRaw: raw, capacityRaw: z.string().regex(/^(0|[1-9]\d*)$/), feeRaw: raw, maxCostRaw: raw, minQuantityRaw: raw,
   ledgerMs: raw, checkpoint: raw, cutoffMs: raw, delayMs: raw, tauMs: raw, approvalDeadline: z.iso.datetime(),
@@ -30,7 +30,7 @@ export const orderTermsSchema = z.strictObject({
   try {
     const p = t.preparation, s = t.selection, q = t.quote, identity = predictAccountIdentity(p.account);
     const budget = BigInt(s.budgetRaw), cost = BigInt(t.maxCostRaw), quantity = BigInt(q.quantity);
-    return p.status === "open" && p.wrapperId === identity.wrapperId && p.accountId === identity.accountId &&
+    return p.status === "open" && withinOrderLimits(p, budget) && p.wrapperId === identity.wrapperId && p.accountId === identity.accountId &&
       s.preparationId === p.preparationId && s.revision === p.revision && BigInt(s.referenceRaw) > 0n &&
       BigInt(t.tickSize) > 0n && budget <= BigInt(t.capacityRaw) && budget + BigInt(p.retainedRaw) <= BigInt(t.balanceRaw) &&
       cost > 0n && cost + BigInt(t.feeRaw) === budget && BigInt(q.cost) <= cost && BigInt(q.cost) > 0n &&

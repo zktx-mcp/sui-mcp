@@ -2,6 +2,7 @@ import { MarketReadRequests, resumableReadInput, resumableReadOutput } from "./m
 import { swapQuoteInputFlowSchema } from "../../../core/action/swapQuoteAmounts.js";
 import { predictInputSchema } from "../../../core/read/deepbookPredict.js";
 import { predictObservationSchema } from "../../../core/read/predictObservation.js";
+import { predictEntryRule, predictObservationRules } from "../../responseGuidance.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { mainnetPools } from "@mysten/deepbook-v3";
 import { z } from "zod";
@@ -508,10 +509,10 @@ export function registerDeepbookReadTools(server: McpServer, deps: McpServerDeps
         ...result,
         userAnswerUse: {
           canAnswer: result.status === "observed" ? [
-            "Verified BTC one-minute facts at observation.observedAt. Check spot.freshness at that time.",
-            "Use entry.status and notices for mint entry. Pricing can close before entry.pricingCutoff, even when entry.previewPricingTime is unavailable.",
+            "Verified BTC one-minute facts at observation.observedAt.",
+            ...predictObservationRules,
+            predictEntryRule,
             "Use notices for the scope of pauses and queue limits. A comparison reason about spare market cash applies to that budget.",
-            "Only a recorded settlement above reference means UP. Equality or lower means DOWN.",
             "Only estimated sides show USDC costs and conditional gross winning payouts."
           ] : ["Observation unavailable. Retry this read for market facts."],
           cannotAnswer: ["Win likelihood", "Admission, fill or payment", "Personal activity", "Advice or order placement"],

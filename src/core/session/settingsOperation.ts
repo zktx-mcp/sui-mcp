@@ -39,7 +39,7 @@ export const settingsCardInputSchema = z.object({
   predictView: z.literal(true).optional().describe(
     "Temporary read-only access to saved Predict games. Only the user transfers the browser challenge directly to the card. It stays out of chat and tool arguments."),
   predictPreparation: predictPreparationChangeSchema.optional().describe(
-    "Game proposal with amounts in USDC millionths. Start, resume and update read the connected wallet's Predict account on mainnet using its saved read address."),
+    "Game proposal in USDC millionths. Rules replace both spending limits and the strategy together. Omitted rules are retained. Start, resume and update read the connected wallet's Predict account on mainnet using its saved read address."),
   operationStatus: z.object({ operationId: z.string().uuid() }).strict().optional(),
   backupDelivery: z.object({ operationId: z.string().uuid(), fileId: z.string().uuid() }).strict().optional()
 }).strict().refine((input) => Object.keys(input).length <= 1, "Choose exactly one card purpose.");
@@ -218,7 +218,7 @@ export const endpointPreparationSchema = z.object({ endpoint: z.enum(["grpc", "g
 const count = z.number().int().nonnegative().safe();
 const localDataCounts = z.object({ accounts: count, reviewSessions: count, reviewStateSnapshots: count, reviewStatusTransitions: count,
   reviewExecutions: count, reviewRequests: count, outcomeUnknownRequests: count, externalActivityScans: count,
-  predictIntervals: count, predictMarkets: count, predictPreparations: count, predictOrderAttempts: count, externalActivityObservations: count, externalActivityTransactions: count, localSettings: count }).strict();
+  predictDecisions: count, predictIntervals: count, predictMarkets: count, predictPreparations: count, predictOrderAttempts: count, externalActivityObservations: count, externalActivityTransactions: count, localSettings: count }).strict();
 const storedSettingsValues = z.object({ suiGrpcUrl: z.string().nullable(), suiGraphqlUrl: z.string().nullable(),
   walletConnectionChains: z.array(z.string()).nullable() }).strict();
 const importPreview = z.object({ status: z.literal("valid"), format: z.literal(LOCAL_DATA_EXPORT_FORMAT), network: z.literal("mainnet"),

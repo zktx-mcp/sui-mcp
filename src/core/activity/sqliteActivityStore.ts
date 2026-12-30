@@ -1,3 +1,4 @@
+import { priorApprovalDeadline } from "../session/predictStrategy.js";
 import { PredictRounds } from "../session/predictRounds.js";
 import { SqlitePredictPreparations } from "../session/sqlitePredictPreparations.js";
 import { inspectDatabaseFormat } from "./inspectDatabaseFormat.js";
@@ -8,7 +9,7 @@ import { mergeActivityDetails } from "./transactionActivityDetails.js";
 import { readStoredTransactionRequest, storedRequestWork } from "../session/sqliteTransactionRequest.js";
 import { publicConnectionOperation } from "../session/walletConnectionOperations.js";
 import { decideReviewEvaluation, needsReviewMaterial, type ReviewEvaluationCandidate, type ReviewEvaluation } from "../session/reviewValidity.js";
-import { fixedReviewTarget, workflowEligibility, type WorkflowEvaluationInput, type EvaluatedWorkflowState } from "../session/workflowState.js";
+import { STRATEGY_RECOVERY, fixedReviewTarget, workflowEligibility, type WorkflowEvaluationInput, type EvaluatedWorkflowState } from "../session/workflowState.js";
 import { SessionStoreError } from "../session/sessionErrors.js";
 import { z } from "zod";
 import { requestProgress, TRANSACTION_REQUEST_STATUSES, transactionRequestStatusSchema, type RequestWorkFacts, type TransactionRequest,
@@ -168,10 +169,11 @@ export class SqliteActivityStore implements ActivityStore {
     const games = new SqlitePredictPreparations(this.db);
     return this.db.transaction(() => games.list(account,page).map(p => ({ ...p, ledger: games.ledger(p,page.orderOffset,wallet,at) })))();
   }
-  predictGame(account: string, selection: import("../action/predictOrder.js").OrderSelection) {
+  predictGame(account: string, selection: import("../action/predictOrder.js").OrderSelection, reviewSessionId?:string) {
     const game = this.db.transaction(() => new SqlitePredictPreparations(this.db).game(account,selection))();
     if (!game) throw Error("Game revision or loss allowance unavailable.");
-    return game;
+    const deadline = reviewSessionId && priorApprovalDeadline(this.db,reviewSessionId);
+    return deadline ? {...game,deadline} : game;
   }
 
   constructor(options: SqliteActivityStoreOptions) {
@@ -1158,20 +1160,25 @@ export class SqliteActivityStore implements ActivityStore {
       const operation = operationRecord && publicConnectionOperation(operationRecord);
       const connectionFacts = records.readConnectionFacts(now), reviewTarget = session ? fixedReviewTarget(session, record?.state.input) : undefined;
       if (record?.scope === "connect" || record?.scope === "disconnect") record = records.reconcileWalletCard(record, connectionFacts);
+      const inputFacts = records.reviewInputFacts(record, session, request, now);
+      const ended = !request && inputFacts.strategyWindow?.ended;
       if (record?.scope === "review" && record.state.state === "ready") {
-        const expired = session?.status === "expired" || !!session && Date.parse(session.expiresAt) <= now.getTime();
+        const expired = ended === "expired" || session?.status === "expired" || !!session && Date.parse(session.expiresAt) <= now.getTime();
         const targetReplaced = !!reviewTarget && !!connectionFacts.connection && connectionFacts.connection.connectionId !== reviewTarget.connectionId;
         const targetAbsent = !!reviewTarget && connectionFacts.connection?.connectionId === reviewTarget.connectionId && connectionFacts.connectionPresence.confirmed &&
           connectionFacts.connectionPresence.observation?.status === "absent";
-        if (expired || targetAbsent || targetReplaced) {
-          const error = expired ? undefined : targetAbsent
-            ? "The wallet session for this review was confirmed absent. Ask in chat for a new transaction review; connect a wallet first if needed."
-            : "The original wallet connection is no longer current. Ask in chat for a new transaction review.";
+        if (expired || targetAbsent || targetReplaced || ended) {
+          const error = expired ? undefined : !targetAbsent && !targetReplaced ? inputFacts.orderReviewIssue : (targetAbsent
+            ? "The wallet session for this review was confirmed absent. "
+            : "The original wallet connection is no longer current. ") +
+            (inputFacts.strategyWindow ? STRATEGY_RECOVERY : targetAbsent
+              ? "Ask in chat for a new transaction review; connect a wallet first if needed."
+              : "Ask in chat for a new transaction review.");
           record = records.endCard(record, expired ? "expired" : "failed", now, error);
         }
       }
       const facts = { ...connectionFacts, ownerId, record, session, request, authority,
-        hasReviewInput: !!session && session.status !== "expired" && Date.parse(session.expiresAt) > now.getTime() &&
+        hasReviewInput: !!session && !ended && session.status !== "expired" && Date.parse(session.expiresAt) > now.getTime() &&
           cards.hasReviewInput(session.id, ownerId, now),
         walletAvailability: input.walletAvailability,
         operation,
@@ -1180,7 +1187,7 @@ export class SqliteActivityStore implements ActivityStore {
         // binds it while no newer review revision or update has replaced it.
         boundReview: request && (record?.operationId || record?.scope === "review_manage" || input.purpose === "review" && input.fixedAttemptId ||
           !record && session?.reviewRevision === request.reviewRevision && !session.preparationId) ? records.requestReview(request.attemptId) : undefined,
-        ...records.reviewInputFacts(record, session, request, now),
+        ...inputFacts,
         // The workflow owner's in-process lookup facts for the bound attempt.
         lookupWork: request ? input.lookupWork?.(request.attemptId) : undefined,
         // The running owner's in-memory fact that the wallet replied for this attempt.

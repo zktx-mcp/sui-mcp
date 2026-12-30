@@ -54,6 +54,7 @@ export function cardSelectionEffects(record: CardRecord, status: TransactionRequ
   return { stop, lookup: record.scope === "review_manage" && canReadReceipt(status, true) };
 }
 export const workflowNextSteps = ["none", "wait", "check_status", "open_settings", "request_disconnect", "request_review"] as const;
+export const STRATEGY_RECOVERY = "Check the saved round in chat. This strategy proposal cannot be replaced. A direct order requires a separate request and review.";
 export const SIGNING_SCOPE_MISSING_MESSAGE = "This wallet connection can read the fixed address but did not approve transaction signing (the sui_signTransaction method with account and network change events). Ask in chat for a Disconnect card, connect again approving signing, then ask for a new transaction review.";
 export type WorkflowNextStep = { kind: (typeof workflowNextSteps)[number]; message?: string; reason?: string };
 
@@ -200,6 +201,7 @@ export type WorkflowEligibilityFacts = ConnectionFacts & {
   session?: ReviewSession | undefined; request?: TransactionRequest | undefined;
   authority?: RequestAuthority | undefined; busyForAccount: boolean;
   orderReviewIssue?: string | undefined;
+  strategyWindow?: {deadline:string; ended:import("./predictStrategy.js").Decision["ended"]} | undefined;
   operation?: WalletConnectionOperation | undefined;
   // Without these facts a held reservation is treated as unproven.
   lookupWork?: LookupWork | undefined;
@@ -277,7 +279,8 @@ export function workflowEligibility(facts: WorkflowEligibilityFacts) {
   // requests and management cards retain their separate observation authority.
   const remaining = record?.scope === "review" && session && !request
     ? Math.min(cardRemaining, Math.max(0, Date.parse(session.expiresAt) - at)) : cardRemaining;
-  const inputAvailable = remaining > 0 && record?.state.state === "ready" && record.acceptedInput === undefined;
+  const inputAvailable = remaining > 0 && record?.state.state === "ready" && record.acceptedInput === undefined &&
+    (request !== undefined || !facts.strategyWindow?.ended);
   const allowedActions: WorkflowAction[] = [];
   const { selection, ...connectionEligibility } = workflowConnectionEligibility(facts);
   const reviewTarget = session && !session.plans[0]?.reviewModel ? fixedReviewTarget(session, record?.state.input) : undefined;
@@ -346,16 +349,22 @@ export function workflowEligibility(facts: WorkflowEligibilityFacts) {
   // read extends no approval, submission or observation.
   const graceEnd = bound?.admitted.requestStatus === "awaiting_signature" && Date.parse(bound.held.signature_deadline) <= at
     ? Date.parse(bound.held.signature_deadline) + SIGN_DISPATCH_DECISION_GRACE_MS - at : undefined;
-  const readDelays = [reviewRead, graceEnd, ...connectionDeadlines].filter((delay): delay is number => delay !== undefined && delay > 0);
+  const proposalRead = inputAvailable && !request && facts.strategyWindow ? Date.parse(facts.strategyWindow.deadline) - at : undefined;
+  const readDelays = [reviewRead, proposalRead, graceEnd, ...connectionDeadlines].filter((delay): delay is number => delay !== undefined && delay > 0);
   const nextRead = readDelays.length ? Math.min(...readDelays) : undefined;
   if (session) {
     nextStep = { kind: "none" };
     if (facts.orderReviewIssue) {
-      nextStep = { kind: "request_review", reason: "order_review_unavailable", message: facts.orderReviewIssue };
+      nextStep = { kind: facts.strategyWindow ? "check_status" : "request_review", reason: "order_review_unavailable", message: facts.orderReviewIssue };
     } else if (!session.plans[0]?.reviewModel && !request) {
       if (walletAvailability.status !== "available") nextStep = walletServiceNextStep(walletAvailability.status);
       else if (facts.connectionPresence.unrecorded) nextStep = { kind: "check_status", reason: "connection_state_unconfirmed", message: CONNECTION_RECONCILIATION_MESSAGE };
       else if (facts.pendingOperation) nextStep = { kind: "check_status", reason: "operation_busy", message: "Wait for the current wallet operation and its cleanup to finish, then check this review's status." };
+      else if (facts.strategyWindow && (!reviewConnection || !connectionHasSuiSigningScope(reviewConnection, targetAccount!))) {
+        nextStep = { kind: "check_status", message: (reviewConnection
+          ? "The original wallet connection lacks signing permission. "
+          : "Check the original wallet connection in chat. ") + STRATEGY_RECOVERY };
+      }
       else if (reviewTarget && connectionEligibility.connection?.connectionId === targetId && connectionEligibility.connection?.sessionPresence === "absent") nextStep = { kind: "request_review", message: "The original wallet session is no longer present. Reconnect a wallet and ask in chat for a new transaction review." };
       else if (reviewTarget && facts.connection && facts.connection.connectionId !== targetId) nextStep = { kind: "request_review", message: "This review belongs to the earlier wallet connection. Ask in chat for a new transaction review." };
       else if (!reviewConnection && connectionEligibility.canDisconnect && facts.connection?.connectionId === targetId) nextStep = { kind: "request_disconnect", message: "The original wallet connection is unavailable. Ask in chat for a Disconnect card, then start a new review after reconnecting." };

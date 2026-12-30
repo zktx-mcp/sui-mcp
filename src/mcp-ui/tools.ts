@@ -60,10 +60,10 @@ export function cardToolResult(response: CardResponse, savedLink = false, gatewa
 }
 
 export async function createWorkflowCard(server: McpServer, deps: Pick<McpServerDeps, "cards">,
-  kind: "connect" | "disconnect" | "review" | "settings", input: Record<string, unknown>, gateway?: Record<string, unknown>): Promise<CallToolResult> {
+  kind: "connect" | "disconnect" | "review" | "settings", input: Record<string, unknown>, gateway?: Record<string, unknown>, thread?:unknown): Promise<CallToolResult> {
   if (!supportsCards(server)) return cardUnavailableResult();
   if (!deps.cards) return errorToolResult({ kind: "internal_error", details: { reason: "Card service unavailable." } });
-  const created = await deps.cards.store.create(kind, input);
+  const created = await deps.cards.store.create(kind, input, false, thread);
   return createdWorkflowCardResult(created, gateway);
 }
 

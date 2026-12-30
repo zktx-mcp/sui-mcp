@@ -230,6 +230,7 @@ const CURRENT_SCHEMA_SQL = `
       principalRaw TEXT NOT NULL,
       allowanceRaw TEXT NOT NULL,
       retainedRaw TEXT NOT NULL,
+      rules TEXT,
       revision INTEGER NOT NULL CHECK (revision > 0),
       status TEXT NOT NULL CHECK (status IN ('open','stopped','ended')),
       updatedAt TEXT NOT NULL,
@@ -237,6 +238,14 @@ const CURRENT_SCHEMA_SQL = `
       PRIMARY KEY(preparationId,revision)
     );
     CREATE INDEX IF NOT EXISTS idx_predict_preparations_account ON predict_preparations(account,updatedAt DESC,preparationId);
+    CREATE TABLE IF NOT EXISTS live_predict_bindings (
+      operationId TEXT PRIMARY KEY, binding TEXT NOT NULL, walletRunId TEXT NOT NULL, connectionId TEXT NOT NULL, preparationId TEXT UNIQUE, revision INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS predict_decisions (
+      preparationId TEXT NOT NULL, expiresAt TEXT NOT NULL, revision INTEGER NOT NULL,
+      data TEXT NOT NULL, reviewId TEXT UNIQUE, PRIMARY KEY(preparationId,expiresAt),
+      FOREIGN KEY(preparationId,revision) REFERENCES predict_preparations(preparationId,revision)
+    );
     CREATE TABLE IF NOT EXISTS predict_intervals (
       preparationId TEXT NOT NULL, revision INTEGER NOT NULL, origin TEXT NOT NULL,
       firstStamp TEXT, lastStamp TEXT, PRIMARY KEY(preparationId,revision),
@@ -511,7 +520,7 @@ function externalActivityScansTableSql(): string {
 function settingsRevisionTriggers(): string {
   const userTables = ["accounts", "review_sessions", "review_state_snapshots",
     "review_status_transitions", "review_executions", "review_requests", "external_activity_scans",
-    "external_activity_transactions", "external_activity_observations", "local_settings", "predict_preparations","predict_intervals","predict_markets"];
+    "external_activity_transactions", "external_activity_observations", "local_settings", "predict_preparations","predict_intervals","predict_markets","predict_decisions"];
   const walletTables = ["live_wallet_connections", "wallet_connection_operations", "live_review_sessions", "live_request_authority"];
   const invalidate = (condition: string) => `
     UPDATE live_read_cards SET revision=revision+1

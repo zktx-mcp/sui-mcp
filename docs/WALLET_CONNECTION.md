@@ -70,9 +70,7 @@ no unrecorded SDK session is retained. It does not require repeated status check
 Pending approval or cleanup, a missing observation for a recorded session, and
 unavailable service remain unconfirmed. Once absence is confirmed and pending
 cleanup ends, the user can request a new Connect card. An ended card never regains
-input. An existing Review tied to the ended
-connection needs a new Review after reconnection; a declined connection alone
-does not require a transaction Review.
+input. Reconnecting cannot revive a Review or replace a closed Predict strategy proposal. A declined connection alone does not require a transaction Review.
 
 Disconnect confirmation binds the exact connection, networks and affected
 pending approvals. Changed impact requires fresh confirmation. Pending connection
@@ -93,7 +91,7 @@ Current service availability, exact session presence, data generation, fixed
 address and per-chain grant must all match for new financial input. Chain-local
 changes invalidate that chain's old authority irreversibly; another chain's change
 does not invalidate an unchanged Sui grant. A Review remains bound to its original
-connection and account after reconnection. A new wallet needs a new Review.
+connection and account after reconnection. A new wallet needs its own Review and cannot take over a strategy proposal.
 
 An unrecorded SDK session is never adopted by address, order or recency. It blocks
 new connection and financial input while saved facts remain readable. Remove
@@ -232,7 +230,7 @@ public account/connection selector. An unavailable target is reported before
 creating an empty review. The initial card already fixes the account and
 connection before preparation. Its target remains visible through preparation
 failure, read-address clearing and temporary unavailability. Disconnecting and reconnecting cannot move that review to the
-replacement connection, even for the same address. Start a new Review instead.
+replacement connection, even for the same address. For ordinary transactions start a new Review. A closed Predict strategy proposal stays in the saved round. A direct order requires a separate request.
 The normal card shows its target without a selector and prepares or renews
 evidence when permitted. Only Request wallet approval and approval in the wallet
 authorize the transaction.

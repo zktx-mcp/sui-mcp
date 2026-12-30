@@ -1,3 +1,4 @@
+import { PredictStrategy } from "./predictStrategy.js";
 import { PredictViewing } from "./predictViewing.js";
 import { admittedMarket, mergeMarket, originFor } from "./predictMarkets.js";
 import type { OrderEvidence } from "../action/predictOrderHistory.js";
@@ -17,7 +18,7 @@ import { interruptedReviewStatus } from "./reviewTransitions.js";
 import type { InternalSessionStatus, ReviewSession } from "../action/types.js";
 import type { LocalTransactionMaterialStore } from "./transactionMaterialStore.js";
 import { SqliteSessionRecordStore, SqlitePrivateReviewArtifactStore } from "./sqliteSessionStore.js";
-import { accountBusyConsumed, approvalRevocable as approvalRevocableAt, cardSelectionEffects, fixedReviewTarget, workflowEligibility, walletActionDecision, type ConnectionFacts, type ReviewReadTarget, type WorkflowEvaluationInput, type EvaluatedWorkflowState, type WorkflowAction, type LookupWork, type CardStopEffect, type ApprovalEndCause } from "./workflowState.js";
+import { STRATEGY_RECOVERY, accountBusyConsumed, approvalRevocable as approvalRevocableAt, cardSelectionEffects, fixedReviewTarget, workflowEligibility, walletActionDecision, type ConnectionFacts, type ReviewReadTarget, type WorkflowEvaluationInput, type EvaluatedWorkflowState, type WorkflowAction, type LookupWork, type CardStopEffect, type ApprovalEndCause } from "./workflowState.js";
 import { SessionStoreError } from "./sessionErrors.js";
 import { createHash, randomUUID } from "node:crypto";
 import { SqliteAccountStore } from "../activity/sqliteAccountStore.js";
@@ -213,6 +214,11 @@ export class SqliteWalletWorkflowStore {
     this.cards = new SqliteCardRecordStore(db);
   }
 
+  private strategyWindow(session: ReviewSession | undefined, now:Date) {
+    if (session?.plans[0]?.adapterId === PREDICT_ORDER.adapterId)
+      return new PredictStrategy(this.db).reviewWindow(session.id,now);
+  }
+
   cardResult(record: CardRecord, at: Date, pendingWork?: WalletPendingWork, stopEffect?: CardStopEffect): unknown {
     if (record.state.kind === "connect" || record.state.kind === "disconnect") {
       const operation = record.operationId ? this.cardOperation(record) : undefined;
@@ -223,12 +229,20 @@ export class SqliteWalletWorkflowStore {
     const session = new SqliteSessionRecordStore(this.db).get(String(record.state.input.reviewSessionId));
     const id = record.operationId ?? (typeof record.state.input.attemptId === "string" ? record.state.input.attemptId : undefined);
     const request = id ? this.request(id) : undefined;
-    return reviewCardResult(record, at, { session, request, state: id ? this.requestReview(id) ?? session?.reviewState : session?.reviewState,
+    return reviewCardResult(record, at, { session, request, strategyProposal: !!this.strategyWindow(session,at), state: id ? this.requestReview(id) ?? session?.reviewState : session?.reviewState,
       receipt: id ? this.executionDetails(id)?.data : undefined, observationStopped: !!(id && this.authority(id)?.observation_stopped), stopEffect });
   }
   private replaceCard(expected: CardRecord, next: CardRecord, at = this.clock(), pendingWork?: WalletPendingWork, stopEffect?: CardStopEffect): boolean {
     if (next.state.state === "closed") next = { ...next, state: { ...next.state, data: this.cardResult(next, at, pendingWork, stopEffect) } };
-    return this.cards.replace(expected, next, at);
+    if (next.scope !== "review" || next.state.state !== "closed" || next.operationId) return this.cards.replace(expected, next, at);
+    // The card and the first end of unanswered strategy input commit together.
+    return this.db.transaction(() => {
+      if (!this.cards.replace(expected, next, at)) return false;
+      const reason = next.state.reason;
+      new PredictStrategy(this.db).endPending(at, { review: String(next.state.input.reviewSessionId) },
+        reason === "expired" || reason === "cancelled" ? reason : "interrupted");
+      return true;
+    }).immediate();
   }
   endCard(record: CardRecord, reason: NonNullable<CardRecord["state"]["reason"]>, at = this.clock(), error?: string): CardRecord {
     if (record.state.state === "closed") return record;
@@ -738,34 +752,43 @@ export class SqliteWalletWorkflowStore {
   }
   // Both projections and input admission call this inside their SQLite decision.
   // An admitted order already reserved its budget and uses signingAuthority instead.
-  reviewInputFacts(record: CardRecord | undefined, session: ReviewSession | undefined, request: TransactionRequest | undefined, now: Date): Pick<EvaluatedWorkflowState, "busyForAccount" | "orderReviewIssue" | "checkedGameCapacityRaw"> {
+  reviewInputFacts(record: CardRecord | undefined, session: ReviewSession | undefined, request: TransactionRequest | undefined, now: Date): Pick<EvaluatedWorkflowState, "busyForAccount" | "orderReviewIssue" | "checkedGameCapacityRaw" | "strategyWindow"> {
     if (!session) return { busyForAccount: false };
+    const strategyWindow = this.strategyWindow(session, now);
+    if (!request && strategyWindow?.ended) {
+      const reason = {expired:"The proposal window ended.", cancelled:"The proposal was cancelled.",
+        game_changed:"The game changed.", interrupted:"The proposal was interrupted."}[strategyWindow.ended];
+      return {busyForAccount:false, strategyWindow, orderReviewIssue:reason + " " + STRATEGY_RECOVERY};
+    }
     const account = fixedReviewTarget(session, record?.state.input)?.account;
-    if (!account || !accountBusyConsumed({ record, session, request })) return { busyForAccount: false };
-    const busyForAccount = this.busyForAccount(account, now);
+    if (!account || !accountBusyConsumed({ record, session, request })) return { busyForAccount: false, strategyWindow };
+    const base = { busyForAccount: this.busyForAccount(account, now), strategyWindow };
     const plan = session.plans[0];
     const order = reviewedOrder(session.reviewState);
     if ((!order && plan?.adapterId !== PREDICT_ORDER.adapterId) || session.status === "expired" ||
-        record && (record.scope !== "review" || record.state.state !== "ready" || record.acceptedInput !== undefined)) return { busyForAccount };
+        record && (record.scope !== "review" || record.state.state !== "ready" || record.acceptedInput !== undefined)) return base;
     const selection = order?.selection ?? orderSelectionSchema.safeParse(plan?.adapterData).data;
     const game = selection && new SqlitePredictPreparations(this.db).game(account, selection);
+    if (!strategyWindow && plan?.expiresAt && Date.parse(plan.expiresAt)<=now.getTime())
+      return { ...base,orderReviewIssue:"The proposal window ended. Read the saved round before making a new decision." };
     if (game && this.closingGames.has(game.preparation.preparationId)) {
-      return { busyForAccount, orderReviewIssue: "A stop or end is being confirmed. Check the game before requesting approval." };
+      return { ...base, orderReviewIssue: "A stop or end is being confirmed. Check the game before requesting approval." };
     }
     if (!game || order && !isDeepStrictEqual(game.preparation, order.preparation)) {
-      return { busyForAccount, orderReviewIssue: "The game or its remaining loss allowance no longer permits this order. Check the current game settings in chat and request a new review." };
+      return { ...base, orderReviewIssue: "The game or its remaining loss allowance no longer permits this order. Check any order and round limits. " +
+        (strategyWindow ? STRATEGY_RECOVERY : "Check the current game settings in chat and request a new review.") };
     }
     if (order) {
       const digest = session.reviewState?.transactionReviewData?.reviewedTransactionDigest;
-      if (Date.parse(order.approvalDeadline) <= now.getTime()) {
-        return { busyForAccount, orderReviewIssue: "The order approval window ended. Check the selected market in chat and request a new review." };
+      if (!strategyWindow && Date.parse(order.approvalDeadline) <= now.getTime()) {
+        return { ...base, orderReviewIssue: "The order approval window ended. Check the selected market in chat and request a new review." };
       }
       if (digest && this.db.prepare("SELECT 1 FROM review_requests WHERE transaction_digest=? AND submission_admitted_at IS NOT NULL AND predict_order_json IS NOT NULL").get(digest)) {
-        return { busyForAccount, orderReviewIssue: "This order transaction was already admitted for submission. Check the earlier request in chat." };
+        return { ...base, orderReviewIssue: "This order transaction was already admitted for submission. Check the earlier request in chat." };
       }
-      return { busyForAccount, checkedGameCapacityRaw: game.capacityRaw };
+      return { ...base, checkedGameCapacityRaw: game.capacityRaw };
     }
-    return { busyForAccount };
+    return base;
   }
 
   private requireAction(card: CardRecord, action: WorkflowAction, now: Date, lookupWork?: LookupWork) {
@@ -1125,7 +1148,8 @@ export class SqliteWalletWorkflowStore {
       this.db.prepare(`UPDATE live_wallet_connections SET status=?,revision=?,topic=?,connection_json=?
         WHERE id=? AND owner_id=? AND revision=?`).run(next.status, next.revision, topic ?? old.topic ?? null,
           JSON.stringify(next), id, this.ownerId, old.connection.revision);
-
+      if (old.connection.status === "connected" && next.status !== "connected")
+        new PredictStrategy(this.db).interruptBindings(now, id);
       return this.connection(id);
     }).immediate();
   }
@@ -1328,7 +1352,7 @@ export class SqliteWalletWorkflowStore {
       if (this.busyForAccount(binding.account, now)) throw new WorkflowConflict("Another wallet request or transaction result for this account is still pending.");
       const order = reviewedOrder(material.review.reviewState);
       if (!isDeepStrictEqual(order, reviewedOrder(current.reviewState))) {
-        throw new WorkflowConflict("The order terms changed. Request a new review.");
+        throw new WorkflowConflict("The order terms changed. Check the current review in chat.");
       }
       this.requireAction(card, "request_signature", now);
       const account = this.db.prepare("SELECT id FROM accounts WHERE chain_id='sui:mainnet' AND address=?").get(binding.account) as { id: number } | undefined;

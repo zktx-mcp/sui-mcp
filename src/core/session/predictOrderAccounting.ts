@@ -3,6 +3,7 @@ import type { PredictOrderTerms } from "../action/predictOrder.js";
 import { orderEvidenceSchema, type OrderResult } from "../action/predictOrderHistory.js";
 import { predictDeployment } from "../read/predictDeployment.js";
 import { predictOutcome } from "../read/deepbookPredict.js";
+import { ordered } from "../read/predictObservation.js";
 
 function check(valid: boolean): asserts valid {
   if (!valid) throw Error("Inconsistent Predict order evidence.");
@@ -19,8 +20,7 @@ export function reconcileOrder(t: PredictOrderTerms, raw: unknown, digest: strin
   if (throughCheckpoint) check(!!evidence.observedTip && BigInt(throughCheckpoint) <= BigInt(evidence.observedTip));
   if (settlement) check(settlement.marketId === s.marketId && settlement.referenceRaw === s.referenceRaw &&
     settlement.expiresAt === s.expiresAt && settlement.tickSize === t.tickSize && BigInt(settlement.checkpoint) >= BigInt(t.checkpoint));
-  if (balanceAfter) check(balanceAfter.wrapperId === p.wrapperId && BigInt(balanceAfter.checkpoint) >= BigInt(t.checkpoint) &&
-    BigInt(balanceAfter.ledgerMs) >= BigInt(t.ledgerMs));
+  if (balanceAfter) check(balanceAfter.wrapperId === p.wrapperId && ordered(t,balanceAfter));
   const outcome = settlement ? predictOutcome(BigInt(settlement.priceRaw),BigInt(s.referenceRaw)) : null;
   const result: OrderResult = { terms: t, evidence, outcome, won: null,
     status: !submitted ? awaiting ? "approval_pending" : "not_submitted" : !execution ? "execution_unknown" :
@@ -129,6 +129,12 @@ export function reconcileOrder(t: PredictOrderTerms, raw: unknown, digest: strin
     result.outstandingRiskRaw = String(parked);
   } else result.outstandingRiskRaw = String(debit - change + parked);
   return result;
+}
+
+// Until cost is known, count the actual debit or the outstanding reservation.
+// A released reservation contributes zero. Winnings never offset round spend.
+export function roundSpend(order:OrderResult) {
+  return BigInt(orderAmounts(order).totalCostRaw ?? order.escrowDebitRaw ?? order.outstandingRiskRaw);
 }
 
 // Gross returned funds include change and refunds. Only amounts no longer

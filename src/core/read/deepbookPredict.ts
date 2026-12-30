@@ -10,10 +10,11 @@ import { z } from "zod";
 import { SUI_MAINNET_CHAIN_IDENTIFIER, createMainnetGrpcClient, withRpcDeadline } from "../suiEndpoint.js";
 import { formatRawAmount } from "./coinMetadata.js";
 import { DEFAULT_DEEPBOOK_SIMULATION_SENDER } from "./readServiceTypes.js";
-import { PREDICT_BUDGET_SYNTAX, predictObservationSchema, type PredictObservation } from "./predictObservation.js";
+import { PREDICT_BUDGET_SYNTAX, predictObservationSchema, ordered, type PredictObservation } from "./predictObservation.js";
 
 const btc = config.underlyings.BTC!;
 const minute = 60_000n;
+export const predictMinuteExpiry = (time:bigint) => (time / minute + 1n) * minute;
 const precision = Math.log10(config.units.fixedPointScale);
 const instant = (ms: bigint) => new Date(Number(ms)).toISOString();
 const amount = (raw: bigint, decimals = config.units.quoteCoinDecimals) =>
@@ -121,13 +122,14 @@ export function predictOutcome(settlement: bigint, reference: bigint) {
 }
 
 const digits = z.string().regex(/^\d{1,20}$/).transform(BigInt);
+const spotDecimals = z.int().min(1).max(18);
 const feedSchema = z.object({
   id: z.literal(btc.pythFeed), propbook_underlying_id: z.literal(btc.propbookUnderlyingId),
   pyth_source_id: z.literal(1), lane: z.object({ latest: z.object({
     source_timestamp_ms: digits,
     value: z.object({
       pyth_source_id: z.literal(1), price_is_negative: z.literal(false), price_magnitude: digits,
-      exponent_is_negative: z.literal(true), exponent_magnitude: z.int().min(1).max(18),
+      exponent_is_negative: z.literal(true), exponent_magnitude: spotDecimals,
       feed_update_timestamp_us: digits
     })
   }) })
@@ -248,6 +250,24 @@ function describeRound(slot: Slot, now: bigint): PredictObservation["current"] {
   };
 }
 
+// Both live reads and stored observations use the closing ledger time and
+// the selected minute's reference for spot freshness and signed difference.
+export function projectPredictSpot(spot: NonNullable<ReturnType<typeof readSpot>>, now: bigint, freshness: bigint | null,
+  market: Pick<Market, "opens" | "reference"> | null): PredictObservation["spot"] {
+  if (spot.time <= 0n || spot.time > now || spot.raw <= 0n || spot.raw > U64_MAX ||
+      !spotDecimals.safeParse(spot.decimals).success || freshness != null && (freshness < 0n || freshness > U64_MAX)) return null;
+  const status = freshness == null ? "unknown" : now - spot.time <= freshness ? "fresh" : "stale";
+  let differenceFromReferenceUsd = null;
+  if (status === "fresh" && market?.reference != null && spot.time >= market.opens) {
+    const decimals = Math.max(precision, spot.decimals);
+    const delta = spot.raw * 10n ** BigInt(decimals - spot.decimals) - market.reference * 10n ** BigInt(decimals - precision);
+    const magnitude = amount(delta < 0n ? -delta : delta, decimals);
+    differenceFromReferenceUsd = { raw: String(delta), decimals, display: (delta < 0n ? "-" : "") + magnitude.display };
+  }
+  return { priceUsd: amount(spot.raw, spot.decimals), sourceTime: instant(spot.time), differenceFromReferenceUsd,
+    freshnessLimitMs: freshness == null ? null : String(freshness), freshness: status };
+}
+
 type Estimate = NonNullable<PredictObservation["comparison"]>["up"];
 const missing = (reason: string): Estimate => ({ status: "unavailable", reason });
 
@@ -328,24 +348,10 @@ function derive(sample: Sample, start: Stamp, end: Stamp, budget: bigint | null)
   };
   const { notices, entry, comparison } = result;
   notices.length = 0;
-  if (spot && spot.time <= now) {
-    const age = now - spot.time;
-    result.spot = {
-      priceUsd: amount(spot.raw, spot.decimals), sourceTime: instant(spot.time), differenceFromReferenceUsd: null,
-      freshnessLimitMs: freshness == null ? null : String(freshness),
-      freshness: freshness == null ? "unknown" : age <= freshness ? "fresh" : "stale"
-    };
-    if (freshness == null) notices.push("Pyth freshness limit unavailable.");
-    else if (age > freshness) notices.push("Last BTC spot exceeds the Pyth freshness limit.");
-    else if (typeof m === "object" && m.reference != null && spot.time >= m.opens) {
-      const decimals = Math.max(precision, spot.decimals);
-      const delta = spot.raw * 10n ** BigInt(decimals - spot.decimals) - m.reference * 10n ** BigInt(decimals - precision);
-      const magnitude = amount(delta < 0n ? -delta : delta, decimals);
-      result.spot.differenceFromReferenceUsd = {
-        raw: String(delta), decimals, display: (delta < 0n ? "-" : "") + magnitude.display
-      };
-    }
-  } else notices.push("BTC Pyth price or source time unavailable.");
+  if (spot) result.spot = projectPredictSpot(spot, now, freshness, typeof m === "object" ? m : null);
+  if (!result.spot) notices.push("BTC Pyth price or source time unavailable.");
+  else if (result.spot.freshness === "unknown") notices.push("Pyth freshness limit unavailable.");
+  else if (result.spot.freshness === "stale") notices.push("Last BTC spot exceeds the Pyth freshness limit.");
   result.previous = describeRound(previous, now);
   if (!result.previous) notices.push("Previous one-minute market unavailable.");
   else if (!result.previous.referencePriceUsd) notices.push("Previous reference unavailable.");
@@ -429,7 +435,7 @@ function derive(sample: Sample, start: Stamp, end: Stamp, budget: bigint | null)
   return result;
 }
 
-export async function observePredict(source: PredictSource | undefined, input: { amount?: string | undefined }, owner?: AbortSignal) {
+export async function observePredict(source: PredictSource | undefined, input: { amount?: string | undefined }, owner?: AbortSignal, lockMinute = false) {
   const { amount } = predictInputSchema.parse(input);
   const budget = amount == null ? null : usdcToRaw(amount);
   try {
@@ -437,11 +443,17 @@ export async function observePredict(source: PredictSource | undefined, input: {
       const reader = source(signal);
       let start = await reader.clock();
       for (let attempt = 0; attempt < 2; attempt++) {
-        const expiry = (start.time / minute + 1n) * minute;
+        const expiry = predictMinuteExpiry(start.time);
         const sample = await reader.sample(expiry, budget != null);
         const end = await reader.clock();
-        if (end.checkpoint < start.checkpoint || end.time < start.time) break;
+        if (!ordered(start,end)) break;
         if (end.time < expiry) return predictObservationSchema.parse(derive(sample, start, end, budget));
+        if (lockMinute) {
+          const original = derive(sample,start,end,budget);
+          original.entry.status = "closed";
+          original.notices.push("The selected minute ended during observation. No successor was selected.");
+          return predictObservationSchema.parse(original);
+        }
         start = end;
       }
       return observation(budget, "Ledger time changed across the read. Refresh for a new observation.");

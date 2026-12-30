@@ -4,7 +4,8 @@ import { walletServiceNextStep } from "./workflowState.js";
 import { WalletRunInterruptedError } from "./walletRuntime.js";
 import { CONNECTION_RECONCILIATION_MESSAGE, WalletUnavailableError } from "./walletConnection.js";
 import type { PredictWrapperExposure } from "../read/predictFundsObservation.js";
-import { predictBudgetDisplay, predictPreparationTargetSchema, predictPreparationSchema } from "./predictPreparation.js";
+import { predictBudgetDisplay, predictPreparationTargetSchema, predictPreparationSchema, type PredictPreparation } from "./predictPreparation.js";
+import { PredictStrategy } from "./predictStrategy.js";
 import { SqlitePredictPreparations } from "./sqlitePredictPreparations.js";
 import { downloadBlockHashes } from "./settingsFileStore.js";
 import { randomUUID } from "node:crypto";
@@ -90,6 +91,17 @@ export class SettingsWorkflow {
     return new SettingsWalletConflict("connection_target_changed", "The original wallet account and connection could not be confirmed for this proposal. Check the current wallet account before requesting a new proposal.");
   }
 
+  private requireStrategyDraft(operationId: string, connectionId: string, next: PredictPreparation) {
+    if (next.status !== "open" || !next.rules?.strategy) return;
+    const wallet = this.options.wallet.walletAvailability();
+    if (wallet.status !== "available") throw this.predictServiceConflict(wallet);
+    if (!this.records.db.prepare("SELECT 1 FROM live_predict_bindings WHERE operationId=? AND walletRunId=? AND connectionId=? AND preparationId IS NULL")
+      .get(operationId, wallet.walletRunId, connectionId)) {
+      throw new SettingsWalletConflict("connection_target_changed",
+        "This strategy draft belongs to an earlier wallet service run. Request a new Settings card in the original conversation.");
+    }
+  }
+
   private bindPredictWallet(target: { account: string; connectionId: string }) {
     const validate = this.options.wallet.bindFirstReviewTarget(target);
     return () => {
@@ -102,7 +114,7 @@ export class SettingsWorkflow {
     };
   }
 
-  async create(record: CardRecord): Promise<void> {
+  async create(record: CardRecord, thread?:unknown): Promise<void> {
     const input = settingsCardInputSchema.parse(record.state.input);
     if (input.predictView) {
       const { account } = this.predictWalletTarget(true);
@@ -133,6 +145,12 @@ export class SettingsWorkflow {
       }
       this.records.transaction(() => {
         const proposal = preparations.proposed(target, record.operationId!, this.now());
+        if (proposal.next.status === "open" && proposal.next.rules?.strategy) {
+          const binding = this.options.wallet.strategyBinding(thread,target.connectionId);
+          if (!binding) throw new SettingsConflict("Strategy confirmation requires this Host's current conversation.");
+          this.records.db.prepare("INSERT INTO live_predict_bindings(operationId,binding,walletRunId,connectionId) VALUES (?,?,?,?)")
+            .run(record.operationId!,binding.key,binding.walletRunId,binding.connectionId);
+        }
         const preview = { ...(exposure === undefined ? {} : { exposure }), change: target.change.kind, next: proposal.next,
           ...(proposal.previous ? { previous: predictPreparationSchema.parse(proposal.previous) } : {}) };
         this.records.create({ ...record, state: { ...record.state, input: { predictTarget: target, preview } } });
@@ -163,6 +181,7 @@ export class SettingsWorkflow {
     // Invalidate old input synchronously. Verifying a prior backup and removing
     // temporary files must not delay unrelated MCP startup or completed reads.
     this.records.transaction(() => {
+      new PredictStrategy(this.records.db).interruptBindings(this.now());
       const downloads = this.records.db.prepare("SELECT operation_id FROM settings_operations WHERE kind='download_backup' AND owner_id!=?")
         .all(this.records.ownerId) as { operation_id: string }[];
       for (const row of downloads) {
@@ -652,7 +671,8 @@ export class SettingsWorkflow {
         try {
           this.predictWalletTarget(!["stop","end"].includes(target.change.kind), target);
           if (this.records.control().active_operation_id === null && this.records.fileIOAvailable()) {
-            new SqlitePredictPreparations(this.records.db).proposed(target, operation.operationId, this.now());
+            const { next } = new SqlitePredictPreparations(this.records.db).proposed(target, operation.operationId, this.now());
+            this.requireStrategyDraft(operation.operationId, target.connectionId, next);
             available = true;
           }
         } catch (error) {
@@ -817,6 +837,15 @@ export class SettingsWorkflow {
         this.records.claimFinal(operation.operationId);
         const now = this.now();
         const next = preparations.confirm(target, operation.operationId, now);
+        this.requireStrategyDraft(operation.operationId, target.connectionId, next);
+        if (next.revision>1) new PredictStrategy(this.records.db).endPending(now,
+          {game:next.preparationId,revision:next.revision-1},"game_changed");
+        this.records.db.prepare("DELETE FROM live_predict_bindings WHERE preparationId=?").run(next.preparationId);
+        if (next.status === "open" && next.rules?.strategy) {
+          const bound = this.records.db.prepare("UPDATE live_predict_bindings SET preparationId=?,revision=? WHERE operationId=? AND preparationId IS NULL")
+            .run(next.preparationId,next.revision,operation.operationId);
+          if (bound.changes !== 1) throw new SettingsConflict("Confirm the strategy in its conversation again.");
+        }
         if (target.change.kind !== "start") this.options.wallet.stopGameApprovals(next.preparationId, now);
         const budget = predictBudgetDisplay(next);
         this.records.write(operation, { ...operation, phase: "executing", admittedAt: now.toISOString(), acceptedDigest: settingsIdentity(action) },

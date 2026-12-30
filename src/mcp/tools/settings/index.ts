@@ -28,8 +28,8 @@ export function registerSettingsTools(server: McpServer, deps: Pick<McpServerDep
       inputSchema: settingsCardInputSchema,
       outputSchema: successOutputSchema(cardSnapshotSchema.shape), _meta: cardMetadata("settings"),
       annotations: { readOnlyHint: false, openWorldHint: true } },
-    async (input) => {
-      try { return await createWorkflowCard(server, deps, "settings", input); }
+    async (input, ctx) => {
+      try { return await createWorkflowCard(server, deps, "settings", input, undefined, ctx.mcpReq._meta?.threadId); }
       catch (error) { return sessionStoreToolError(error, deps.logger); }
     });
 

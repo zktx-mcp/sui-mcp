@@ -521,6 +521,8 @@ export class SqliteSettingsWorkflowStore {
           !["executing", "starting"].includes(old.phase))) throw new SettingsConflict("An unconfirmed Settings change cannot complete.");
       const card = this.cards.get(old.cardId);
       if (!card || card.ownerId !== this.ownerId || card.operationId !== id) return false;
+      if (card.state.input.predictTarget)
+        this.db.prepare("DELETE FROM live_predict_bindings WHERE operationId=? AND preparationId IS NULL").run(id);
       const next: SettingsOperation = { ...old, phase: "terminal", result };
       this.write(old, next, card, { ...card, state: { ...card.state, revision: card.state.revision + 1,
         state: "closed", data: undefined, reason: card.state.reason ?? reason ?? (result.outcome === "completed" ? "completed" : result.outcome === "superseded" || !old.admittedAt ? "cancelled" : "failed") } }, display);

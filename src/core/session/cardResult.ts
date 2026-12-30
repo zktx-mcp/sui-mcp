@@ -4,7 +4,7 @@ import { lookupFailureMessages, receiptObservationMessages, type TransactionRequ
 import type { ReviewSession, ReviewState } from "../action/types.js";
 import { assertNoForbiddenMcpFields } from "../action/forbiddenFields.js";
 import { closedWalletCardSchema, closedReviewCardSchema, REVIEW_BOUNDARY } from "./workflowView.js";
-import { cardObservationStopped, fixedReviewTarget, type CardStopEffect } from "./workflowState.js";
+import { STRATEGY_RECOVERY, cardObservationStopped, fixedReviewTarget, type CardStopEffect } from "./workflowState.js";
 import { publicReceiptCardData } from "../read/readCardResult.js";
 
 // Pure projections of facts supplied by the domain committing the outcome.
@@ -19,6 +19,7 @@ export function walletCardResult(record: CardRecord, at: Date, input: {
     networks: (input.connection?.chainResults ?? []).map(({ chainId, status }) => ({ chainId, status })) });
 }
 export function reviewCardResult(record: CardRecord, at: Date, input: {
+  strategyProposal?: boolean;
   session?: ReviewSession | undefined; request?: TransactionRequest | undefined;
   state?: ReviewState | undefined; receipt?: unknown; observationStopped: boolean;
   // The effect this card's own admitted stop committed, when the card closes by it.
@@ -45,6 +46,8 @@ export function reviewCardResult(record: CardRecord, at: Date, input: {
     : stopped && request && request.requestStatus !== "stopped" ? "Result checking was stopped. This does not cancel the transaction. Ask in chat for a new result card for the same transaction."
     : request ? requestFact
     : session?.plans[0]?.reviewModel ? "This proposal review has ended. It provided no wallet approval or execution."
+    : input.strategyProposal ? (record.state.reason === "cancelled" ? "Review cancelled. No approval request was sent. "
+      : record.state.reason === "expired" ? "Review expired. " : "Review interrupted. ") + STRATEGY_RECOVERY
     : record.state.reason === "cancelled" ? "This review was cancelled. No approval request was sent."
     : record.state.reason === "expired" ? "This review expired. Ask in chat for a new transaction review."
     : record.state.reason === "server_restarted" ? "This review ended when the server restarted. Ask in chat for a new transaction review."
@@ -53,7 +56,7 @@ export function reviewCardResult(record: CardRecord, at: Date, input: {
   const result = closedReviewCardSchema.parse({ kind: "review", mode, allowedActions: [], observe: false, actionRemainingMs: 0,
     result: { message, recordedAt: at.toISOString() }, boundary: REVIEW_BOUNDARY,
     ...(target ? { reviewTarget: target } : {}),
-    ...(session?.plans[0] ? { review: { reviewSessionId: session.id, plan: session.plans[0], reviewRevision: request?.reviewRevision ?? session.reviewRevision,
+    ...(session?.plans[0] ? { review: { ...(input.strategyProposal ? { strategyProposal: true } : {}), reviewSessionId: session.id, plan: session.plans[0], reviewRevision: request?.reviewRevision ?? session.reviewRevision,
       status: Date.parse(session.expiresAt) <= at.getTime() ? "expired" : session.status, account: state?.account ?? session.account, preparing: false,
       ...(state ? { state } : {}), ...(!request && session.preparationError ? { error: session.preparationError } : {}) } } : {}),
     ...(request ? { request } : {}), ...(stopped ? { observationStopped: true } : {}),

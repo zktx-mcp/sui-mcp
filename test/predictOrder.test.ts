@@ -1,6 +1,8 @@
 import { Client, InMemoryTransport, type CallToolResult } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
+import { registerSettingsTools } from "../src/mcp/tools/settings/index.js";
+import { registerPredictFundsTools } from "../src/mcp/tools/read/predictFunds.js";
 import { registerActionTools } from "../src/mcp/tools/action/prepareSuiActionReview.js";
 import { join } from "node:path";
 import { registerSessionStatusTools } from "../src/mcp/tools/session/statusTools.js";
@@ -74,7 +76,7 @@ function transaction(digest: string, checkpoint: bigint, sender: string, events:
   return { digest, checkpoint, transactionIndex: 1n, transaction: { sender },
     effects: { status: { success: true }, transactionDigest: digest, eventsDigest: "present" }, events: { events } };
 }
-function placement(account: string, digest: string) {
+function placement(account: string, digest: string, newBalance: bigint) {
   const { accountId } = predictAccountIdentity(account);
   const zero = { magnitude: 0n, is_negative: false };
   const placed = queueEvents.OrderEnqueued.serialize({ expiry_market_id: marketId, record_id: 7n, account_id: accountId, kind: 2,
@@ -86,16 +88,17 @@ function placement(account: string, digest: string) {
       svi_sigma: 1n, bs_spot_source_timestamp_ms: 63000n, bs_forward_source_timestamp_ms: 63000n, svi_source_timestamp_ms: 63000n },
     budget: 4980000n, order_fee: 20000n, cash_need: 0n, subsidy_bound: 0n, builder_code_id: null, referrer_account_id: null,
     source_record_id: null, market_cash: 0n, required_cash: 0n, waiting_cash_need: 0n, onchain_timestamp_ms: 64000n }).toBytes();
-  const debit = accountEvents.Withdrawn.serialize({ account_id: accountId, coin_type: cfg.quoteCoinType.slice(2), amount: 5000000n, new_balance: 2000000n }).toBytes();
+  const debit = accountEvents.Withdrawn.serialize({ account_id: accountId, coin_type: cfg.quoteCoinType.slice(2), amount: 5000000n, new_balance: newBalance }).toBytes();
   return transaction(digest,6n,account,[event(accountConfig.accountPackageId + "::account_events::Withdrawn",account,debit),
     event(queuePrefix + "OrderEnqueued",account,placed)]);
 }
 
-it.each(["opposing","payment","refund","declined","late","settings","revised","balance","fee","unknown","obsolete","interrupted"] as const)(
-  "binds a direct order from reviewed bytes to the recorded game and keeper evidence (%s)", async scenario => {
+it.each(["strategy","strategy recovery","strategy deadline","opposing","payment","refund","declined","late","settings","revised","balance","fee","unknown","obsolete","interrupted"] as const)(
+  "binds a WalletConnect order from reviewed bytes to the recorded game and keeper evidence (%s)", async scenario => {
   let client: ReturnType<typeof createDeepbookBuildClient>;
   const f = await walletWorkflowFixture({ confirmOrder: (t,signal) => confirmOrderWindow(client,t,signal),
     observeOrder: (o,d,signal) => observePredictOrder(client,o,d,signal) });
+  const setup = scenario.startsWith("strategy") ? await settingsWorkflowFixture({existingWallet:f}) : undefined;
   const mcp = new McpServer({ name: "predict-fixture", version: "1" });
   const host = new Client({ name: "predict-host", version: "1" },
     { capabilities: { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } });
@@ -107,16 +110,20 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
     const { connection } = await f.approve(), connectionId = connection.connectionId;
     const db = f.run(() => f.activity.createSettingsWorkflowStore(f.ownerId)).db;
     const games = new SqlitePredictPreparations(db);
-    const preparationId = randomUUID();
+    let preparationId:string = randomUUID();
     const prepare = (change: Parameters<typeof games.confirm>[0]["change"]) =>
       f.run(() => games.confirm({ ...identity, connectionId, change }, preparationId,f.now()));
-    const prep = prepare({ kind: "start",principalRaw: "100000000", allowanceRaw: "30000000", retainedRaw: "2000000" });
+
     const update = () => prepare({ kind: "update", preparationId, revision: 1, allowanceRaw: "20000000" });
-    const { market,gates,sample } = predictFixture();
+    const { market,gates,sample,latest } = predictFixture();
+    if (setup) {
+      latest.source_timestamp_ms = "61000";
+      latest.value.feed_update_timestamp_us = "61000000";
+    }
     vi.spyOn(markets,"predictMarkets").mockResolvedValue({ current: { ...market,tickSize: 1000000000n },previous: null } as never);
     vi.spyOn(markets,"readMarketQueue").mockImplementation(async () => ({ ...gates, queueId, refusal: { mint: null },
       protocol: { ...gates.protocol,noTradeWindowMs: gates.noTrade }, desk: { policy: sample.policy } }) as never);
-    let time = 61000n, checkpoint = 5n, balance = 7000000n;
+    let time = 61000n, checkpoint = 5n, balance = setup ? 30000000n : 7000000n;
     const bag = { id: normalizeSuiAddress("0x98"), size: 0n };
     const content = AccountWrapper.serialize({ id: wrapperId, account: { account_id: accountId, owner: account, receive_address: wrapperId,
       balances: bag, settlements: bag, referrer_account_id: null, referrer_receive_address: null } }).toBytes();
@@ -140,23 +147,141 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
     const source = createSuccessfulReviewTimeSimulationClient(account,{ balanceChanges: [{ address: account,coinType: SUI_TYPE_ARG,amount: "-130" }] });
     f.computation.adapters = { ...f.computation.adapters, deepbook_predict_order: predictReviewComputer({ clientForRead: () => client,
       materialStore,ownership,simulate: createReviewTimeSimulationProducer({ ...options,client: source }),
-      game: (a,s) => f.activity.predictGame(a,s) }) };
+      game: (a,s,id) => f.activity.predictGame(a,s,id) }) };
     const deps = { sessions:f.sessions, activityStore:f.activity, workflow:f.workflow, logger:f.logger, cards:{store:f.cards} };
+    let slot = 1, rollover = false, sameCheckpoint = false, later = false;
+    if (setup) {
+      registerSettingsTools(mcp,{...deps,localSettings:setup.localSettings,cards:{store:setup.cards}});
+      registerPredictFundsTools(mcp,{...deps,predictHistory:()=>({
+        clock:async () => ({time:301000n,checkpoint:12n}),
+        read:async expiries => expiries.map(expiresAt => {
+          const n = Date.parse(expiresAt)/60000-1;
+          return {kind:"market",marketId:n===1 ? marketId : normalizeSuiAddress("0x"+n),expiresAt,referenceRaw:String(market.reference),
+            tickSize:"1000000000",priceRaw:String(market.reference+1n),checkpoint:"12",
+            registryRead:{start:{checkpoint:"12",ledgerMs:"301000"},endLedgerMs:"301000"}};
+        })
+      }),readService:{ readDeepbookPredict:(input,signal,lock) => {
+        const opens = BigInt(slot)*60000n;
+        let read = 0;
+        return markets.observePredict(() => ({
+          clock:async () => {
+            const crossed = rollover && read++ > 0;
+            return {time:opens+(crossed ? 60000n : later ? 2000n : 1000n),
+              checkpoint:BigInt(slot+4)+(later || crossed && !sameCheckpoint ? 1n : 0n)};
+          },
+          sample:async expires => ({...sample,current:{...market,opens,expires,id:slot===1 ? market.id : normalizeSuiAddress("0x"+slot)}})
+        }),input,signal,lock);
+      }}});
+    }
     registerActionTools(mcp,deps);
     registerExecutionResultTools(mcp,deps);
     registerSessionStatusTools(mcp,deps);
     const [transport, peer] = InMemoryTransport.createLinkedPair();
     await f.run(() => mcp.connect(peer));
     await host.connect(transport);
+    const call = (name:string,args:Record<string,unknown>,threadId="original-thread-id") =>
+      f.run(() => host.callTool({name,arguments:args,_meta:{threadId}})) as Promise<CallToolResult>;
+    function cardFrom(result:CallToolResult,review=false) {
+      expect(result.isError,JSON.stringify(result.content)).toBeFalsy();
+      const {data} = result.structuredContent as {data:{card:unknown}};
+      return {snapshot:cardSnapshotSchema.parse(review ? data.card : data),
+        permission:(result._meta![CARD_METADATA_KEY] as {permission:string}).permission};
+    }
+    const changeGame = async (predictPreparation:Record<string,unknown>) => {
+      const card = cardFrom(await call("settings_create_local_settings_session",{predictPreparation}));
+      const {operationId,predictPreparation:preview} = card.snapshot.data as SettingsView;
+      expect(preview?.next.rules?.strategy?.slippageBps).toBe(123);
+      expect((await setup!.act(card,{action:"settings_confirm_predict_preparation",operationId})).error).toBeUndefined();
+      return preview!.next;
+    };
+    const start = {kind:"start",principalRaw:"30000000",allowanceRaw:"30000000",retainedRaw:"2000000",
+      rules:{orderLimitRaw:"5000000",roundLimitRaw:"5000000",strategy:{instructions:"Skip the fourth round.",
+        discretion:"Choose direction and spend up to the confirmed limits.",slippageBps:123}}};
+    if (setup && scenario === "strategy recovery") {
+      const draft = cardFrom(await call("settings_create_local_settings_session",{predictPreparation:start}));
+      const operationId = (draft.snapshot.data as SettingsView).operationId;
+      const restart = await setup.prepare({ kind:"restart_wallet_service" });
+      await setup.confirm(restart);
+      await vi.waitFor(async () => expect((await setup.read(restart)).snapshot.data).toMatchObject({result:{outcome:"completed"}}));
+      expect(f.run(() => f.workflow.resolveReviewTarget(true))).toMatchObject({status:"available",account,connectionId});
+      expect((await setup.read(draft)).snapshot.data).toMatchObject({allowedActions:["settings_cancel"],
+        predictPreparation:{available:false,unavailableMessage:expect.stringContaining("earlier wallet service run")}});
+      expect((await setup.act(draft,{action:"settings_confirm_predict_preparation",operationId})).error?.code).toBe("card_conflict");
+      expect(f.run(() => games.list(account))).toEqual([]);
+    }
+    const prep = setup ? await changeGame(start) :
+      prepare({ kind: "start",principalRaw: "100000000", allowanceRaw: "30000000", retainedRaw: "2000000",
+        ...(scenario==="opposing" ? {rules:{orderLimitRaw:null,roundLimitRaw:"5000000",strategy:null}} : {}) });
+    preparationId = prep.preparationId;
+    const check = (revision:number,extra={},thread="original-thread-id") => call("session_check_predict_strategy",{preparationId,revision,...extra},thread);
+    const finalInput = async (reviewSessionId:string) => {
+      const status = await call("session_get_review_status",{reviewSessionId});
+      expect(status.structuredContent).toMatchObject({data:{statusCategory:"final",orderReviewIssue:expect.stringContaining("cannot be replaced")}});
+      const wait = await call("session_wait_execution_result",{reviewSessionId});
+      expect(wait.structuredContent).toMatchObject({data:{statusCategory:"final",waitOutcome:"status_reached"}});
+      const pending = await call("session_get_interaction_status",{});
+      expect(pending.structuredContent).toMatchObject({data:{pendingReviewSessions:{items:expect.not.arrayContaining([
+        expect.objectContaining({reviewSessionId})])}}});
+    };
+    if (setup) {
+      expect((await f.run(() => host.callTool({name:"session_check_predict_strategy",arguments:{preparationId,revision:1}}))).isError).toBe(true);
+      expect((await check(1,{},"different")).isError).toBe(true);
+      const observed = await check(1);
+      expect(observed.structuredContent,JSON.stringify(observed.content)).toMatchObject({data:{decision:{marketId,
+        deadline:new Date(f.now().getTime()+43200).toISOString(),choice:{kind:"observed"}}}});
+      if (scenario==="strategy") {
+        later = true;
+        expect((await check(1)).structuredContent).toMatchObject({data:{
+          decision:{referenceRaw:"45000000000000",observation:{observedAt:new Date(61000).toISOString()}},
+          snapshot:{observation:{observedAt:new Date(62000).toISOString()}},
+          userAnswerUse:{canAnswer:expect.arrayContaining([expect.stringContaining("billionths of USD per BTC"),
+            expect.stringContaining("spot.freshness"),expect.stringContaining("recorded settlement"),
+            expect.stringContaining("later snapshot cannot replace")])}}});
+        later = false;
+      }
+    }
     const intent = predictOrderIntent.parse({ type: "predict_order", preparationId,revision: 1,marketId,
       side: scenario === "balance" ? "DOWN" : "UP",referenceRaw: String(market.reference),
       expiresAt: new Date(120000).toISOString(),budgetUsdc: "5",slippageBps: 123 });
     const direct = scenario === "payment" ? {...intent,expiresAt:"1970-01-01T00:02:00Z"} : intent;
-    const packet = await f.run(() => host.callTool({ name:"action_start_review", arguments:{ intent:direct } })) as CallToolResult;
+    const firstReason = "First round within budget";
+    const proposal = setup ? {...direct,strategyReason:firstReason} : direct;
+    if (setup) {
+      expect((await call("action_start_review",{intent:proposal},"different")).isError).toBe(true);
+      expect((await call("action_start_review",{intent:{...proposal,slippageBps:124}})).isError).toBe(true);
+      expect((await call("action_start_review",{intent:{...proposal,budgetUsdc:"6"}})).isError).toBe(true);
+    }
+    const packet = await call("action_start_review",{intent:proposal});
     expect(packet.isError,JSON.stringify(packet.content)).toBeFalsy();
     const { data: initial } = packet.structuredContent as { data: { card: unknown; reviewSessionId: string } };
     const { permission } = packet._meta![CARD_METADATA_KEY] as { permission:string };
     const open = { snapshot:cardSnapshotSchema.parse(initial.card), permission };
+    if (scenario === "strategy recovery") {
+      const outcome = () => f.run(() => f.activity.predictRounds.report(account,{preparationId},f.workflow))!.rounds[0]!.decision;
+      f.removeSession("fixture-topic");
+      await vi.waitFor(() => expect(outcome()?.ended).toBe("interrupted"));
+      const ended = await f.read(open);
+      expect(ended.snapshot).toMatchObject({state:"closed",reason:"failed",data:{result:{message:expect.stringContaining("confirmed absent")}}});
+      expect(ended.snapshot.error).toContain("cannot be replaced");
+      f.advance(Date.parse(open.snapshot.expiresAt)-f.now().getTime()+1);
+      expect(outcome()?.ended).toBe("interrupted");
+      const backup = f.run(() => f.localData.exportLocalDataSync());
+      const restored = await settingsWorkflowFixture();
+      try {
+        await confirmSettingsRecords(restored, backup);
+        const w = restored.wallet;
+        expect(w.run(() => w.activity.predictRounds.report(account,{preparationId},w.workflow))!.rounds[0]!.decision)
+          .toMatchObject({ended:"interrupted",attemptId:null});
+      } finally { await restored.close(); }
+      expect(f.sign).not.toHaveBeenCalled();
+      return;
+    }
+    if (setup) {
+      const duplicate = await call("action_start_review",{intent:proposal});
+      expect(duplicate.isError).toBe(true);
+      expect(JSON.stringify(duplicate.content)).toContain(initial.reviewSessionId);
+      expect(duplicate._meta?.[CARD_METADATA_KEY]).toBeUndefined();
+    }
     if (scenario === "obsolete") {
       const proposal = { reviewSessionId:initial.reviewSessionId, reviewRevision:0,
         plans:[{ actionKind:"predict_order",adapterData:{referenceRaw:"45000000000000",budgetRaw:"5000000",slippageBps:123} }] };
@@ -175,6 +300,11 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
           expect.arrayContaining(["reviewState.humanReadableReview.order"]));
       }
     }
+    if (scenario==="strategy deadline") {
+      expect(open.snapshot.data).toMatchObject({nextStateReadAfterMs:43200,automaticAction:{action:"prepare_review"}});
+      time = 71000n;
+      checkpoint = 6n;
+    }
     expect((await f.act(open,{ action:"prepare_review",reviewRevision:0,account,connectionId })).error).toBeUndefined();
     const session = await vi.waitFor(async () => {
       const value = await f.run(() => f.sessions.getReviewSession(initial.reviewSessionId,f.now));
@@ -182,12 +312,25 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
       return value!;
     });
     const card = await f.read(open);
+    if (scenario==="strategy deadline") {
+      expect(card.snapshot.data).toMatchObject({orderApprovalRemainingMs:33200,allowedActions:expect.arrayContaining(["request_signature"])});
+      f.advance(33200);
+      const closed = await f.read(card);
+      expect(closed.snapshot).toMatchObject({state:"closed",reason:"expired",data:{allowedActions:[],review:{status:"refresh_required"}}});
+      expect(closed.snapshot.data).not.toHaveProperty("automaticAction");
+      await finalInput(session.id);
+      expect((await f.act(card,{action:"prepare_review",reviewRevision:session.reviewRevision,account,connectionId})).error).toBeDefined();
+      expect(f.run(() => f.activity.predictRounds.report(account,{preparationId},f.workflow))!.rounds[0]!.decision)
+        .toMatchObject({ended:"expired",deadline:f.now().toISOString(),attemptId:null});
+      expect(f.sign).not.toHaveBeenCalled();
+      return;
+    }
     const contract = session.reviewState!.transactionReviewData!;
     expect(contract.inputProvenance).not.toHaveProperty("userSelectionSource");
     expect(contract.sourceReferences.some(row => row.kind === "user_explicit_choice")).toBe(false);
     expect(contract.slippageOrMinOut).toMatchObject({ policySource:"adapter_policy_from_quote_evidence", maxSlippageSource:"action_request" });
     const t = reviewedOrder(session.reviewState)!;
-    expect(t).toMatchObject({ selection:{expiresAt:"1970-01-01T00:02:00.000Z"}, minQuantityRaw:"9890000",maxCostRaw:"4980000",feeRaw:"20000",balanceRaw:"7000000" });
+    expect(t).toMatchObject({ selection:{expiresAt:"1970-01-01T00:02:00.000Z"}, minQuantityRaw:"9890000",maxCostRaw:"4980000",feeRaw:"20000",balanceRaw:setup ? "30000000" : "7000000" });
     const artifacts = f.run(() => f.activity.createPrivateReviewArtifactStore().get(session.id))!;
     const material = await f.run(() => commitLocalTransactionMaterial(materialStore,artifacts.transactionMaterial!,f.now()));
     const data = material.transactionData;
@@ -245,7 +388,9 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
       const attempts = [];
       for (let i = 0; i <= GAME_PAGE_SIZE; i++) {
         const side = i % 2 ? "DOWN" : "UP";
-        const chosen = i === 0 ? {card,session} : await f.prepare(connectionId,predictOrderPlan({...intent,side,slippageBps:123+i*10},f.now()));
+        if (i === 1) prepare({kind:"update",preparationId,revision:1,allowanceRaw:"30000000",
+          rules:{orderLimitRaw:null,roundLimitRaw:"15000000",strategy:null}});
+        const chosen = i === 0 ? {card,session} : await f.prepare(connectionId,predictOrderPlan({...intent,revision:2,side,slippageBps:123+i*10},f.now()));
         if (i < 2) {
           const artifact = f.run(() => f.activity.createPrivateReviewArtifactStore().get(chosen.session.id))!;
           const bytes = await f.run(() => commitLocalTransactionMaterial(materialStore,artifact.transactionMaterial!,f.now()));
@@ -274,6 +419,19 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
       const archive = f.run(() => f.localData.exportLocalDataSync());
       expect(archive.data.predictMarkets).toHaveLength(1);
       expect(archive.data.reviewRequests.every(r => !r.predict_order_json?.includes("settlement"))).toBe(true);
+      // The second revision allowed both reservations and each later declined
+      // attempt. Lower only its ceiling, keeping every reviewed copy consistent.
+      archive.data.predictPreparations.find(p=>p.revision===2)!.rules!.roundLimitRaw = "5000000";
+      const lower = (json:string) => {
+        const state = JSON.parse(json);
+        const game = state.humanReadableReview?.order?.preparation;
+        if (game?.revision === 2) game.rules.roundLimitRaw = "5000000";
+        return JSON.stringify(state);
+      };
+      for (const row of archive.data.reviewStateSnapshots) row.state_json = lower(row.state_json);
+      for (const row of archive.data.reviewRequests) row.review_state_json = lower(row.review_state_json);
+      expect(() => validateBackupBytes(Buffer.from(JSON.stringify(archive)),validateSupportedAdapterLifecycle))
+        .toThrow(expect.objectContaining({details:{reason:"invalid_round_spending"}}));
       expect(f.submit).toHaveBeenCalledTimes(2);
       return;
     }
@@ -382,8 +540,17 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
       } finally { next.close(); }
       return;
     }
-    const otherSide = scenario === "payment"
+    const otherSide = scenario === "payment" || setup
       ? await f.prepare(connectionId,predictOrderPlan({ ...intent, side:"DOWN" },f.now())) : undefined;
+    if (setup && otherSide) {
+      const pending = await call("session_get_interaction_status",{},"different");
+      const terms = {humanReadableReview:{order:{preparation:{rules:{orderLimitRaw:"5000000",roundLimitRaw:"5000000"}}}}};
+      expect(pending.structuredContent).toMatchObject({data:{pendingReviewSessions:{items:expect.arrayContaining([
+        expect.objectContaining({reviewSessionId:session.id}),expect.objectContaining({reviewSessionId:otherSide.session.id})])}}});
+      for (const item of [session,otherSide.session]) expect(item.reviewState).toMatchObject(terms);
+      for (const text of [start.rules.strategy.instructions,start.rules.strategy.discretion,firstReason])
+        expect(JSON.stringify(pending)).not.toContain(text);
+    }
     f.chainRead.mockResolvedValue(chainResult);
     if (scenario === "unknown") f.chainRead.mockRejectedValueOnce(Object.assign(Error("Unavailable"),{code:"PERMISSION_DENIED"}));
     f.submit.mockRejectedValueOnce(Error("Lost response"));
@@ -391,7 +558,7 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
     await vi.waitFor(() => expect(request().requestStatus).not.toBe("awaiting_signature"));
     await f.act(card,input);
     expect(f.sign).toHaveBeenCalledTimes(1);
-    if (!["payment","refund","unknown"].includes(scenario)) {
+    if (!["payment","refund","unknown","strategy"].includes(scenario)) {
       if (scenario === "declined") expect(request().predictOrder?.evidence).toMatchObject({
         clientClickAt:input.clientClickAt, signingRequestedAt:input.clientClickAt, walletRespondedAt:f.now().toISOString() });
       expect(f.submit).not.toHaveBeenCalled();
@@ -401,7 +568,10 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
     }
     await vi.waitFor(() => expect(request().requestStatus).toBe(scenario === "unknown" ? "outcome_unknown" : "completed"));
     expect(f.submit).toHaveBeenCalledTimes(1);
-    if (otherSide) {
+    if (otherSide && setup) {
+      expect((await f.act(otherSide.card,{...input,reviewRevision:otherSide.session.reviewRevision})).error).toBeDefined();
+      expect(f.sign).toHaveBeenCalledOnce();
+    } else if (otherSide) {
       const second = reviewRenderer.controls(otherSide.card.snapshot,() => {},undefined);
       try {
         const refreshed = await f.read(otherSide.card);
@@ -421,7 +591,38 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
       expect(f.sign).toHaveBeenCalledTimes(1);
       expect(ledger().orders).toHaveLength(1);
     }
-    const next = update();
+    const next = setup ? await changeGame({kind:"update",revision:1,preparationId,allowanceRaw:"20000000"}) : update();
+    if (setup) {
+      expect(f.run(() => games.game(account,{...t.selection,revision:2,side:"DOWN",budgetRaw:"1"}))).toBeUndefined();
+      for (slot=2;slot<=4;slot++) {
+        f.advance(60000);
+        const m = normalizeSuiAddress("0x"+slot), expiresAt = new Date((slot+1)*60000).toISOString();
+        expect((await check(2)).structuredContent).toMatchObject({data:{decision:{marketId:m,expiresAt,choice:{kind:"observed"}}}});
+        if (slot===4) {
+          const skip = {marketId:m,expiresAt,reason:"Fourth round excluded"};
+          expect((await check(2,{skip})).structuredContent).toMatchObject({data:{decision:{choice:{kind:"skip",reason:skip.reason}},
+            snapshot:null,userAnswerUse:{canAnswer:expect.arrayContaining([expect.stringContaining("no new snapshot"),
+              expect.stringContaining("spot.freshness"),expect.stringContaining("billionths of USD per BTC")])}}});
+        } else {
+          const intent = {...proposal,revision:2,marketId:m,expiresAt,strategyReason:"Round "+slot};
+          const opened = cardFrom(await call("action_start_review",{intent}),true);
+          if (slot===2) {
+            const cancelled = await f.act(opened,{action:"cancel"});
+            expect(cancelled.error).toBeUndefined();
+            expect(cancelled.snapshot.data).toMatchObject({result:{message:expect.stringContaining("cannot be replaced")}});
+            expect(reviewRenderer.guidance(cancelled.snapshot,{confirmed:true,readOnly:false,recoveryNeeded:false,
+              approvalUnresolved:false,automaticPaused:false})).toContain("separate request");
+            expect((await f.act(opened,{action:"prepare_review",reviewRevision:0,account,connectionId})).error?.message).toContain("cannot be replaced");
+            expect((await call("action_start_review",{intent})).isError).toBe(true);
+          } else {
+            f.advance(43200);
+            await finalInput(String(opened.snapshot.input.reviewSessionId));
+            expect((await f.act(opened,{action:"prepare_review",reviewRevision:0,account,connectionId})).error).toBeDefined();
+          }
+        }
+      }
+      expect(f.submit).toHaveBeenCalledOnce();
+    }
     expect(ledger(next)).toMatchObject({ capacityRaw:"15000000",outstandingRiskRaw:"5000000" });
     expect(f.run(() => games.game(account,t.selection))).toBeUndefined();
     const { transactionDigest: digest, attemptId } = request();
@@ -441,7 +642,7 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
       expect(secondRequest().transactionDigest).not.toBe(digest);
       otherAttempt = secondRequest().attemptId;
     }
-    const placementTx = placement(account,digest);
+    const placementTx = placement(account,digest,balance-5000000n);
     const keeper = normalizeSuiAddress("0x91");
     const base = { account_id: accountId,expiry_market_id: marketId,record_id:7n,onchain_timestamp_ms:65000n };
     const cash = { market_cash:1n,required_cash:1n,waiting_cash_need:0n,sender:keeper,kind:2 };
@@ -488,7 +689,7 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
     };
     time = 121000n;
     checkpoint = 7n;
-    balance = 2000000n;
+    balance = setup ? 25010000n : 2000000n;
     vi.spyOn(markets,"decodePredictMarket").mockReturnValue({ ...market, tickSize:1000000000n,settlement:market.reference + 1n });
     if (scenario === "unknown") {
       const saved = () => f.run(() => f.activity.predictRounds.report(account,{preparationId},f.workflow))!.rounds[0]!.attempts[0]!;
@@ -546,11 +747,12 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
     expect(request().predictOrder).toMatchObject(scenario === "refund" ? { status:"refunded",parkedRaw:"4980000",retainedFeeRaw:"20000" } :
       { status:"payment_skipped",outstandingRiskRaw:"4990000",payoutRaw:null });
     expect(ledger(next).capacityRaw).toBe(scenario === "refund" ? "15000000":"15010000");
-    const round = () => f.run(() => f.activity.predictRounds.report(account,{preparationId},f.workflow))!.rounds[0]!;
+    const round = () => f.run(() => f.activity.predictRounds.report(account,{preparationId},f.workflow))!.rounds.find(r=>r.expiresAt===intent.expiresAt)!;
     expect(round()).toMatchObject({ participation:"confirmed",outcome:"UP",confirmedNetRaw:scenario === "refund" ? "-20000":"0",
       attempts:[{attemptId,receivedRaw:scenario === "refund" ? "0":"10000",order:{payoutRaw:null}}] });
     f.advance(1200000);
     checkpoint = 8n;
+    if (setup) balance = 35010000n;
     if (scenario === "unknown") {
       vi.spyOn(f.records,"saveOrderObservation").mockImplementationOnce(() => { throw Error("Synthetic write refusal"); });
       const failed = await lookup();
@@ -580,6 +782,62 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
       const older = f.run(() => f.activity.listPredictPreparations(account,{ gameOffset:GAME_PAGE_SIZE }));
       expect(older).toMatchObject([{preparationId,ledger:{orders:[{attemptId,executionOrigin:"verified_here",canCheckResult:true}]}}]);
       expect(f.run(() => f.activity.listPredictPreparations(account,{preparationId}))).toEqual(older);
+    }
+    if (setup) {
+      const before = new Date(360000).toISOString();
+      const checked = await call("session_check_predict_rounds",{preparationId,before});
+      expect(checked.structuredContent).toMatchObject({data:{report:{historyCheck:{persistence:"saved"}}}});
+      const result = await call("read_list_predict_rounds",{preparationId,before});
+      expect(result.structuredContent).toMatchObject({data:{report:{confirmedNetRaw:"5010000",rounds:[
+        {outcome:"UP",decision:{choice:{kind:"skip",reason:"Fourth round excluded"}},attemptCount:0},
+        {decision:{ended:"expired"},attemptCount:0},
+        {decision:{ended:"cancelled"},attemptCount:0},
+        {decision:{attemptId,choice:{kind:"review",reviewSessionId:initial.reviewSessionId}},attemptCount:1,confirmedNetRaw:"5010000"}
+      ]}}});
+      expect(f.run(() => games.game(account,{...t.selection,revision:2,budgetRaw:"10000"}))).toBeDefined();
+      expect(f.run(() => games.game(account,{...t.selection,revision:2,budgetRaw:"10001"}))).toBeUndefined();
+      const restored = await settingsWorkflowFixture();
+      try {
+        const backup = f.run(() => f.localData.exportLocalDataSync());
+        expect(JSON.stringify(backup)).not.toContain("original-thread-id");
+        expect(backup.data.predictDecisions[0]!.spot).toMatchObject({freshness:"fresh",priceUsd:{display:"45010"},
+          differenceFromReferenceUsd:{display:"10"}});
+        const reject = (change:(data:typeof backup.data)=>void) => {
+          const wrong = structuredClone(backup);
+          change(wrong.data);
+          expect(() => validateBackupBytes(Buffer.from(JSON.stringify(wrong)),validateSupportedAdapterLifecycle)).toThrow();
+        };
+        reject(data => { data.predictDecisions[0]!.marketId = normalizeSuiAddress("0x99"); });
+        reject(data => { data.predictDecisions[0]!.choice = {kind:"skip",reason:"No proposal"}; });
+        reject(data => {
+          data.predictDecisions[0]!.choice = {kind:"skip",reason:"No proposal"};
+          const row = data.reviewSessions.find(r => r.id===initial.reviewSessionId)!;
+          row.plan_json = JSON.stringify({...JSON.parse(row.plan_json),title:predictOrderPlan(intent,f.now()).title});
+        });
+        reject(data => { data.predictDecisions[0]!.observation.startedAt = new Date(60000).toISOString(); });
+        reject(data => { data.predictDecisions[0]!.deadline = data.reviewRequests[0]!.created_at; });
+        reject(data => { data.predictPreparations.find(p=>p.revision===2)!.rules!.orderLimitRaw = "4999999"; });
+        reject(data => { data.predictPreparations.find(p=>p.revision===2)!.rules!.roundLimitRaw = "4999999"; });
+        reject(data => { data.predictDecisions[0]!.spot!.priceUsd.display = "45011"; });
+        reject(data => { data.predictDecisions[0]!.spot!.differenceFromReferenceUsd!.raw = "-10000000000"; });
+        reject(data => { data.predictDecisions[1]!.spot!.freshness = "fresh"; });
+        await confirmSettingsRecords(restored,backup);
+        const read = await connectPredictReads(restored);
+        try {
+          const history = await read.call("read_list_predict_rounds",{historicalAccount:account,preparationId,before});
+          expect(history.structuredContent).toMatchObject({data:{report:{imported:true,rounds:[
+            {decision:{choice:{kind:"skip"}}},{decision:{ended:"expired"}},{decision:{ended:"cancelled"}},
+            {decision:{attemptId},attempts:[{canCheckResult:false}]}]}}});
+        } finally { await read.close(); }
+      } finally { await restored.close(); }
+      rollover = true;
+      sameCheckpoint = true;
+      expect((await check(2)).structuredContent).toMatchObject({data:{decision:null,snapshot:{status:"source_unavailable"}}});
+      sameCheckpoint = false;
+      expect((await check(2)).structuredContent).toMatchObject({data:{decision:{expiresAt:before,choice:{kind:"closed"}}}});
+      await changeGame({kind:"stop",preparationId,revision:2});
+      expect((await check(2)).isError).toBe(true);
+      return;
     }
     const evidence = request().predictOrder!.evidence;
     if (scenario === "payment") {
@@ -631,5 +889,5 @@ it.each(["opposing","payment","refund","declined","late","settings","revised","b
     }
     archive.data.reviewRequests.find(row => row.attempt_id === attemptId)!.predict_order_json = JSON.stringify({ ...evidence,events:[...evidence.events,evidence.events[0]] });
     expect(validate).toThrow();
-  } finally { await host.close(); await mcp.close(); f.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); }
+  } finally { await host.close(); await mcp.close(); await setup?.close(); f.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); }
 });

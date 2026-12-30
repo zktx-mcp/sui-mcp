@@ -2,6 +2,7 @@ import { prepareChartRead, type PreparedChartRead } from "../read/deepbookUsdcCh
 import { isDeepStrictEqual } from "node:util";
 import { matchesAcceptedRead, offeredChartMarket, parseCardInput, type OfferedChartMarket, type ReadCardSelection } from "../read/readCardInputs.js";
 import { projectReadCardResult, publicReceiptCardData } from "../read/readCardResult.js";
+import { STRATEGY_RECOVERY } from "./workflowState.js";
 import { publicClosedReviewCard } from "./cardResult.js";
 import { WALLET_CONNECTION_POLL_SECONDS, WalletUnavailableError } from "./walletConnection.js";
 import { EXECUTION_POLLING_INTERVAL_SECONDS } from "./status.js";
@@ -47,14 +48,14 @@ export class CardStore {
     this.options.assertCurrent?.();
   }
   async createFirstReview(sessions: import("./sessionStore.js").SessionStore, plan: import("../action/types.js").ActionPlan,
-    target?: { account: string; connectionId: string }) {
+    target?: { account: string; connectionId: string }, bindDecision?: (reviewId:string) => void) {
     this.assertCurrent();
     const workflow = this.options.workflow;
     if (!workflow) throw new CardError("The review workflow is unavailable.");
     const at = this.now(), { base, token } = createLocalSessionBase(at, DEFAULT_SESSION_TTL_MS);
     const checkTarget = target ? workflow.bindFirstReviewTarget(target) : () => this.assertCurrent();
     const { session } = await sessions.createReviewSession([plan], at, (reviewSessionId) => ({
-      assertTarget: checkTarget,
+      assertTarget: () => { checkTarget(); bindDecision?.(reviewSessionId); },
       ...(plan.reviewModel ? { terminalProjection: (record: CardRecord) => workflow.terminalCard(record) } : {}),
       record: { ownerId: this.options.ownerId, tokenHash: base.tokenHash, scope: "review", state: {
         cardId: base.id, kind: "review", ...(plan.reviewModel ? { state: "closed" as const, reason: "completed" as const } : { state: "ready" as const }), revision: 0, createdAt: base.createdAt, expiresAt: base.expiresAt,
@@ -70,7 +71,7 @@ export class CardStore {
     catch { created = { snapshot: this.snapshot(record, this.now().toISOString()) }; }
     return { session, card: { ...created, permission: token } };
   }
-  async create(kind: CardKind, input: Record<string, unknown>, execute = false): Promise<CardResponse & { permission: string }> {
+  async create(kind: CardKind, input: Record<string, unknown>, execute = false, thread?: unknown): Promise<CardResponse & { permission: string }> {
     this.assertCurrent();
     const business = kind === "connect" || kind === "disconnect" || kind === "review";
     if (kind === "settings" && (!this.options.settings || execute)) throw new CardError("Settings cards are unavailable for this input.");
@@ -102,7 +103,7 @@ export class CardStore {
         ...(preparation.status === "failed" ? { reason: "failed", error: preparation.error } : preparation.status === "completed" ? { reason: "completed" } :
           preparation.data === undefined ? {} : { data: preparation.data }) } };
     if (business && record.state.state === "closed") record = this.options.workflow!.terminalCard(record);
-    if (kind === "settings") await this.options.settings!.create(record);
+    if (kind === "settings") await this.options.settings!.create(record,thread);
     else this.options.records.create(record);
     const reference = { cardId: base.id, permission: token };
     record = parsed ? this.require(reference) : this.current(base.id);
@@ -185,7 +186,11 @@ export class CardStore {
       if (isDeepStrictEqual(record.acceptedInput, normalized?.success ? normalized.data : input.input) ||
         workflowCard && this.options.workflow?.isStopReplay(record, input.input, input.revision) ||
         !workflowCard && record.state.reason === "cancelled" && input.input.action === "cancel") return this.response(record);
-      return { ...this.response(record), error: { code: "card_conflict", message: "This card has ended. Ask in chat for a new request." } };
+      const closed = record.scope === "review" ? closedReviewCardSchema.parse(record.state.data) : undefined;
+      const message = closed?.review?.strategyProposal
+        ? closed.request ? "Check this transaction request in chat." : STRATEGY_RECOVERY
+        : "This card has ended. Ask in chat for a new request.";
+      return { ...this.response(record), error: { code: "card_conflict", message } };
     }
     if (record.state.kind === "settings") {
       if (!this.options.settings) throw new CardError("Settings cards are unavailable.");

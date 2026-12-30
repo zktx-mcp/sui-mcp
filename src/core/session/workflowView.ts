@@ -63,7 +63,7 @@ export const disconnectViewSchema = z.object({ ...liveFields, kind: z.literal("d
   boundary: z.literal(CONNECT_BOUNDARY), connection: connectionViewSchema.optional(),
   operation: walletConnectionOperationSchema.optional() }).strict();
 const reviewPayloadSchema = z.object({
-  reviewSessionId: z.string(), plan: actionPlanSchema, reviewRevision: z.number().int().nonnegative(),
+  strategyProposal: z.literal(true).optional(), reviewSessionId: z.string(), plan: actionPlanSchema, reviewRevision: z.number().int().nonnegative(),
   status: internalSessionStatusSchema, account: z.string().optional(), preparing: z.boolean(),
   accountRequestPending: z.literal(true).optional(), error: z.string().optional(), state: reviewStateOutputSchema.optional()
 }).strict();
@@ -184,7 +184,7 @@ export function projectReviewView(input: EvaluatedWorkflowState): ReviewView {
     ...(readAfter === undefined ? {} : { nextStateReadAfterMs: readAfter }),
     ...(automaticAction ? { automaticAction } : {}),
     netGasMist: gas ? (BigInt(gas.computationCostRaw) + BigInt(gas.storageCostRaw) - BigInt(gas.storageRebateRaw)).toString() : undefined,
-    review: { reviewSessionId: session.id, plan: session.plans[0], reviewRevision: boundReview && request ? request.reviewRevision : session.reviewRevision,
+    review: { ...(input.strategyWindow ? { strategyProposal: true } : {}), reviewSessionId: session.id, plan: session.plans[0], reviewRevision: boundReview && request ? request.reviewRevision : session.reviewRevision,
       status: session.status, account: boundReview?.account ?? session.account,
       ...(!request && !input.orderReviewIssue && !session.plans[0]?.reviewModel && input.busyForAccount ? { accountRequestPending: true } : {}),
       preparing: !boundReview && !!session.preparationId,

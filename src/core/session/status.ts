@@ -4,6 +4,8 @@ import { workflowProgress, type WalletAvailability, type WorkflowProgress } from
 import type { WalletObservation } from "./walletRuntime.js";
 
 export type ReviewSnapshot = {
+  // A terminal proposal cannot regain user input through wallet recovery.
+  strategyEnded?: boolean;
   orderReviewIssue?: string;
   orderCheck?: import("../action/predictOrderHistory.js").OrderCheck;
   session: ReviewSession;
@@ -83,10 +85,10 @@ export function isNonSignableReview(session: ReviewSession): boolean { return re
 // available is final: nothing runs and no input remains to act on. Its
 // preparation status is kept as recorded. When the input is not known
 // (`hasReviewInput` absent) or the wallet service is unavailable, the status
-// table decides.
-export function reviewStatusCategory({ session, request, progress, hasReviewInput, walletAvailability }: Pick<ReviewSnapshot, "session" | "request" | "progress"> &
-  Partial<Pick<ReviewSnapshot, "hasReviewInput" | "walletAvailability">>): ExecutionStatusCategory {
-  if (isNonSignableReview(session) && !request) return "final";
+// table decides unless the strategy decision itself ended the proposal.
+export function reviewStatusCategory({ session, request, progress, hasReviewInput, walletAvailability, strategyEnded }: Pick<ReviewSnapshot, "session" | "request" | "progress"> &
+  Partial<Pick<ReviewSnapshot, "hasReviewInput" | "walletAvailability" | "strategyEnded">>): ExecutionStatusCategory {
+  if (!request && (strategyEnded || isNonSignableReview(session))) return "final";
   if (!request && hasReviewInput === false && progress.status === "idle" && walletAvailability?.status === "available") return "final";
   return executionStatusCategory(getExecutionPollingStatus(session, request), progress);
 }
@@ -97,7 +99,8 @@ export function isWaitStoppingExecutionStatus(status: ExecutionPollingStatus, pr
 export function isInteractionPendingReviewStatus(status: ExecutionPollingStatus): boolean {
   return executionStatusCategory(status) !== "final";
 }
-export function isReviewInteractionPending({ hasReviewInput, request, progress, requestProgress }: ReviewSnapshot): boolean {
+export function isReviewInteractionPending({ hasReviewInput, request, progress, requestProgress, strategyEnded }: ReviewSnapshot): boolean {
+  if (!request && strategyEnded) return false;
   // Historical preparation state is not proof that a live input remains.
   // Consumed input, in turn, does not end its admitted request or observation.
   // A local record still to be saved for the attempt is pending local work,
@@ -121,9 +124,10 @@ export function executionPollingHint(current?: ExecutionPollingStatus, progress?
     recommendedIntervalSeconds: EXECUTION_POLLING_INTERVAL_SECONDS
   };
 }
-export function reviewStatusResponse({ session, orderReviewIssue, orderCheck, request, requestProgress, walletAvailability, walletObservation, progress, connectionReconciliationRequired, lookupIssue, hasReviewInput }: ReviewSnapshot) {
+export function reviewStatusResponse(snapshot: ReviewSnapshot) {
+  const { session, orderReviewIssue, orderCheck, request, requestProgress, walletAvailability, walletObservation, progress, connectionReconciliationRequired, lookupIssue } = snapshot;
   const pollingStatus = getExecutionPollingStatus(session, request);
-  const statusCategory = reviewStatusCategory({ session, request, progress, hasReviewInput, walletAvailability });
+  const statusCategory = reviewStatusCategory(snapshot);
   return {
     walletAvailability, walletObservation, progress, connectionReconciliationRequired, ...(lookupIssue ? { lookupIssue } : {}),
     ...(orderReviewIssue ? { orderReviewIssue } : {}),
