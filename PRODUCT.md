@@ -167,8 +167,17 @@ view, wallet session and Host schedule.
     unresolved fills. Remaining capacity is allowed loss plus settled virtual
     net less outstanding risk, floored at zero. Settled gains can be reused.
   - Apply only the original market's official settlement, once per fill.
-    Keep delayed results pending. Ending a game permanently stops new entries
-    but permits later settlement checks in the same MCP session.
+    The live MCP session automatically checks unresolved fills after expiry
+    with bounded retry frequency, independent of chat calls and viewing.
+    Keep the outcome unresolved and the cost reserved on delay or failed
+    verification. Ending a game permanently stops new entries. Automatic
+    and explicit settlement checks continue in the same session, including
+    for the final fill.
+  - Include the stored game snapshot on every successful virtual wait reply.
+    Never delay a market decision for settlement or wake the AI for a result.
+    Count all settled fills for wins, losses, win rate and net. Count consecutive
+    wins in expiry order up to the first unresolved fill and recalculate when
+    it settles. Skipping or refusing an entry creates no fill.
   - Keep game state and control in the originating MCP session, separate
     from real records and backups. On explicit request, allow read-only
     viewing of that game in the local chart. Anyone on the same machine

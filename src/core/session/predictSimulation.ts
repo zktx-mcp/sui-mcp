@@ -1,4 +1,5 @@
 import { money, simulationTarget, simulationTotals, simulationView, type SimulationView } from "../read/predictSimulationView.js";
+import type { HistorySource } from "./predictRounds.js";
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -36,6 +37,12 @@ export const simulationReport = simulationTotals.extend({
 });
 type Report = z.infer<typeof simulationReport>;
 
+function pendingFill(row: Fill) {
+  const { marketId, referenceRaw, expiresAt, side, estimate } = row;
+  return { marketId, referenceRaw, expiresAt, side,
+    costRaw: estimate.estimatedCostUsdc.raw, winningPayoutRaw: estimate.winningPayoutUsdc.raw };
+}
+
 function roundResult(row: Fill) {
   const price = row.settlement?.kind === "market" ? row.settlement.priceRaw : null;
   const outcome = price === null ? null : predictOutcome(BigInt(price), BigInt(row.referenceRaw));
@@ -68,7 +75,9 @@ function refusal(game: Report, choice: Choice) {
 // Only accepted fills and their official settlement contribute to totals.
 export class PredictSimulation {
   private readonly db = new Database(":memory:");
-  constructor(private readonly views?: Map<string, PredictSimulation>) {
+  constructor(private readonly views: Map<string, PredictSimulation> | undefined,
+    private readonly history: ((signal: AbortSignal) => HistorySource) | undefined,
+    private readonly lifetime: AbortSignal, private readonly assertCurrent?: () => void) {
     this.db.exec(`
       CREATE TABLE games (gameId TEXT PRIMARY KEY, terms TEXT NOT NULL, ended INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE fills (gameId TEXT REFERENCES games, expiresAt TEXT, data TEXT NOT NULL,
@@ -77,6 +86,8 @@ export class PredictSimulation {
   }
 
   close() {
+    clearTimeout(this.timer);
+    this.schedule.clear();
     if (this.views) for (const [id, store] of this.views) if (store === this) this.views.delete(id);
     this.db.close();
   }
@@ -86,21 +97,11 @@ export class PredictSimulation {
   }
 
   view(gameId: string, expiresAt?: string): SimulationView | undefined {
-    let settled: SimulationView["settled"] = null;
-    const game = this.report(gameId, expiresAt, item => {
-      const { expiresAt, side, outcome, payoutRaw, netRaw } = item;
-      // The traversal is ordered by expiry, independent of settlement check order.
-      if (outcome !== null && payoutRaw !== null && netRaw !== null)
-        settled = { expiresAt, side, outcome, payoutRaw, netRaw };
-    });
+    const game = this.report(gameId, expiresAt);
     if (!game) return;
-    const { status, confirmedNetRaw, outstandingRiskRaw, availableRaw, pendingCount, nextPendingExpiry, round } = game;
-    const pending = round && round.expiresAt === expiresAt && round.outcome === null ? {
-      expiresAt, marketId: round.marketId, referenceRaw: round.referenceRaw, side: round.side,
-      costRaw: round.estimate.estimatedCostUsdc.raw, winningPayoutRaw: round.estimate.winningPayoutUsdc.raw
-    } : null;
-    return simulationView.parse({ gameId, status, confirmedNetRaw, outstandingRiskRaw, availableRaw,
-      pendingCount, nextPendingExpiry, pending, settled });
+    const { terms, capacityRaw, round, ...totals } = game;
+    const pending = round && round.expiresAt === expiresAt && round.outcome === null ? pendingFill(round) : null;
+    return simulationView.parse({ ...totals, pending });
   }
 
   private game(gameId: string) {
@@ -108,25 +109,36 @@ export class PredictSimulation {
       { terms: string; ended: number } | undefined;
   }
 
-  private report(gameId: string, expiresAt?: string, visit?: (item: ReturnType<typeof roundResult>) => void): Report | undefined {
+  private report(gameId: string, expiresAt?: string): Report | undefined {
     const game = this.game(gameId);
     if (!game) return;
     const terms: Terms = JSON.parse(game.terms);
     let confirmed = 0n, risk = 0n, pendingCount = 0;
-    let nextPendingExpiry: string | null = null, round: Report["round"] = null;
+    let earliestPending: Report["earliestPending"] = null, settled: Report["settled"] = null;
+    let round: Report["round"] = null;
+    let wins = 0, losses = 0, winStreak = 0;
     for (const data of this.db.prepare("SELECT data FROM fills WHERE gameId=? ORDER BY expiresAt").pluck().iterate(gameId)) {
       const item = roundResult(JSON.parse(String(data)));
-      visit?.(item);
-      if (item.netRaw === null) {
+      const { expiresAt: expiry, side, outcome, payoutRaw, netRaw } = item;
+      if (outcome === null || netRaw === null || payoutRaw === null) {
         risk += BigInt(item.estimate.estimatedCostUsdc.raw);
-        nextPendingExpiry ??= item.expiresAt;
+        earliestPending ??= pendingFill(item);
         pendingCount++;
-      } else confirmed += BigInt(item.netRaw);
+      } else {
+        confirmed += BigInt(netRaw);
+        settled = { expiresAt: expiry, side, outcome, payoutRaw, netRaw };
+        if (outcome === side) wins++;
+        else losses++;
+        // Results beyond a gap count immediately, but cannot establish a streak yet.
+        if (!earliestPending) winStreak = outcome === side ? winStreak + 1 : 0;
+      }
       if (!expiresAt || item.expiresAt === expiresAt) round = item;
     }
     return { gameId, terms, status: game.ended ? "ended" : "open", confirmedNetRaw: String(confirmed),
       outstandingRiskRaw: String(risk), availableRaw: String(BigInt(terms.principalRaw) + confirmed - risk),
-      capacityRaw: String(lossCapacity(terms.allowanceRaw, confirmed, risk)), pendingCount, nextPendingExpiry, round };
+      capacityRaw: String(lossCapacity(terms.allowanceRaw, confirmed, risk)), pendingCount,
+      nextPendingExpiry: earliestPending?.expiresAt ?? null, earliestPending, round, settled,
+      wins, losses, winStreak, winRateBps: wins + losses ? Math.round(wins * 10000 / (wins + losses)) : null };
   }
 
   start(terms: Terms) {
@@ -165,7 +177,7 @@ export class PredictSimulation {
     const game = this.game(gameId);
     if (!game) return;
     const result = (waitOutcome: z.infer<typeof simulationWaitOutcome>,
-      market: PredictObservation | null = null) => ({ gameId, afterExpiry: afterExpiry ?? null, waitOutcome, market });
+      market: PredictObservation | null = null) => ({ gameId, afterExpiry: afterExpiry ?? null, waitOutcome, market, game: this.report(gameId)! });
     if (game.ended) return result("game_ended");
 
     const wake = new AbortController();
@@ -214,7 +226,7 @@ export class PredictSimulation {
     if (rejected) return rejected;
     const snapshot = await observe(displayPredictUsdc(budgetRaw));
     guard();
-    return this.db.transaction(() => {
+    const result = this.db.transaction(() => {
       const game = this.report(gameId, expiresAt)!;
       const { current, observation, entry, comparison, source } = snapshot;
       const conflict = refusal(game, choice);
@@ -238,6 +250,61 @@ export class PredictSimulation {
       this.db.prepare("INSERT INTO fills VALUES (?,?,?)").run(gameId, expiresAt, JSON.stringify(row));
       return reply("filled", this.report(gameId, expiresAt)!);
     })();
+    if (result.result === "filled" && this.history && !this.schedule.has(expiresAt)) {
+      this.schedule.set(expiresAt, { due: Date.parse(expiresAt), delay: PREDICT_POLL_MS });
+      this.arm();
+    }
+    return result;
+  }
+
+  // Only retry timing lives outside SQLite. A single registry read covers
+  // the same expiry in every game of this session, including ended games.
+  private readonly schedule = new Map<string, { due: number; delay: number }>();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private running = false;
+  private nextStart = 0;
+
+  private arm() {
+    clearTimeout(this.timer);
+    if (this.running || !this.schedule.size || this.lifetime.aborted) return;
+    let first = Infinity;
+    for (const { due } of this.schedule.values()) first = Math.min(first, due);
+    const delay = Math.max(first - Date.now(), this.nextStart - performance.now(), 0);
+    this.timer = setTimeout(() => void this.poll(), Math.ceil(delay));
+  }
+
+  private pendingGames(expiry: string) {
+    return this.db.prepare("SELECT gameId FROM fills WHERE expiresAt=? AND json_extract(data,'$.settlement') IS NULL")
+      .pluck().all(expiry) as string[];
+  }
+
+  private async poll() {
+    if (this.lifetime.aborted || !this.history) return;
+    const now = Date.now();
+    const batch = [...this.schedule].filter(([, t]) => t.due <= now)
+      .sort((a,b) => a[1].due - b[1].due).slice(0, 10);
+    if (!batch.length || performance.now() < this.nextStart) return this.arm();
+    this.running = true;
+    this.nextStart = performance.now() + PREDICT_POLL_MS;
+    try {
+      this.assertCurrent?.();
+      const facts = await this.history(this.lifetime).read(batch.map(([expiry]) => expiry));
+      if (this.lifetime.aborted) return;
+      this.assertCurrent?.();
+      for (const [index, [expiry]] of batch.entries()) {
+        for (const gameId of this.pendingGames(expiry)) this.applyCheck(gameId, expiry, facts[index]);
+      }
+    } catch {
+      // Failed observations confer no result. Outstanding costs stay reserved.
+    } finally {
+      this.running = false;
+      for (const [expiry, timing] of batch) {
+        if (this.schedule.get(expiry) !== timing) continue;
+        timing.due = Date.now() + timing.delay;
+        timing.delay = Math.min(60000, timing.delay * 2);
+      }
+      this.arm();
+    }
   }
 
   async check(gameId: string, expiresAt: string, lookup: () => Promise<MarketFact | null | undefined>, guard: () => void) {
@@ -247,7 +314,11 @@ export class PredictSimulation {
     if (before.round.settlement) return reply("already_settled", before);
     const observed = await lookup().catch(() => null);
     guard();
-    return this.db.transaction(() => {
+    return this.applyCheck(gameId, expiresAt, observed);
+  }
+
+  private applyCheck(gameId: string, expiresAt: string, observed: MarketFact | null | undefined) {
+    const result = this.db.transaction(() => {
       const game = this.report(gameId, expiresAt)!;
       const row = game.round!;
       const { data: fact } = marketSchema.safeParse(observed);
@@ -261,5 +332,11 @@ export class PredictSimulation {
         .run(JSON.stringify(fact), gameId, expiresAt);
       return reply("settled", this.report(gameId, expiresAt)!, undefined, fact);
     })();
+
+    if (result.result === "settled" && !this.pendingGames(expiresAt).length) {
+      this.schedule.delete(expiresAt);
+      this.arm();
+    }
+    return result;
   }
 }

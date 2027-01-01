@@ -13,18 +13,19 @@ export function simulationId(path: string, prefix: string) {
 }
 
 export const money = z.string().regex(/^-?\d+$/);
-export const simulationTotals = simulationTarget.extend({
-  status: z.enum(["open","ended"]), confirmedNetRaw: money, outstandingRiskRaw: money,
-  availableRaw: money, pendingCount: z.int(), nextPendingExpiry: expirySchema.nullable()
-});
 const market = predictObservationSchema.shape.current.unwrap().shape;
 const side = market.outcome.unwrap();
 const fill = z.strictObject({
   expiresAt: expirySchema, marketId: market.marketId, referenceRaw: market.referencePriceUsd.unwrap().shape.raw,
   side, costRaw: money, winningPayoutRaw: money
 });
-export const simulationView = simulationTotals.extend({
-  pending: fill.nullable(),
-  settled: z.strictObject({ expiresAt: expirySchema, side, outcome: side, payoutRaw: money, netRaw: money }).nullable()
+export const simulationTotals = simulationTarget.extend({
+  status: z.enum(["open","ended"]), confirmedNetRaw: money, outstandingRiskRaw: money,
+  availableRaw: money, pendingCount: z.int(), nextPendingExpiry: expirySchema.nullable(),
+  earliestPending: fill.nullable(),
+  settled: z.strictObject({ expiresAt: expirySchema, side, outcome: side, payoutRaw: money, netRaw: money }).nullable(),
+  wins: z.int().nonnegative(), losses: z.int().nonnegative(), winStreak: z.int().nonnegative(),
+  winRateBps: z.int().min(0).max(10000).nullable()
 });
+export const simulationView = simulationTotals.extend({ pending: fill.nullable() });
 export type SimulationView = z.infer<typeof simulationView>;

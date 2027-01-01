@@ -13,6 +13,7 @@ import { predictEntryRule, predictObservationRules, predictPriceRule } from "../
 import { errorToolResult, okToolResult } from "../../result.js";
 import { successOutputSchema } from "../../schemas.js";
 import type { McpServerDeps } from "../../server.js";
+import { virtualResultReporting } from "../../serverInfo.js";
 import { TOOL_NAMES } from "../../toolNames.js";
 import { userAnswerUseSchema } from "../read/commonSchemas.js";
 
@@ -33,17 +34,24 @@ const participation = [
   "For an open game call session_wait_predict_simulation with gameId for the current round. For a later market set afterExpiry to the last observed market.current.expiresAt. Only status_reached identifies a target."
 ];
 
+const gameFacts = [
+  "Virtual BTC/USD one-minute game only. The MCP session can end before chat. Reconnection, backend shutdown or local data replacement loses all simulation results.",
+  "Virtual USDC amounts ending in Raw use millionths. " + predictPriceRule,
+  "confirmedNetRaw includes settled rounds only. availableRaw and loss capacityRaw already exclude outstandingRiskRaw. The fee-inclusive budget must fit both and terms.roundLimitRaw.",
+  "The live session checks pending fills automatically after expiry, even after game end. No extra AI wake. Read stored results with read_get_predict_simulation and gameId, optionally expiresAt. nextPendingExpiry identifies the earliest unresolved fill.",
+  virtualResultReporting,
+  "game.settled is the latest recorded result by expiry. Older results can change totals without changing game.settled. wins and losses count all settled fills. winRateBps is wins divided by wins plus losses, rounded to basis points, null without results. winStreak stops before the earliest unresolved fill and updates in expiry order."
+];
+
 function respond(response: ReturnType<PredictSimulation["read"]>) {
   if (!response) return missingGame();
   return okToolResult({ mode: "virtual", ...response, userAnswerUse: {
     canAnswer: [
-      "Virtual BTC/USD one-minute game only. The MCP session can end before chat. Reconnection, backend shutdown or local data replacement loses all simulation results.",
-      "Virtual USDC amounts ending in Raw use millionths. " + predictPriceRule,
-      "confirmedNetRaw includes settled rounds only. availableRaw and loss capacityRaw already exclude outstandingRiskRaw. The fee-inclusive budget must fit both and terms.roundLimitRaw.",
+      ...gameFacts,
       "Only filled adds a virtual entry. already_filled and choice_conflict show the original round. A null round means no matching fill. No replacement or rollover. The backend clock can veto late entries even when the ledger estimate still looks open. Keep the clock synchronized.",
       "round.estimate is the selected side at round.observation.observedAt. Use estimatedCostUsdc once. Recorded settlement above reference gives UP, equality or lower gives DOWN. Null outcome is unresolved.",
       "settlementCheck is this call's verified mainnet market read. Use registryRead.start through checkpoint and registryRead.endLedgerMs (Unix milliseconds), distinct from entry. Pending means no price at that read. A null check gives no new evidence. game.round.settlement is stored.",
-      "Check pending rounds even after ending with session_check_predict_simulation using gameId and expiresAt. nextPendingExpiry identifies the earliest. Use read_get_predict_simulation with gameId and optional expiresAt for stored results.",
+      "For an explicit check use session_check_predict_simulation with gameId and expiresAt. already_settled uses stored evidence only, with null settlementCheck.",
       ...participation,
       "For an open game use read_get_deepbook_predict, then session_enter_predict_simulation with gameId, current.marketId, current.expiresAt, current.referencePriceUsd.raw as referenceRaw, side and budgetRaw. End with session_end_predict_simulation."
     ],
@@ -69,7 +77,7 @@ export function registerPredictSimulation(server: McpServer, deps: McpServerDeps
       const generation = deps.marketReadLifetime?.();
       const lifetime = generation ? AbortSignal.any([connection.signal, generation]) : connection.signal;
       lifetime.throwIfAborted();
-      const store = new PredictSimulation(deps.simulationViews);
+      const store = new PredictSimulation(deps.simulationViews, deps.predictHistory, lifetime, deps.assertCurrent);
       active = { store, lifetime };
       lifetime.addEventListener("abort", () => {
         active = undefined;
@@ -109,11 +117,11 @@ export function registerPredictSimulation(server: McpServer, deps: McpServerDeps
 
   registerSuiMcpTool(server, TOOL_NAMES.sessionWaitPredictSimulation, {
     title: "Wait for a virtual Predict round",
-    description: "Observes the current BTC minute market or one with expiry greater than afterExpiry (UTC minute). timeoutMs defaults to 45000 and allows up to 55000.",
+    description: "Returns stored virtual game results alongside the current BTC minute market or one after afterExpiry (UTC minute). timeoutMs defaults to 45000 and allows up to 55000.",
     inputSchema: simulationTarget.extend({ afterExpiry: expirySchema.optional(), timeoutMs: timeoutInputSchema }),
     outputSchema: successOutputSchema({
       mode: z.literal("virtual"), ...simulationTarget.shape, afterExpiry: expirySchema.nullable(),
-      waitOutcome: simulationWaitOutcome,
+      waitOutcome: simulationWaitOutcome, game: simulationReport,
       market: predictObservationSchema.nullable(), userAnswerUse: userAnswerUseSchema
     }),
     annotations: { readOnlyHint: true, openWorldHint: true }
@@ -127,16 +135,18 @@ export function registerPredictSimulation(server: McpServer, deps: McpServerDeps
       if (!response) return missingGame();
       return okToolResult({ mode: "virtual", ...response, userAnswerUse: {
         canAnswer: [
-          ...participation,
+          ...participation, ...gameFacts,
+          "game.round is the latest fill by expiry, independent of market. Its stored settlement alone determines outcome (above reference UP, else DOWN). Null outcome is unresolved. The wait returns without delaying for settlement. Apply the per-expiry reporting rule on every wait outcome, including when market is null.",
           "This MCP session only. Reconnection loses the game. Waiting changes no game state. Host interruptions may prevent a reply.",
           "status_reached identifies market.current at market.observation.observedAt, even if entry is closed. The following fields are relative to market.",
           ...predictObservationRules, predictEntryRule,
           "For an eligible virtual entry use session_enter_predict_simulation with gameId, market.current.marketId as marketId, market.current.expiresAt as expiresAt and market.current.referencePriceUsd.raw as referenceRaw, side and fee-inclusive budgetRaw in virtual USDC millionths. Entry checks a fresh estimate.",
           "timed_out supplies no market. unavailable means the lookup failed to verify a market. Check market.notices if present. Repeat with the same boundary only while authorized.",
-          "game_ended stops participation. Use read_get_predict_simulation with gameId for virtual totals and session_check_predict_simulation with gameId and the pending expiry as expiresAt."
+          "game_ended stops participation. For a requested fresh settlement check use session_check_predict_simulation with gameId and expiresAt. already_settled supplies stored results only."
         ],
-        cannotAnswer: ["A new round from elapsed time, an entry guarantee, a fill, odds, advice, real orders or payment."],
-        answerFields: ["gameId", "afterExpiry", "waitOutcome", "market"], preconditionFields: ["waitOutcome"]
+        cannotAnswer: ["A new round from elapsed time, an entry guarantee, a new fill, odds, advice, real orders or payment."],
+        answerFields: ["gameId", "afterExpiry", "waitOutcome", "market", "game"], preconditionFields: ["waitOutcome","game.status","game.pendingCount"],
+        conclusionRuleFields: ["game.round.settlement","game.settled","game.nextPendingExpiry"]
       } });
     } catch (error) {
       if (request.aborted) return sessionDomainToolError(new WaitRequestAbortedError())!;

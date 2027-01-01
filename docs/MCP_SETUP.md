@@ -490,7 +490,17 @@ and outstanding risk. Select it for the earliest pending expiry and
 details. A matching fill shows its side, cost including fees and gross
 payout if it wins. **Won** or **Lost** refers to the settled bet with
 the latest expiry. Older results recorded late still update the totals.
-Ask in chat to check settlement, even after ending the game. **Public
+The session checks unresolved fills automatically after expiry, even
+after game end. Results can arrive after the next decision. Ask in chat for
+a stored result or an explicit check. Settlement never wakes the AI.
+**Record** and **Win rate** include every settled fill. The confirmed
+streak pauses at the first unresolved fill and updates in round order.
+The chip shows virtual USDC cost. The chart shows USD per BTC. Select
+**Virtual USDC** for exact figures when amounts are rounded (≈) or
+smaller than one cent (<). **Last bets** highlights the final five seconds
+to estimated cutoff only while the window is still confirmed. **No more
+bets** means the market read confirmed closure. The estimated clock shows
+minutes and seconds to cutoff or expiry. **Public
 view** returns to the market comparison. Pausing or closing the screen
 does not end the game or stop the AI.
 
@@ -500,8 +510,8 @@ Open views share the event subscription. The chart shows the most recent
 84 seconds, including earlier rounds and periods without a one-minute
 market. The dashed opening line separates dimmed history from the
 current round.
-The gold horizontal reference spans that round.
-The orange cutoff and gold expiry lines move with the time axis.
+The gold dashed reference runs from the opening to expiry.
+Cutoff and expiry lines move with the time axis.
 Countdown estimates can lag. Only the market read confirms entry terms.
 
 **Live** uses the protocol freshness limit. A fast device clock can

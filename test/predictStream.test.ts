@@ -190,7 +190,8 @@ it("keeps stream requests public, scoped and cancellable through the actual hand
   const read = vi.fn();
   const gameId = "abcdef01-0123-4321-8123-0123456789ab";
   const view = {gameId,status:"open" as const,availableRaw:"1000000",confirmedNetRaw:"0",outstandingRiskRaw:"0",
-    pendingCount:0,nextPendingExpiry:null,pending:null,settled:null};
+    pendingCount:0,nextPendingExpiry:null,pending:null,earliestPending:null,settled:null,
+    wins:0,losses:0,winRateBps:null,winStreak:0};
   const simulation = vi.fn((id:string) => id === gameId ? view : undefined);
   const handle = createReviewRequestHandler({logger:{info(){},warn(){},error(){}},
     predict:{url:"http://127.0.0.1:8080/predict",stream,read,simulation}});

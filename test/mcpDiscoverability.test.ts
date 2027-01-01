@@ -473,7 +473,7 @@ describe("MCP discoverability", () => {
       reads = 0;
       const early = wait({ afterExpiry });
       await vi.advanceTimersByTimeAsync(45000);
-      expect((await early).structuredContent).toMatchObject({ data: { waitOutcome: "timed_out", market: null } });
+      expect((await early).structuredContent).toMatchObject({ data: { waitOutcome: "timed_out", game: { gameId, round: null, winRateBps: null }, market: null } });
       expect(reads).toBe(0);
 
       const next = wait({ afterExpiry });
@@ -493,7 +493,7 @@ describe("MCP discoverability", () => {
       expect((await next).structuredContent).toMatchObject({ data: { waitOutcome: "status_reached",
         market: { current: { expiresAt: new Date(180000).toISOString() }, entry: { status: "closed" } } } });
       sample.current = "unavailable";
-      expect((await wait()).structuredContent).toMatchObject({ data: { waitOutcome: "unavailable" } });
+      expect((await wait()).structuredContent).toMatchObject({ data: { waitOutcome: "unavailable", game: { gameId, pendingCount: 0 } } });
       sample.current = market;
       ledger = 179999n;
       expect((await wait()).structuredContent).toMatchObject({ data: { waitOutcome: "status_reached",
@@ -504,7 +504,7 @@ describe("MCP discoverability", () => {
       const ended = await client.callTool({ name: "session_end_predict_simulation", arguments: { gameId } });
       expect(ended.structuredContent).toMatchObject({ data: { game: { round: null, pendingCount: 0, outstandingRiskRaw: "0" } } });
       for (const reply of [await sleeping, await wait()]) {
-        expect(reply.structuredContent).toMatchObject({ data: { waitOutcome: "game_ended", market: null } });
+        expect(reply.structuredContent).toMatchObject({ data: { waitOutcome: "game_ended", game: { gameId, status: "ended" }, market: null } });
       }
       expect(reads).toBe(0);
     } finally { vi.useRealTimers(); await server.close(); }
@@ -536,7 +536,7 @@ describe("MCP discoverability", () => {
       vi.useFakeTimers();
       const timed = wait(gameId);
       await vi.advanceTimersByTimeAsync(1000);
-      expect((await timed).structuredContent).toMatchObject({ data: { waitOutcome: "timed_out", market: null } });
+      expect((await timed).structuredContent).toMatchObject({ data: { waitOutcome: "timed_out", game: { gameId, round: null, winRateBps: null }, market: null } });
       expect(polls[0]?.aborted).toBe(true);
       const controller = new AbortController();
       const cancelled = expect(wait(gameId, controller.signal)).rejects.toBeDefined();
@@ -554,6 +554,147 @@ describe("MCP discoverability", () => {
       expect((await pending).isError).toBe(true);
       expect(polls[3]?.aborted).toBe(true);
     } finally { vi.useRealTimers(); await server.close(); }
+  });
+
+  it("settles final fills across games without a viewer or another AI request", async () => {
+    const { sample, market } = predictFixture();
+    const generation = new AbortController();
+    const simulationViews: NonNullable<McpServerDeps["simulationViews"]> = new Map();
+    const clock = async () => ({ time: BigInt(Date.now()), checkpoint: BigInt(Date.now()) });
+    const readService = createTestReadService({ predictSource: () => ({ clock, sample: async () => sample }) });
+    const calls: string[][] = [];
+    const held = Promise.withResolvers<void>();
+    let signal: AbortSignal | undefined;
+    const { client, server } = await connectTestClient({ readService, simulation: {
+      marketReadLifetime: () => generation.signal, simulationViews,
+      predictHistory: lifetime => ({ clock, async read(expiries) {
+        calls.push(expiries);
+        signal = lifetime;
+        if (calls.length === 1) throw Error("Node unavailable");
+        if (calls.length === 3) await held.promise;
+        const stamp = String(Date.now());
+        return expiries.map(expiresAt => ({kind:"market" as const, expiresAt, marketId:market.id,
+          tickSize:"1000", referenceRaw:String(market.reference), checkpoint:stamp,
+          priceRaw:calls.length === 2 ? null : String(market.reference),
+          registryRead:{start:{checkpoint:stamp,ledgerMs:stamp},endLedgerMs:stamp}}));
+      } })
+    } });
+    vi.useFakeTimers({ now:61001 });
+    try {
+      const expiresAt = new Date(120000).toISOString();
+      const start = async () => {
+        const result = await client.callTool({name:"session_start_predict_simulation",
+          arguments:{principalRaw:"12000000",allowanceRaw:"6000000",roundLimitRaw:"6000000"}});
+        return (result.structuredContent as {data:{game:{gameId:string}}}).data.game.gameId;
+      };
+      const first = await start(), second = await start();
+      const enter = async (gameId:string) => {
+        const request = new AbortController();
+        const reply = await client.callTool({name:"session_enter_predict_simulation",arguments:{
+          gameId,expiresAt,marketId:market.id,referenceRaw:String(market.reference),side:"DOWN",budgetRaw:"5000000"
+        }}, {signal:request.signal});
+        expect(reply.structuredContent).toMatchObject({data:{result:"filled"}});
+        request.abort();
+      };
+      await enter(first);
+      await enter(second);
+      await client.callTool({name:"session_end_predict_simulation",arguments:{gameId:first}});
+      const view = (id:string) => simulationViews.get(id)?.view(id);
+      await vi.advanceTimersByTimeAsync(58998);
+      expect(calls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(calls).toEqual([[expiresAt],[expiresAt]]);
+      expect(view(first)).toMatchObject({pendingCount:1,earliestPending:{expiresAt},availableRaw:"7004150"});
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toHaveLength(3);
+      expect(signal?.aborted).toBe(false);
+      const wait = (gameId:string) => client.callTool({name:"session_wait_predict_simulation",arguments:{gameId}});
+      expect((await wait(first)).structuredContent).toMatchObject({data:{waitOutcome:"game_ended",game:{pendingCount:1}}});
+      const check = () => client.callTool({name:"session_check_predict_simulation",arguments:{gameId:second,expiresAt}});
+      expect((await check()).structuredContent).toMatchObject({data:{result:"settled"}});
+      held.resolve();
+      await vi.advanceTimersByTimeAsync(65000);
+      expect(calls).toHaveLength(4);
+      for (const id of [first,second]) {
+        const totals = {pendingCount:0,earliestPending:null,availableRaw:"16134150",confirmedNetRaw:"4134150",
+          wins:1,losses:0,winRateBps:10000,winStreak:1,settled:{expiresAt,outcome:"DOWN"}};
+        expect(view(id)).toMatchObject(totals);
+        expect((await wait(id)).structuredContent).toMatchObject({data:{game:{...totals,capacityRaw:"10134150",round:{expiresAt}}}});
+      }
+      expect((await check()).structuredContent).toMatchObject({data:{result:"already_settled",settlementCheck:null}});
+      expect(calls).toHaveLength(4);
+    } finally { held.resolve(); vi.useRealTimers(); await server.close(); }
+  });
+
+  it("holds a virtual streak at the earliest pending expiry and discards late reads on replacement", async () => {
+    const { sample, market } = predictFixture();
+    const generation = new AbortController();
+    const simulationViews: NonNullable<McpServerDeps["simulationViews"]> = new Map();
+    const clock = async () => ({ time: BigInt(Date.now()), checkpoint: BigInt(Date.now()) });
+    const readService = createTestReadService({ predictSource: () => ({ clock, sample: async () => sample }) });
+    const ids = new Map<string,string>();
+    const gap = new Date(240000).toISOString();
+    const last = new Date(360000).toISOString();
+    const held = Promise.withResolvers<void>();
+    let late: AbortSignal | undefined;
+    let resolveGap = false;
+    const attempts: number[] = [];
+    const {client,server} = await connectTestClient({readService,simulation:{
+      marketReadLifetime:()=>generation.signal,simulationViews,
+      predictHistory:signal=>({clock,async read(expiries) {
+        if (expiries.includes(gap)) attempts.push(Date.now());
+        if (expiries.includes(last)) { late = signal; await held.promise; }
+        const stamp = String(Date.now());
+        return expiries.map(expiresAt=>({kind:"market" as const,expiresAt,marketId:ids.get(expiresAt)!,
+          tickSize:"1000",referenceRaw:String(market.reference),checkpoint:stamp,
+          priceRaw:expiresAt !== gap ? String(market.reference) : resolveGap ? String(market.reference+1n) : null,
+          registryRead:{start:{checkpoint:stamp,ledgerMs:stamp},endLedgerMs:stamp}}));
+      }})
+    }});
+    vi.useFakeTimers({now:61001});
+    try {
+      const start = await client.callTool({name:"session_start_predict_simulation",
+        arguments:{principalRaw:"20000000",allowanceRaw:"20000000",roundLimitRaw:"5000000"}});
+      const {gameId} = (start.structuredContent as {data:{game:{gameId:string}}}).data.game;
+      const view = () => simulationViews.get(gameId)?.view(gameId);
+      for (let i=0; i<5; i++) {
+        const expiresAt = new Date(Number(market.expires)).toISOString();
+        market.id = "0x"+String(i+1).repeat(64);
+        ids.set(expiresAt,market.id);
+        const entry = await client.callTool({name:"session_enter_predict_simulation",arguments:{
+          gameId,expiresAt,marketId:market.id,referenceRaw:String(market.reference),side:"DOWN",budgetRaw:"5000000"}});
+        expect(entry.structuredContent).toMatchObject({data:{result:"filled"}});
+        if (i === 3) expect(view()).toMatchObject({pendingCount:2,earliestPending:{expiresAt:gap},winStreak:2});
+        if (i === 4) {
+          // The new fill replaces the gap in the pending count. The settled
+          // count still reveals a result beyond the fourth round already reported.
+          expect(entry.structuredContent).toMatchObject({data:{game:{pendingCount:1,wins:3,losses:1,
+            round:{expiresAt:last,outcome:null},settled:{expiresAt:new Date(300000).toISOString()}}}});
+          const older = await client.callTool({name:"read_get_predict_simulation",arguments:{gameId,expiresAt:gap}});
+          expect(older.structuredContent).toMatchObject({data:{result:"read",settlementCheck:null,
+            game:{round:{expiresAt:gap,side:"DOWN",outcome:"UP"},settled:{expiresAt:new Date(300000).toISOString(),outcome:"DOWN"}}}});
+        }
+        market.opens += 60000n;
+        market.expires += 60000n;
+        await vi.advanceTimersByTimeAsync(60000);
+        if (i === 3) {
+          const expected = {wins:3,losses:0,winRateBps:10000,winStreak:2,pendingCount:1,nextPendingExpiry:gap,settled:{expiresAt}};
+          expect(view()).toMatchObject(expected);
+          const wake = await client.callTool({name:"session_wait_predict_simulation",arguments:{gameId}});
+          expect(wake.structuredContent).toMatchObject({data:{waitOutcome:"status_reached",game:expected}});
+          resolveGap = true;
+          await vi.advanceTimersByTimeAsync(32000);
+          expect(view()).toMatchObject({wins:3,losses:1,winRateBps:7500,winStreak:1,nextPendingExpiry:null,settled:{expiresAt}});
+          expect(attempts).toEqual([240000,243000,249000,261000,285000,333000]);
+        }
+      }
+      expect(late?.aborted).toBe(false);
+      generation.abort();
+      expect(late?.aborted).toBe(true);
+      held.resolve();
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(view()).toBeUndefined();
+    } finally { held.resolve(); vi.useRealTimers(); await server.close(); }
   });
 
   it("keeps virtual fills and delayed settlement inside one MCP session and data generation", async () => {

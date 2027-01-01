@@ -75,13 +75,16 @@ No wait or repetition is required.
 
 **Repeated virtual play.** When requested, distinguish the person's strategy
 and stopping conditions from decisions delegated to you. Clarify material
-gaps. The current chat AI makes each decision. No background process
-continues the game.
+gaps. The current chat AI makes each decision. The backend checks settlement independently. It never makes a new choice.
 
 1. Call `session_wait_predict_simulation` with the game ID. For a later
    round pass the last observed `market.current.expiresAt` as `afterExpiry`.
    Only `status_reached` identifies a round. On `timed_out` keep the same
    boundary if continuing. Report unavailable evidence or gaps honestly.
+   Read the returned `game` on every successful wait outcome, even when
+   `market` is null. Report the latest fill and follow up delayed
+   results by original expiry as described below. The wait does not delay the next decision for
+   settlement. A result may first appear on a later ordinary call.
 2. Apply delivered changes before deciding. Check the observed market and
    entry conditions. If the strategy needs a cost comparison, use
    `read_get_deepbook_predict` with the inclusive amount and verify the same
@@ -105,9 +108,28 @@ uncertain delivery. Never roll a choice forward or convert it to a real order.
 
 **Results for either mode.** Report the round, virtual cost and result,
 available balance and remaining loss capacity as applicable.
-Use `session_check_predict_simulation` with that game and expiry for requested
-results, including per-round reports. Give the check interval from `settlementCheck.registryRead`
-when reporting pending status. A missing check gives no new evidence.
+The live session automatically checks unresolved fills after expiry, even
+after game end. Do not schedule another AI wake or poll solely to settle.
+Track each game's fills by original expiry. On ordinary game replies,
+report each new settled result once. Use `game.round` and `game.settled`
+first. The latter shows the greatest settled expiry. An older fill can
+settle while a new fill keeps `pendingCount` unchanged.
+
+Compare `wins` plus `losses` with the distinct settled expiries already
+reported for this game. For missing results, use `read_get_predict_simulation`
+with `gameId` and the original `expiresAt` of each candidate fill. Start
+with previously pending expiries before `nextPendingExpiry`. Skip results
+already reported, fills shown pending in the current snapshot and expiries
+later than `game.settled.expiresAt`. Stop when all results are accounted
+for or candidates run out. Report gaps honestly. Never infer an individual
+outcome from totals, poll pending fills or delay the next entry decision.
+After play stops, use the same stored read for requested results.
+
+Report wins, losses and win rate across settled fills. The confirmed streak stops before the earliest pending fill.
+For an explicit check use `session_check_predict_simulation` with that game
+and expiry. Give the interval from `settlementCheck.registryRead` when
+reporting a fresh pending check. A missing check gives no new evidence.
+`already_settled` returns the stored result only.
 Report unresolved exposure separately from settled
 virtual net. Use `read_get_predict_simulation` for stored totals and
 `game.nextPendingExpiry` to locate outstanding rounds. End only the selected
@@ -173,8 +195,7 @@ Only on an explicit Predict screen request, use `read_get_predict_url`.
 For a virtual game, pass its `gameId` from the current session. Clarify
 which game if necessary. Explain that anyone local with the URL can watch
 until the backend session ends or data is replaced. An abrupt app exit
-can leave access active. Keep reporting and checking settlement in chat
-even if the viewer closes. For the public chart omit `gameId`.
+can leave access active. Closing the viewer leaves session settlement and authorized chat participation unchanged. For the public chart omit `gameId`.
 Open its URL in the Host's right-hand built-in browser and inspect the
 rendered BTC view. A URL alone does not establish display or placement.
 If unsupported or unconfirmed, say so and provide verified status results.

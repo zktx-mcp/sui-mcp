@@ -172,10 +172,19 @@ within u64. Principal is positive and allowed loss cannot exceed it.
 Use the current market's UTC minute expiry with three fractional digits.
 `referenceRaw` and settlement `priceRaw` use billionths of USD per BTC.
 Waiting, entry and settlement checks can call the configured mainnet node.
-Waiting and reading stored results are read-only.
+Waiting and reading stored results are read-only. Independently, the live
+session checks unresolved fills on the configured mainnet node after expiry,
+including the final fill after game end. It groups matching expiries and
+spaces automatic reads at least three seconds apart per session. Retries
+back off to a one-minute interval while unresolved. The wall clock schedules
+checks. Only the original market's recorded price can settle a fill.
+Neither a viewer nor an additional AI call is required.
 
 **Wait replies** carry `mode: virtual`, `gameId`, `afterExpiry` (null if omitted),
-`waitOutcome`, `market` and `userAnswerUse`. The wait lasts up to `timeoutMs`
+`waitOutcome`, `market`, `game` and `userAnswerUse`. Every successful outcome
+includes stored totals and the latest filled `game.round` by expiry, even
+with no qualifying market. The wait returns independently of settlement.
+An unresolved fill may settle after the reply. No result wakes the AI. The wait lasts up to `timeoutMs`
 (1–55000 milliseconds, default 45000). A missing game returns
 `simulation_unavailable`. Host cancellation can prevent delivery of a
 `request_aborted` error. A Host timeout does not establish a tool outcome.
@@ -234,7 +243,8 @@ returns a tool error. Each start creates a distinct game. Keep its ID.
 - `pending` means the matched market lacked a recorded price at that check.
   `settlement_unavailable` means the check could not verify that evidence.
   Both preserve risk. `settled` records the original market price and
-  `already_settled` returns stored results. Only a price above the reference
+  `already_settled` returns stored results, including after automatic
+  settlement. Its null `settlementCheck` supplies no fresh observation. Only a price above the reference
   gives UP. Equality or lower gives DOWN. Until then `outcome`, `payoutRaw`
   and `netRaw` are null. A win credits `estimate.winningPayoutUsdc`, a loss
   credits zero. Net subtracts the virtual cost.
@@ -244,6 +254,21 @@ returns a tool error. Each start creates a distinct game. Keep its ID.
   with the same adjustments, floored at zero. New budgets must fit both
   and the round limit. `pendingCount` counts unresolved fills and
   `nextPendingExpiry` identifies the earliest, or null when none remain.
+  `earliestPending` gives that fill's market, expiry, reference, side,
+  fee-inclusive `costRaw` and conditional `winningPayoutRaw`, or null.
+- Across all game replies, `game.settled` is the settled fill with the
+  greatest expiry, or null. Its side, outcome, payout and net are stored
+  game evidence. Older results arriving late still update totals
+  and may leave both `game.settled` and `pendingCount` unchanged when
+  another fill enters. With `gameId` and `expiresAt`,
+  `read_get_predict_simulation` selects that stored fill in `game.round`
+  without a market check. For delayed result reporting, see **Results for
+  either mode** in the [answer playbook](AGENT_BEHAVIOR.md#question-first).
+  `wins` and `losses` count settled fills. `winRateBps` is wins divided by
+  their sum, rounded to the nearest basis point (ties up), or null before
+  any result. `winStreak` counts consecutive wins in expiry order up to
+  the first unresolved fill. A loss resets it. Later results affect the
+  streak only after the gap closes. Skips and refusals never count.
 
 ## Predict session checks
 

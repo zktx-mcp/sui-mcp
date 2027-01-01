@@ -705,7 +705,25 @@ watch. GET `/api/predict/simulation/<gameId>` reads only that game's
 session-local evidence under the same loopback and data request rules.
 The spectator view has no real-game panel, comparison inputs or game
 controls. Keep movement separate from recorded virtual results.
-Closing the view leaves chat and game lifetimes unchanged.
+Closing the view leaves chat and game lifetimes unchanged. Settlement checks
+belong to the live backend session. Viewing never triggers them.
+
+Keep SIMULATION visible. Center the largest countdown below a phase badge
+that adapts to both viewport dimensions and stays centered at constant size
+across phases. The last five seconds to pricing cutoff may be highlighted
+only while the open window is still confirmed. Separate a market pause
+from a paused view. Use the measured space left by controls and totals for
+the chart. Move the reference dashes, cutoff and expiry behind the fill chip.
+Keep USD prices distinct from virtual USDC. Mark rounded amounts, preserve
+sub-cent signs and make exact values available in details.
+
+Keep a matching chip on its own side of the reference with its cost.
+Separate conditional gross payout, earliest pending fill, aggregate exposure
+and the latest recorded result. Use the session's record and confirmed
+streak. Emphasize a newly observed latest win with returning chips and a
+loss with fragments. Show a combo only for consecutive confirmed wins
+through that expiry. Never replay effects on redraw or recovery. Respect
+reduced motion, retain textual facts and stop effects when hidden.
 
 The public screen keeps personal games locked until the person transfers
 the locally generated challenge into a dedicated Settings card and
