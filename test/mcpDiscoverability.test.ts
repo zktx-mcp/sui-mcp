@@ -146,6 +146,7 @@ const reviewPlan: ActionPlan = {
 async function connectTestClient(
   options: {
     predictUrl?: string;
+    simulation?: Pick<McpServerDeps, "predictHistory" | "marketReadLifetime">;
     activityStore?: ActivityStore;
     workflow?: WalletWorkflow;
     localSettings?: LocalSettingsService;
@@ -169,6 +170,7 @@ async function connectTestClient(
     : new InMemorySessionStore(sessionOptions));
   let scanCounter = 0;
   const server = createMcpServer({
+    ...options.simulation,
     ...(options.predictUrl ? { predictUrl: options.predictUrl } : {}),
     promptSurfaces: ADAPTER_PROMPT_SURFACES,
     sessions,
@@ -442,6 +444,176 @@ function textPayload(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
 }
 
 describe("MCP discoverability", () => {
+  it("keeps virtual fills and delayed settlement inside one MCP session and data generation", async () => {
+    const { sample, market } = predictFixture();
+    let now = 61001n;
+    let host = 61001, advanceDuringRead = 0;
+    let generation = new AbortController();
+    let priceRaw: string | null = null;
+    let lookupId = market.id;
+    let checkedAt = 125000n;
+    const waiting = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    let hold = false;
+    const readService = createTestReadService({ predictSource: () => ({
+      clock: async () => ({ time: now, checkpoint: now }), sample: async () => { host += advanceDuringRead; return sample; }
+    }) });
+    const expiresAt = new Date(120000).toISOString();
+    const { client, server } = await connectTestClient({ readService, simulation: {
+      marketReadLifetime: () => generation.signal,
+      predictHistory: () => ({
+        clock: async () => ({ time: now, checkpoint: now }),
+        async read(expiries) {
+          const stamp = String(checkedAt);
+          if (hold) { waiting.resolve(); await resume.promise; }
+          return [{ kind: "market", marketId: lookupId, expiresAt: expiries[0]!, referenceRaw: String(market.reference),
+            priceRaw, tickSize: "1000", checkpoint: stamp,
+            registryRead: { start: { checkpoint: stamp, ledgerMs: stamp }, endLedgerMs: stamp } }];
+        }
+      })
+    } });
+    const other = await connectTestClient({ readService });
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const response = await client.callTool({ name, arguments: args });
+      expect(response.isError, JSON.stringify(response.content)).not.toBe(true);
+      return (response.structuredContent as { data: { mode: string; result: string; game: { gameId: string } } }).data;
+    };
+    const start = "session_start_predict_simulation", enter = "session_enter_predict_simulation";
+    const check = "session_check_predict_simulation", read = "read_get_predict_simulation";
+    const terms = { principalRaw: "12000000", allowanceRaw: "5000000", roundLimitRaw: "6000000" };
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => host);
+    try {
+      expect((await client.callTool({ name: start, arguments: { ...terms, allowanceRaw: "12000001" } })).isError).toBe(true);
+      const { gameId } = (await call(start, terms)).game;
+      expect((await other.client.callTool({ name: read, arguments: { gameId } })).isError).toBe(true);
+      const target = { gameId, expiresAt };
+      const choice = { ...target, marketId: market.id, referenceRaw: String(market.reference), side: "DOWN", budgetRaw: "5000000" };
+      expect((await call(enter, { ...choice, budgetRaw: "6000001" })).result).toBe("round_limit");
+      expect((await call(enter, { ...choice, budgetRaw: "5000001" })).result).toBe("loss_limit");
+      expect((await call(enter, { ...choice, referenceRaw: "1" })).result).toBe("market_changed");
+      expect((await call(enter, { ...choice, budgetRaw: "1" })).result).toBe("estimate_unavailable");
+      const entries = await Promise.all([call(enter, choice), call(enter, choice)]);
+      expect(entries.map(r => r.result).sort()).toEqual(["already_filled", "filled"]);
+      expect((await call(enter, { ...choice, side: "UP" }))).toMatchObject({ mode: "virtual", result: "choice_conflict",
+        game: { outstandingRiskRaw: "4995850", availableRaw: "7004150", capacityRaw: "4150", round: { side: "DOWN" } } });
+      const overlap = (await call(start, { ...terms, allowanceRaw: "11000000" })).game;
+      const first = { ...choice, gameId: overlap.gameId };
+      expect((await call(enter, first)).result).toBe("filled");
+      const earlier = { ...market };
+      market.id = "0x" + "d".repeat(64);
+      market.opens += 60000n;
+      market.expires += 60000n;
+      host = 121000;
+      now = 121000n;
+      const next = { ...choice, marketId: market.id, expiresAt: new Date(180000).toISOString(), budgetRaw: "6000000" };
+      expect(await call(enter, { ...next, gameId: overlap.gameId })).toMatchObject({ result: "filled",
+        game: { pendingCount: 2, outstandingRiskRaw: "10994500", capacityRaw: "5500", availableRaw: "1005500" } });
+      expect(await call(check, target)).toMatchObject({ result: "pending",
+        settlementCheck: { marketId: earlier.id, expiresAt, priceRaw: null, checkpoint: "125000",
+          registryRead: { start: { ledgerMs: "125000", checkpoint: "125000" }, endLedgerMs: "125000" } },
+        game: { round: { observation: { endCheckpoint: "61001" }, settlement: null } } });
+      checkedAt++;
+      priceRaw = String(market.reference);
+      expect(await call(check, target)).toMatchObject({ result: "settled", game: { confirmedNetRaw: "4134150",
+        availableRaw: "16134150", capacityRaw: "9134150", outstandingRiskRaw: "0", round: { outcome: "DOWN", payoutRaw: "9130000" } } });
+      expect((await call(check, target)).result).toBe("already_settled");
+      host = 125001;
+      // Even a new game cannot enter the old market after its result was observed.
+      const selected = { ...market };
+      Object.assign(market, earlier);
+      now = 61001n;
+      const fresh = (await call(start, terms)).game;
+      expect(await call(enter, { ...choice, gameId: fresh.gameId })).toMatchObject({
+        result: "entry_unavailable", game: { pendingCount: 0, round: null, outstandingRiskRaw: "0" }
+      });
+      Object.assign(market, selected);
+      host = 126000;
+      now = 126000n;
+      const second = (await call(start, terms)).game;
+      // At 0.545 per unit, 10.97 units cost 5.97865 plus the 0.02 order fee.
+      expect(await call(enter, next)).toMatchObject({ result: "filled", game: {
+        outstandingRiskRaw: "5998650", capacityRaw: "3135500", availableRaw: "10135500" } });
+      // An independently verified result can arrive behind a later entry.
+      expect(await call(check, { gameId: overlap.gameId, expiresAt })).toMatchObject({ result: "settled",
+        game: { pendingCount: 1, outstandingRiskRaw: "5998650", confirmedNetRaw: "4134150" } });
+      const newer = (await call(start, { ...terms, allowanceRaw: "11000000" })).game;
+      expect((await call(enter, { ...next, gameId: newer.gameId })).result).toBe("filled");
+      Object.assign(market, earlier);
+      now = 61001n;
+      expect(await call(enter, { ...choice, gameId: newer.gameId })).toMatchObject({ result: "entry_unavailable",
+        game: { round: null, pendingCount: 1, outstandingRiskRaw: "5998650" } });
+      Object.assign(market, selected);
+      expect((await call("session_end_predict_simulation", { gameId })).game).toMatchObject({ status: "ended", pendingCount: 1 });
+      expect((await call(enter, { ...next, expiresAt: new Date(240000).toISOString() })).result).toBe("game_ended");
+      // An early host clock cannot reopen a closed ledger window.
+      now = 165000n;
+      expect((await call(enter, { ...next, gameId: second.gameId, budgetRaw: "5000000" })).result).toBe("entry_closed");
+      expect((await call(read, { gameId: second.gameId })).game).toMatchObject({ outstandingRiskRaw: "0", round: null });
+      // Provider still open. The read crosses the last admissible millisecond
+      // (180000 expiry less 15000 no-trade window and 800 pricing delay).
+      now = 126000n;
+      host = 164199;
+      advanceDuringRead = 1;
+      expect(await call(enter, { ...next, gameId: second.gameId, budgetRaw: "5000000" })).toMatchObject({
+        result: "entry_unavailable", game: { pendingCount: 0, outstandingRiskRaw: "0", round: null }
+      });
+      advanceDuringRead = 0;
+      host = 185000;
+      const late = { gameId, expiresAt: next.expiresAt };
+      checkedAt = 185000n;
+      expect(await call(check, late)).toMatchObject({ result: "settlement_unavailable", settlementCheck: null });
+      lookupId = market.id;
+      priceRaw = null;
+      expect(await call(check, late)).toMatchObject({ result: "pending", settlementCheck: { checkpoint: "185000" } });
+      const otherLate = { ...late, gameId: overlap.gameId };
+      expect((await call(check, otherLate)).result).toBe("pending");
+      checkedAt++;
+      priceRaw = String(market.reference + 1n);
+      const results = await Promise.all([call(check, late), call(check, late)]);
+      expect(results.map(r => r.result).sort()).toEqual(["already_settled", "settled"]);
+      expect(await call(read, late)).toMatchObject({ game: { status: "ended", pendingCount: 0, outstandingRiskRaw: "0",
+        confirmedNetRaw: "-1864500", capacityRaw: "3135500", availableRaw: "10135500",
+        round: { outcome: "UP", payoutRaw: "0", netRaw: "-5998650" } } });
+      host = 245001;
+      checkedAt = 245000n;
+      priceRaw = null;
+      expect((await call(check, otherLate)).result).toBe("pending");
+      checkedAt++;
+      priceRaw = String(market.reference + 1n);
+      expect((await call(check, { ...late, gameId: newer.gameId })).result).toBe("settled");
+      now = 186000n;
+      market.id = "0x" + "e".repeat(64);
+      market.opens += 60000n;
+      market.expires += 60000n;
+      const third = { ...choice, marketId: market.id, expiresAt: new Date(240000).toISOString() };
+      for (const game of [overlap, newer]) {
+        expect((await call(enter, { ...third, gameId: game.gameId })).result).toBe("entry_unavailable");
+      }
+      // A fresh session has no prior observation to expose the lagging provider.
+      const independent = await other.client.callTool({ name: start, arguments: terms });
+      const isolated = (independent.structuredContent as { data: { game: { gameId: string } } }).data.game;
+      expect((await other.client.callTool({ name: enter, arguments: { ...third, gameId: isolated.gameId } }))
+        .structuredContent).toMatchObject({ data: { result: "entry_unavailable", game: { round: null } } });
+      // Let a valid late result return only after invalidating its original generation.
+      checkedAt++;
+      hold = true;
+      const checking = client.callTool({ name: check, arguments: otherLate });
+      await waiting.promise;
+      generation.abort();
+      generation = new AbortController();
+      resume.resolve();
+      expect((await checking).isError).toBe(true);
+      expect((await client.callTool({ name: read, arguments: otherLate })).isError).toBe(true);
+      expect((await client.callTool({ name: read, arguments: { gameId } })).isError).toBe(true);
+      const replacement = (await call(start, terms)).game;
+      expect((await call(enter, { ...third, gameId: replacement.gameId })).result).toBe("entry_unavailable");
+      now = 245001n;
+      Object.assign(market, { id: "0x" + "f".repeat(64), opens: 240000n, expires: 300000n });
+      host = 284199;
+      expect((await call(enter, { ...choice, marketId: market.id, expiresAt: new Date(300000).toISOString(),
+        gameId: replacement.gameId })).result).toBe("filled");
+    } finally { clock.mockRestore(); await other.server.close(); await server.close(); }
+  });
+
   it("shares one wallet-free Predict observation with the fixed local read route", async () => {
     const { sample, market, gates, latest } = predictFixture();
     let now = 61_001n;
@@ -596,7 +768,7 @@ describe("MCP discoverability", () => {
     try {
       expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
       expect(client.getInstructions()).toContain("mainnet-only");
-      expect(client.getInstructions()).toContain("Confirmed game/round USDC net: read_list_predict_rounds");
+      expect(client.getInstructions()).toMatch(/Real games only: .*session_check_predict_rounds.*Confirmed game\/round USDC net: read_list_predict_rounds/);
       expect(client.getInstructions()).toContain("general P&L");
       expect(client.getInstructions()).toContain("For pair charts use poolName alone. Use poolId only for a user-specified ID.");
       const chart = (await client.listTools()).tools.find(tool => tool.name === "ui_open_chart");
@@ -671,15 +843,19 @@ describe("MCP discoverability", () => {
         const text = firstContent && "text" in firstContent ? firstContent.text : "";
         expect(text.length).toBeGreaterThan(0);
         if (expectedResource.uri === "suimcp://docs/mcp-tools") {
+          expect(text).toMatch(/session_enter_predict_simulation[\s\S]*Only `filled` creates a position/);
           const status = text.slice(text.indexOf("`statusCategory` is the one current decision"));
           expect(status).toMatch(/closed Predict strategy\s+proposal[\s\S]*?Never request a replacement\.\s+A direct order requires a separate user request/);
         }
         if (expectedResource.uri === "suimcp://docs/agent-behavior") {
+          expect(text).toMatch(/session_start_predict_simulation[\s\S]*session_check_predict_simulation[\s\S]*session_end_predict_simulation/);
           expect(text).toMatch(/at each BTC market opening[\s\S]*current\.opensAt[\s\S]*saved recurrence targets those openings/);
           expect(text).toMatch(/each wake inspect the exact automation by ID[\s\S]*If any is uncertain, suspend decisions/);
           expect(text).toMatch(/session_check_predict_strategy[\s\S]*strategyReason[\s\S]*Stop the exact heartbeat separately/);
           const answer = text.split("\n").find(line => line.includes("How much profit did I make?"));
-          expect(answer).toMatch(/selected Predict game.*read_list_predict_rounds.*confirmed USDC net/i);
+          expect(answer).toMatch(/virtual game, use `read_get_predict_simulation`.*settled virtual USDC net/i);
+          expect(answer).toMatch(/selected Predict game with real orders.*read_list_predict_rounds.*confirmed USDC net/i);
+          expect(text).toMatch(/For a real game change,.*\n`predictPreparation` proposal to Settings/);
           expect(answer).toMatch(/general profit.*not Sui MCP surfaces/i);
         }
       }

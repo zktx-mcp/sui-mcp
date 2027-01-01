@@ -86,6 +86,11 @@ PRAGMA foreign_keys=ON;
 
 A joining client authenticates the existing owner using the profile identity and format. New owners inspect the committed SQLite catalog before acquiring the profile lease. Inspection keeps its working data in process memory. New directories receive a fully initialized database before the runtime creates a control credential.
 
+Virtual Predict games use a private in-memory SQLite database per backend
+MCP session. Game terms,
+lifecycle, virtual fills and settlement evidence belong to individual games. Closing the transport, replacing local data or
+stopping the backend discards it. It never enters the profile or backups.
+
 Writes use SQLite's normal file-backed engine. On first startup the runtime publishes a newly initialized database in an empty profile directory. An existing empty database file causes startup to stop. An existing file is checked read-only before opening for writes: its table, column, constraint, index and trigger definitions must match the current schema. The schema names its own format in the constraint on `settings_control.data_format`, so a database whose stored JSON has another meaning is refused even when its tables are otherwise the same. The identifier changes whenever a stored field, or the meaning of a stored JSON value, changes. The runtime does not migrate, repair or silently reset another format.
 
 On a first installation, the runtime creates the default data directory and database automatically; `SUI_MCP_DATA_DIR` is optional. An incompatible existing database remains untouched. Follow [Database format mismatch](MCP_SETUP.md#database-format-mismatch) to preserve it or explicitly choose a fresh start. Product reset during normal operation is a separate confirmed Settings action.

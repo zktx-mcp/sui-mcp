@@ -15,7 +15,7 @@ Use the running server's `read_get_server_status` result and check `implementedT
 | Sui mainnet state reads | Current | Use read tools for supported balances, DeepBook pools, token registry metadata, mid-price snapshots, orderbook context, raw-quantity quotes, and DeepBook account inventory. |
 | DeepBook USDC candle-history reads | Current pool-bound DeepBook candle evidence | `read_get_deepbook_usdc_price_history` reads pool-bound DeepBook USDC candles for the requested UTC interval. `read_get_deepbook_usdc_price_at_time` selects the candle for or nearest to one target UTC time and identifies `matchedCandle.close` as the representative price. Sui MCP calculates both from finalized mainnet fills for the identified pool. They do not establish a live quote, USD value, route choice, P&L, tax, transaction-building input, signing readiness, or user-account history. |
 | Account, Receipt and DeepBook USDC cards | Internal read-only MCP Apps | Use `ui_open_account`, `ui_open_receipt`, or `ui_open_chart` for an interactive read card. They display server-read facts and do not sign, submit transactions, rank routes, compute fiat USD value, P&L, tax or cost basis. |
-| DeepBook Predict | Checkout with Predict tools | Read a BTC market without a wallet. Personal viewing requires Settings confirmation. Separate stored game reports from explicit checks that record market observations, skips or payment evidence. |
+| DeepBook Predict | Checkout with Predict tools | Read a BTC market without a wallet. Personal viewing requires Settings confirmation. Use the simulation tools for virtual games. Separate stored real game reports from explicit checks that record market observations, skips or payment evidence. |
 | DeepBook swap review sessions | Internal Review card and backend WalletConnect | Account-bound review independently verifies stored material, digest, ownership, policy, human-readable facts, simulation and PTB evidence. An explicit app-only action requests wallet approval. The backend needs a verified wallet signature for submission. Ordinary MCP responses are facts, never signing authority or bytes. |
 | External proposal review sessions | Non-signable review in the current release | `action_create_proposal_review` can create an internal Review card from a structured external payment or Sui action proposal. Treat the proposal as untrusted display and review context only. It does not build, verify, simulate, sign, or execute transaction material. |
 | Wallet signing | User-approved WalletConnect request | The backend validates returned bytes and signer against the admitted review and submits once. The card and model never receive bytes or signatures. |
@@ -62,9 +62,32 @@ market cash for a budget. Never infer a winner from spot. Compare only the user'
 USDC budget and describe conditional payouts separately from costs.
 Do not suggest a side or claim admission, payment, personal history or odds.
 
+For an ambiguous game request, clarify simulation or real trading before
+acting. For simulation only, confirm virtual principal, allowed principal
+loss and the per-round maximum. Use `session_start_predict_simulation`
+with those explicit amounts in millionths of USDC. Explain that the MCP
+session can end before chat, losing even pending results. Keep the game ID.
+No wallet, Settings, Review, scheduler or project files are needed.
+
+Read `read_get_deepbook_predict` and confirm the person's side and inclusive
+budget. Pass the selected `current.marketId`, `current.expiresAt` and
+`current.referencePriceUsd.raw` as `marketId`, `expiresAt` and `referenceRaw`
+to `session_enter_predict_simulation` with `gameId`, `side` and `budgetRaw`.
+Report the actual virtual cost from the new fill. Never turn a refusal into
+a later round, a real order or a second choice for a filled round.
+
+Use `session_check_predict_simulation` with that game and expiry to update
+settlement on request. Give the check interval from `settlementCheck.registryRead`
+when reporting pending status. A missing check gives no new evidence.
+Report unresolved exposure separately from settled
+virtual net. Use `read_get_predict_simulation` for stored totals and
+`game.nextPendingExpiry` to locate outstanding rounds. End only the selected
+game with `session_end_predict_simulation`. Pending results can still be
+checked on the same connection. Label every performance figure virtual.
+
 For personal Predict balances use `read_get_predict_funds` with the connected wallet's saved read address. Starting, resuming or updating a budget also requires that address for its mainnet exposure check. Report wallet USDC, SUI gas and available Predict USDC separately. A wallet total of zero can mean the inventory confirmed the coin was absent. Report a null wallet total as unavailable. Name the market and record coverage when describing escrow, parked funds or positions. An unexpired session grant also depends on current registry authorization.
 
-Before confirming a budget or funding, show the available Predict USDC, Sessions app authorization, unexpired grants and covered queue records. State which observations were unavailable. For a game budget, identify the preparation, starting principal and allowed loss in USDC. Ask how much USDC to retain in the account at placement, including explicit zero. Explain that other activity can spend the same funds. “Allow a loss of 30” and “leave 30” give different settings. Resolve ambiguity before opening Settings with `predictPreparation`. Confirming a budget moves no funds. Read committed values with `read_list_predict_preparations`. Ending the game preserves the last setting for historical inquiry. For a new account, distinguish creation alone from creation with an initial deposit. Ask which the person wants if unclear. The combined action uses one transaction. Each funding transaction, including a deposit to an existing account or a withdrawal, requires a Review selection and wallet approval.
+Before confirming a real game budget or funding, show the available Predict USDC, Sessions app authorization, unexpired grants and covered queue records. State which observations were unavailable. For a game budget, identify the preparation, starting principal and allowed loss in USDC. Ask how much USDC to retain in the account at placement, including explicit zero. Explain that other activity can spend the same funds. “Allow a loss of 30” and “leave 30” give different settings. Resolve ambiguity before opening Settings with `predictPreparation`. Confirming a budget moves no funds. Read committed values with `read_list_predict_preparations`. Ending the game preserves the last setting for historical inquiry. For a new account, distinguish creation alone from creation with an initial deposit. Ask which the person wants if unclear. The combined action uses one transaction. Each funding transaction, including a deposit to an existing account or a withdrawal, requires a Review selection and wallet approval.
 
 For recurring Predict proposals, first confirm the person's rules and the
 decisions delegated to the AI separately. Clarify spending caps, the winning
@@ -92,7 +115,7 @@ Read each source in `orderCheck` for the current check and `request.predictOrder
 
 Distinguish submission, execution, enqueue, fill, market outcome, refund and payment. Give observed coverage and retained fees. Confirm payment only from a non-null `payoutRaw` on the order itself, including zero. An amount in a skipped event cannot establish payment. Confirm a win only after a fill. Report parked amounts and missing payment separately. Compare observed balances separately from attributable flows. Keep live charts in the right-hand browser and give recorded results in chat.
 
-For a game change, read the current game and revision. Send the exact
+For a real game change, read the current game and revision. Send the exact
 `predictPreparation` proposal to Settings. A stopped game needs explicit
 resume. An ended game cannot resume. Confirm the saved state before
 reporting success. Disconnecting, closing a screen, losing an app frame
@@ -100,7 +123,7 @@ and ending a conversation are distinct events. Never infer a live
 conversation from a running server or claim termination from view
 teardown. Do not start or repeat an order on return.
 
-Use `read_list_predict_rounds` for a saved game report without updating market or payment records. On request, including authorized recurring reports,
+For real games only, use `read_list_predict_rounds` for a saved game report without updating market or payment records. On request, including authorized recurring reports,
 use `session_check_predict_rounds` to check and record the selected market page. It does not check payment.
 Report coverage, missing evidence, attempts on both sides, verified
 receipts, costs, outstanding risk, confirmed game and round net, remaining
@@ -683,7 +706,7 @@ Do not silently turn vague words into amounts.
 | "Let's buy Bitcoin too." | Say this toolkit only exposes Sui mainnet surfaces. |
 | "Am I connected? / Am I logged in?" | Read `session_get_interaction_status.connection` with `walletAvailability`. When unavailable, report that connection state cannot be confirmed. The stored active account is not proof of a connection or login. Do not say the user is connected to DeepBook or signed in. |
 | "Show my balances over time." | Held-balance history and general P&L are unavailable. Use `read_get_account_asset_timeline` only for stored raw net-flow bars over a UTC range; if `balanceStatus` is `unavailable_no_balance_anchor`, say held balances are unavailable. `read_summarize_wallet_assets` returns a current snapshot at `fetchedAt`. |
-| "How much profit did I make?" | For a selected Predict game, use `read_list_predict_rounds` to report the confirmed USDC net for that game and its rounds. General profit, tax, performance, and cost-basis calculations are not Sui MCP surfaces. For wallet questions, offer raw activity, balance snapshots or quote evidence. Do not provide a profit formula or hypothetical profit example. |
+| "How much profit did I make?" | For a virtual game, use `read_get_predict_simulation` and label `game.confirmedNetRaw` as settled virtual USDC net in millionths. For a selected Predict game with real orders, use `read_list_predict_rounds` to report the confirmed USDC net for that game and its rounds. General profit, tax, performance, and cost-basis calculations are not Sui MCP surfaces. For wallet questions, offer raw activity, balance snapshots or quote evidence. Do not provide a profit formula or hypothetical profit example. |
 | "Can you calculate my profit if I bought 10 SUI for 10 USDC?" | An assumed acquisition price does not change the boundary. Hypothetical profit and accounting calculations are unsupported. Do not provide a formula, worked example, tax treatment or performance result. |
 | "Did my swap go through?" | If the swap was signed through a Sui MCP review session, use `session_get_review_status` or `session_wait_execution_result`: a `completed` request with `executionResult.chainReceipt` has a server-verified chain result. Read `executionResult.status` for `success` or `failure`; a failed request without that result is not chain failure. `requestProgress: "settlement_pending"` means the approval request or the last result check has ended but its local record is not saved yet: it is not an open approval, chain work or a result, and it does not say whether the wallet answered or received the request; say so, and check status again later. Report the request's `reason` as its original cause and `lastObservation` as the latest saved node answer; they are separate facts. Offer Sui Explorer for the digest. For transactions signed outside a review session, use `read_inspect_sui_transaction` with the user-provided digest instead; do not claim receipt evidence the session does not hold. |
 | "Show my transaction history." | Use `read_scan_sui_account_activity` only as a user-requested bounded scan. Explain the limit, continuation cursor, and `windowComplete` result. Do not call it complete wallet history. |

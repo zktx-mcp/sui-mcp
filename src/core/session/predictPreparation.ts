@@ -12,6 +12,11 @@ const rules = limits.extend({
     slippageBps: z.int().min(0).max(9999).nullable().describe("Null only when the person explicitly delegates payout tolerance.")
   }).nullable()
 }).optional();
+export function validPredictPrincipal({ principalRaw, allowanceRaw }: { principalRaw: string; allowanceRaw: string }) {
+  return /^\d+$/.test(principalRaw) && /^\d+$/.test(allowanceRaw) &&
+    BigInt(principalRaw) > 0n && BigInt(allowanceRaw) <= BigInt(principalRaw);
+}
+
 const preparation = z.strictObject({
   preparationId: z.uuid(),
   account: canonicalAddress,
@@ -23,7 +28,7 @@ const preparation = z.strictObject({
   revision: z.int().positive().safe(),
   status: z.enum(["open", "stopped", "ended"]),
   updatedAt: z.iso.datetime()
-}).refine(record => /^\d+$/.test(record.principalRaw) && /^\d+$/.test(record.allowanceRaw) && BigInt(record.principalRaw) > 0n && BigInt(record.allowanceRaw) <= BigInt(record.principalRaw),
+}).refine(validPredictPrincipal,
   "Allowed loss must be within the selected starting principal.");
 export const predictPreparationSchema = preparation.safeExtend({ rules });
 export type PredictPreparation = z.infer<typeof predictPreparationSchema>;
@@ -36,9 +41,18 @@ export function orderPreparation({ rules, ...game }: PredictPreparation): OrderP
   return rules ? { ...game, rules: { orderLimitRaw: rules.orderLimitRaw, roundLimitRaw: rules.roundLimitRaw } } : game;
 }
 
+export function lossCapacity(allowanceRaw: string, confirmedNet: bigint, outstandingRisk: bigint) {
+  const remaining = BigInt(allowanceRaw) + confirmedNet - outstandingRisk;
+  return remaining > 0n ? remaining : 0n;
+}
+
+export function withinRoundLimit(roundLimitRaw: string | null | undefined, budget: bigint, priorSpend = 0n) {
+  return roundLimitRaw == null || priorSpend + budget <= BigInt(roundLimitRaw);
+}
+
 export function withinOrderLimits({ rules }: OrderPreparation, budget: bigint, priorSpend = 0n) {
   return budget > 0n && (rules?.orderLimitRaw == null || budget <= BigInt(rules.orderLimitRaw)) &&
-    (rules?.roundLimitRaw == null || priorSpend + budget <= BigInt(rules.roundLimitRaw));
+    withinRoundLimit(rules?.roundLimitRaw, budget, priorSpend);
 }
 
 export const predictPreparationChangeSchema = z.discriminatedUnion("kind", [

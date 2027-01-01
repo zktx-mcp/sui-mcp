@@ -159,7 +159,9 @@ Use conservative protocol labels and limitations.
 Do not infer position inventory, P&L, supported-protocol list, or signing readiness.
 
 `How much profit did I make?`
-For a selected Predict game where supported, report only the confirmed USDC net for that game and its rounds from `read_list_predict_rounds`. Distinguish parked funds, outstanding risk and SUI gas.
+If the person means a Predict game, clarify which game and whether it is virtual or real when unclear.
+For a virtual Predict game, use `read_get_predict_simulation`. Report `game.confirmedNetRaw` as settled virtual USDC net in millionths. Report `game.outstandingRiskRaw` separately as pending exposure in the same units. Never combine virtual net with real results or present it as payment.
+For a selected real Predict game where supported, report only the confirmed USDC net for that game and its rounds from `read_list_predict_rounds`. Distinguish parked funds, outstanding risk and SUI gas.
 For general wallet profit, explain the limitation and offer raw activity, balance snapshots or quote evidence. Do not calculate tax, performance, cost basis or hypothetical profit.
 
 `Can you calculate my profit if I bought 10 SUI for 10 USDC?`

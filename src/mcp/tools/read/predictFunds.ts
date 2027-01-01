@@ -74,7 +74,7 @@ export function registerPredictFundsTools(server: McpServer, deps: Pick<McpServe
   for (const check of [false,true]) {
     registerSuiMcpTool(server,check ? TOOL_NAMES.sessionCheckPredictRounds : TOOL_NAMES.readListPredictRounds,{
       title:check ? "Check Predict round history" : "Read saved Predict rounds",
-      description:check ? "Checks up to ten BTC minute slots for a local game on explicit request. Saves market evidence without checking payment or placing orders."
+      description:check ? "Checks up to ten BTC minute slots for a real game on explicit request. Saves market evidence without checking payment or placing orders."
         : "Reads saved rounds for the connected account or historicalAccount. The before cursor selects older rounds.",
       inputSchema:roundInput.extend({historicalAccount:z.string().regex(/^0x[0-9a-f]{64}$/).optional()})
         .refine(v => !check || !v.historicalAccount,"Checking requires the connected account."),

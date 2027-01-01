@@ -466,6 +466,14 @@ open Predict in the app's right-hand built-in browser. The browser must be
 able to reach the same computer's local Sui MCP port. No extra installation
 or wallet is needed. If the app cannot display the page, status still works.
 
+For a wallet-free simulation, check for `session_start_predict_simulation`.
+In ordinary chat, specify virtual USDC principal, allowed loss and maximum
+per round. Ask for the current market, choose UP or DOWN and a total budget,
+then ask for that round's settlement, virtual balance and game end. No user
+project folder is needed. Keep the same MCP connection throughout. A backend
+restart or reconnection loses the game even if the chat remains open.
+See [Virtual Predict games](MCP_TOOLS.md#virtual-predict-games).
+
 While visible, the chart follows public Pyth BTC/USD observations from
 DeepBook’s PropBook events on the configured Sui mainnet gRPC endpoint.
 Open views share the event subscription. The chart shows the most recent
@@ -504,6 +512,8 @@ available. Choose **Retry prices** after a connection failure.
 Reopen the view after changing the server port.
 
 ### Show my games
+
+This screen is for real games only. Virtual games stay in chat.
 
 Use the existing WalletConnect connection and its saved Sui read address.
 Choose **Show my games** on the Predict screen. Copy the **chat request**
@@ -680,7 +690,7 @@ keeps its result:
 - check or restart the wallet connection service;
 - select a custom Sui network address or return to a built-in default.
 
-For the Predict checkout, backups also include game revisions, strategy text, decisions and order records. Protect the file as private data. Replacement can erase unresolved local exposure records. Imported games are history only. Viewing permissions and live strategy bindings do not transfer.
+For the Predict checkout, backups exclude virtual games and include real game revisions, strategy text, decisions and order records. Protect the file as private data. Replacement can erase unresolved local exposure records. Imported games are history only. Viewing permissions and live strategy bindings do not transfer.
 
 Backups include chain-qualified address history, reviews, transaction and activity
 records, requested wallet networks and Sui endpoint settings. They do not contain

@@ -47,7 +47,7 @@ These tools do not submit transactions or request wallet approval. Reads can sti
 | `read_get_deepbook_mid_price` | Implemented | Returns a DeepBook pool mid price snapshot from pinned SDK simulation reads. |
 | `read_get_predict_funds` | Implemented | Reads the connected mainnet wallet's USDC and SUI, canonical Predict wrapper, available USDC, grants and scoped queue records. |
 | `read_list_predict_preparations` | Implemented | Reads confirmed budgets for the connected wallet. Specify a preparation ID to select one game, or `historicalAccount` for historical inquiry. |
-| `read_list_predict_rounds` | Implemented | Reads a saved game report with BTC rounds and attributed orders. |
+| `read_list_predict_rounds` | Implemented | Reads a saved real game report with BTC rounds and attributed orders. |
 | `read_get_deepbook_predict` | Implemented | Observes the one-minute BTC/USD market and preceding round without a wallet. |
 | `read_get_predict_url` | Implemented | Returns the local address of the read-only Predict view. |
 | `read_get_deepbook_usdc_price_history` | Implemented | Returns pool-bound DeepBook USDC candle evidence for a requested UTC interval. |
@@ -135,12 +135,82 @@ An invalid amount fails input validation. No account or authorization is used.
 `read_get_predict_url` takes no arguments. Its `url` points to the shared
 loopback server's `/predict` page. `display` explains the Host handoff.
 This returns neither a card nor confirmation that the page opened.
-The public market works without a wallet. For saved games, open Settings
+The public market works without a wallet. For saved real games, open Settings
 with `{"predictView":true}`. Only the person transfers the challenge from
 their own Predict screen directly to that card. The browser holds its
 own verifier. Keep both values out of chat and tool arguments supplied by
 the model. The viewing decision applies only to that screen and account
 until the stated deadline or loss of eligibility.
+
+## Virtual Predict games
+
+These tools simulate one-minute BTC/USD rounds with virtual USDC. They require
+no wallet, account, project folder, schedule or browser. The backend keeps
+each game in its originating MCP session only. Another app or connection
+cannot recover it. Reconnection, backend shutdown (including when the app
+hosting the backend exits) or local data replacement loses all results,
+including pending rounds, even if chat stays open. Backups exclude simulations.
+
+| Tool | Input and effect |
+| --- | --- |
+| `session_start_predict_simulation` | Creates a new game with explicit `principalRaw`, `allowanceRaw` (allowed principal loss) and `roundLimitRaw` (maximum inclusive budget per round). Returns `game.gameId`. |
+| `session_enter_predict_simulation` | Takes `gameId`, `marketId`, `expiresAt`, `referenceRaw`, `side` (`UP` or `DOWN`) and positive `budgetRaw`. Reads the selected market again and can record one virtual fill. |
+| `session_check_predict_simulation` | Takes `gameId` and `expiresAt`. Checks the original filled round on mainnet and records settlement once. |
+| `read_get_predict_simulation` | Reads local game totals by `gameId`. Optional `expiresAt` selects an exact round. Otherwise returns the latest filled round. |
+| `session_end_predict_simulation` | Takes `gameId` and permanently closes entry. Reads and settlement checks remain available in the same session. |
+
+Amount inputs are unsigned integer strings in millionths of virtual USDC
+within u64. Principal is positive and allowed loss cannot exceed it.
+Use the current market's UTC minute expiry with three fractional digits.
+`referenceRaw` and settlement `priceRaw` use billionths of USD per BTC.
+Only entry and settlement checks can call the configured mainnet node.
+Only the stored read is read-only.
+
+Successful replies carry `mode: virtual`, `result`, optional detail in
+`reason`, `game` and `userAnswerUse`. A missing or inaccessible game
+returns a tool error. Each start creates a distinct game. Keep its ID.
+`started`, `read` and `ended` describe local operations.
+`game.status` is `open` or `ended`. A missing requested fill gives
+`round_missing`. A null `game.round` contains no position.
+
+- Only `filled` creates a position. The same choice gives `already_filled`.
+  A different choice for that expiry gives `choice_conflict` and shows the
+  existing fill. Neither changes exposure. `game_ended`, `round_limit`,
+  `insufficient_funds` and `loss_limit` reject new participation.
+- `market_unavailable`, `market_changed`, `entry_closed`, `entry_unavailable` and
+  `estimate_unavailable` create no fill. Check `reason` for observed
+  restrictions. The ledger must show an open window. Immediately before
+  recording a fill, the backend also rejects an expired round or a local
+  time plus pricing delay at or beyond the pricing cutoff with
+  `entry_unavailable`. This applies even in a fresh session. Keep the backend
+  clock synchronized. A fast clock can reject early, and a slow clock with
+  a lagging provider can miss a late decision.
+  No choice moves to a successor market. A refusal leaves
+  an unfilled round open to a new eligible decision.
+- `game.round` retains the choice, mainnet `source`, ledger `observation`,
+  `entry` conditions and selected `estimate` from the decision. The virtual
+  cost is `estimate.estimatedCostUsdc` including the order fee once. Unspent
+  budget remains available. The model omits queue execution, own market
+  impact and gas. It creates no real order, approval or payment.
+- `settlementCheck` is the verified mainnet market read for this call on
+  `pending` or `settled`. Its interval runs from `registryRead.start`
+  (checkpoint and ledgerMs) to `checkpoint` and `registryRead.endLedgerMs`
+  in Unix milliseconds. Entry time belongs to `game.round.observation`.
+  A null check supplies no new evidence. Stored settlement remains in
+  `game.round.settlement`.
+- `pending` means the matched market lacked a recorded price at that check.
+  `settlement_unavailable` means the check could not verify that evidence.
+  Both preserve risk. `settled` records the original market price and
+  `already_settled` returns stored results. Only a price above the reference
+  gives UP. Equality or lower gives DOWN. Until then `outcome`, `payoutRaw`
+  and `netRaw` are null. A win credits `estimate.winningPayoutUsdc`, a loss
+  credits zero. Net subtracts the virtual cost.
+- Game totals span all fills. `confirmedNetRaw` sums settled net.
+  `outstandingRiskRaw` sums pending costs. `availableRaw` is principal
+  plus confirmed net less risk. `capacityRaw` starts from allowed loss
+  with the same adjustments, floored at zero. New budgets must fit both
+  and the round limit. `pendingCount` counts unresolved fills and
+  `nextPendingExpiry` identifies the earliest, or null when none remain.
 
 ## Predict session checks
 
@@ -1069,9 +1139,14 @@ review-time simulation evidence for the stored unsigned transaction. It reports
 `provider`, `checksEnabled`, `success`, raw Sui gas costs in `gasCostSummary`,
 `balanceChanges` and `objectChanges`. These changes are simulated.
 The summary excludes transaction bytes, signatures and the internal digest.
-It is not wallet handoff or signing data. It establishes neither signing readiness
-nor execution readiness. A successful simulation proves no wallet approval,
-signature, submission or onchain result.
+It is not wallet handoff or signing data. The summary does not establish
+signing readiness or execution readiness. Even when `success` is true, the
+simulation does not prove wallet approval, signature, submission or an
+onchain result.
+
+For [virtual Predict games](#virtual-predict-games), use `game.round.estimate`
+for the virtual fill and `game.round.settlement` for stored settlement evidence.
+These games do not create an unsigned transaction or a transaction review.
 
 When all required stages, contract assembly and any required diagram
 production succeed, account-bound review returns

@@ -8,7 +8,7 @@ import { canCheckOrderResult, lookupFailureSchema, receiptObservationSchema, REQ
 import type { WalletWorkflow } from "./walletWorkflow.js";
 import { readStoredTransactionRequest, storedRequestWork } from "./sqliteTransactionRequest.js";
 import type Database from "better-sqlite3";
-import { orderPreparation, withinOrderLimits, predictPreparationSchema, type PredictPreparation, type PredictPreparationTarget } from "./predictPreparation.js";
+import { validPredictPrincipal, lossCapacity, orderPreparation, withinOrderLimits, predictPreparationSchema, type PredictPreparation, type PredictPreparationTarget } from "./predictPreparation.js";
 import { SettingsConflict } from "./settingsOperation.js";
 
 export type GameWork = Pick<WalletWorkflow,"requestWork"|"requestWorkTime">;
@@ -99,8 +99,8 @@ export class SqlitePredictPreparations {
 
   capacity(p: PredictPreparation) {
     const totals = this.totals(p.preparationId);
-    const available = BigInt(p.allowanceRaw) + BigInt(totals.confirmedNetRaw) - BigInt(totals.outstandingRiskRaw);
-    return { ...totals, capacityRaw: String(available > 0n ? available : 0n) };
+    const available = lossCapacity(p.allowanceRaw, BigInt(totals.confirmedNetRaw), BigInt(totals.outstandingRiskRaw));
+    return { ...totals, capacityRaw: String(available) };
   }
 
   ledger(p: PredictPreparation, offset = 0, wallet?: GameWork, at = wallet?.requestWorkTime() ?? new Date()) {
@@ -153,8 +153,9 @@ export class SqlitePredictPreparations {
       const { imported: _, ...prior } = row;
       previous = prior;
     }
-    if ("allowanceRaw" in change && (BigInt(change.allowanceRaw) > BigInt(change.kind === "start" ? change.principalRaw : previous!.principalRaw) ||
-        change.kind === "start" && change.principalRaw === "0")) throw new SettingsConflict("Starting principal must be positive and allowed loss cannot exceed it.");
+    if ("allowanceRaw" in change && !validPredictPrincipal({
+      principalRaw: change.kind === "start" ? change.principalRaw : previous!.principalRaw, allowanceRaw: change.allowanceRaw
+    })) throw new SettingsConflict("Starting principal must be positive and allowed loss cannot exceed it.");
     const rules = ("rules" in change && change.rules) || previous?.rules;
     const next = predictPreparationSchema.parse({
       ...(rules ? {rules} : {}),

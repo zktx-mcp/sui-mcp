@@ -139,9 +139,9 @@ event tracks, prizes or judging.
 ### DeepBook Predict
 
 A round is a one-minute BTC/USD market identified by its market ID and
-expiry. A game groups a person's orders, limits and results across rounds
-and revisions. Keep game state separate from a chat, browser view, wallet
-session and Host schedule.
+expiry. A real Predict game groups a person's orders, limits and results
+across rounds and revisions. Keep game state separate from a chat, browser
+view, wallet session and Host schedule.
 
 - **Public observation.** Allow wallet-free snapshots and, on explicit
   request, a local view in the Host's built-in browser. Distinguish the
@@ -151,6 +151,30 @@ session and Host schedule.
   their own round. Neither interpolation nor a countdown supplies evidence.
   Only recorded settlement above the reference gives UP. Equality or a
   lower settlement gives DOWN. Estimates establish neither odds nor payment.
+- **Virtual play.** A virtual Predict game is a wallet-free simulation in
+  ordinary chat using virtual USDC and actual mainnet markets, quotes and
+  fees. It requires no project folder. Never invent prices, liquidity or
+  results. Label fills, balances and performance as virtual. Never convert
+  play into real approvals, orders, deposits or withdrawals. The simulation
+  excludes queue execution, market impact, gas and actual payments.
+  - Require the person's explicit principal, allowed principal loss and
+    per-round maximum. Check the selected market's entry conditions and
+    deadline at decision time. Allow at most one confirmed UP or DOWN fill
+    per game and round. Reject late entries and entries without a current
+    public estimate for that side. Never move a choice to another round.
+  - Enforce the round maximum, available virtual balance and remaining loss
+    capacity separately. Reserve the estimated cost including fees for
+    unresolved fills. Remaining capacity is allowed loss plus settled virtual
+    net less outstanding risk, floored at zero. Settled gains can be reused.
+  - Apply only the original market's official settlement, once per fill.
+    Keep delayed results pending. Ending a game permanently stops new entries
+    but permits later settlement checks in the same MCP session.
+  - Keep each game only in its originating MCP session, separate from real
+    records and backups. Explain that the session can end before the chat
+    and that reconnecting cannot recover even pending rounds.
+
+The following rules govern real Predict games and account access.
+
 - **Personal viewing.** Require the current connection and saved Sui read
   address plus temporary, screen-specific permission confirmed in Settings.
   Keep the browser verifier and challenge out of chat and URLs. Recheck

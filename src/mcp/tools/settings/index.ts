@@ -24,7 +24,7 @@ const endpointSettingSchema = z.object({
 export function registerSettingsTools(server: McpServer, deps: Pick<McpServerDeps, "cards" | "localSettings" | "logger">): void {
   registerAppTool(server, TOOL_NAMES.settingsCreateLocalSettingsSession,
     { title: "Settings",
-      description: "Opens Settings for local operations, backups, Predict game changes or read-only browser access. Changes and access grants require user confirmation on the card.",
+      description: "Opens Settings for local operations, backups, real Predict game changes or read-only browser access. Changes and access grants require user confirmation on the card.",
       inputSchema: settingsCardInputSchema,
       outputSchema: successOutputSchema(cardSnapshotSchema.shape), _meta: cardMetadata("settings"),
       annotations: { readOnlyHint: false, openWorldHint: true } },
