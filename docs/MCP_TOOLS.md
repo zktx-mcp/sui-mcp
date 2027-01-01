@@ -154,6 +154,7 @@ including pending rounds, even if chat stays open. Backups exclude simulations.
 | Tool | Input and effect |
 | --- | --- |
 | `session_start_predict_simulation` | Creates a new game with explicit `principalRaw`, `allowanceRaw` (allowed principal loss) and `roundLimitRaw` (maximum inclusive budget per round). Returns `game.gameId`. |
+| `session_wait_predict_simulation` | Observes the current BTC minute market for an open game. Takes `gameId`, optional exclusive `afterExpiry` and optional `timeoutMs`. Changes no game state. |
 | `session_enter_predict_simulation` | Takes `gameId`, `marketId`, `expiresAt`, `referenceRaw`, `side` (`UP` or `DOWN`) and positive `budgetRaw`. Reads the selected market again and can record one virtual fill. |
 | `session_check_predict_simulation` | Takes `gameId` and `expiresAt`. Checks the original filled round on mainnet and records settlement once. |
 | `read_get_predict_simulation` | Reads local game totals by `gameId`. Optional `expiresAt` selects an exact round. Otherwise returns the latest filled round. |
@@ -163,10 +164,34 @@ Amount inputs are unsigned integer strings in millionths of virtual USDC
 within u64. Principal is positive and allowed loss cannot exceed it.
 Use the current market's UTC minute expiry with three fractional digits.
 `referenceRaw` and settlement `priceRaw` use billionths of USD per BTC.
-Only entry and settlement checks can call the configured mainnet node.
-Only the stored read is read-only.
+Waiting, entry and settlement checks can call the configured mainnet node.
+Waiting and reading stored results are read-only.
 
-Successful replies carry `mode: virtual`, `result`, optional detail in
+**Wait replies** carry `mode: virtual`, `gameId`, `afterExpiry` (null if omitted),
+`waitOutcome`, `market` and `userAnswerUse`. The wait lasts up to `timeoutMs`
+(1–55000 milliseconds, default 45000). A missing game returns
+`simulation_unavailable`. Host cancellation can prevent delivery of a
+`request_aborted` error. A Host timeout does not establish a tool outcome.
+
+With `afterExpiry`, the backend uses its wall clock to delay the first
+lookup until that boundary. Keep the clock synchronized. A slow clock can
+delay the lookup past the entry cutoff or the wait deadline. A fast clock
+can trigger an early lookup. Only a mainnet observation establishes the round.
+
+- Only `status_reached` identifies a verified current one-minute market.
+  Without a boundary this can be the current round on the first read.
+  Otherwise `market.current.expiresAt` must be strictly later than
+  `afterExpiry`. The wait continues across absent or longer markets.
+  It can miss intervening rounds. `market` follows the public Predict read
+  without an amount. Check `market.observation`, `market.entry.status` and
+  `market.notices`. Even a closed round can qualify. No fill is reserved.
+- `timed_out` supplies no qualifying observation. `game_ended` means the
+  game has permanently closed entry. Both return null `market`.
+- `unavailable` ends the wait on the first failed market observation, even
+  if time remains. Its notices explain the failure. The result cannot
+  establish a qualifying market or prove that a market was absent.
+
+**Other successful simulation replies** carry `mode: virtual`, `result`, optional detail in
 `reason`, `game` and `userAnswerUse`. A missing or inaccessible game
 returns a tool error. Each start creates a distinct game. Keep its ID.
 `started`, `read` and `ended` describe local operations.
@@ -186,7 +211,8 @@ returns a tool error. Each start creates a distinct game. Keep its ID.
   clock synchronized. A fast clock can reject early, and a slow clock with
   a lagging provider can miss a late decision.
   No choice moves to a successor market. A refusal leaves
-  an unfilled round open to a new eligible decision.
+  an unfilled round open to a new eligible decision before cutoff.
+  SKIP is a chat report with no tool submission, stored fill or debit.
 - `game.round` retains the choice, mainnet `source`, ledger `observation`,
   `entry` conditions and selected `estimate` from the decision. The virtual
   cost is `estimate.estimatedCostUsdc` including the order fee once. Unspent

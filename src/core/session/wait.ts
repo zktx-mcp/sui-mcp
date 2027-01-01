@@ -150,7 +150,7 @@ async function sleepUntilLookupEnds(sleep: (ms: number, signal?: AbortSignal) =>
   finally { woken.abort(); }
 }
 
-function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new WaitRequestAbortedError());

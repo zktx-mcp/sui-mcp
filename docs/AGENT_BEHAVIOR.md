@@ -69,15 +69,44 @@ with those explicit amounts in millionths of USDC. Explain that the MCP
 session can end before chat, losing even pending results. Keep the game ID.
 No wallet, Settings, Review, scheduler or project files are needed.
 
-Read `read_get_deepbook_predict` and confirm the person's side and inclusive
-budget. Pass the selected `current.marketId`, `current.expiresAt` and
-`current.referencePriceUsd.raw` as `marketId`, `expiresAt` and `referenceRaw`
-to `session_enter_predict_simulation` with `gameId`, `side` and `budgetRaw`.
-Report the actual virtual cost from the new fill. Never turn a refusal into
-a later round, a real order or a second choice for a filled round.
+**Manual play.** Use `read_get_deepbook_predict` and confirm the person's
+side and inclusive budget. Use the shared entry steps below directly.
+No wait or repetition is required.
 
-Use `session_check_predict_simulation` with that game and expiry to update
-settlement on request. Give the check interval from `settlementCheck.registryRead`
+**Repeated virtual play.** When requested, distinguish the person's strategy
+and stopping conditions from decisions delegated to you. Clarify material
+gaps. The current chat AI makes each decision. No background process
+continues the game.
+
+1. Call `session_wait_predict_simulation` with the game ID. For a later
+   round pass the last observed `market.current.expiresAt` as `afterExpiry`.
+   Only `status_reached` identifies a round. On `timed_out` keep the same
+   boundary if continuing. Report unavailable evidence or gaps honestly.
+2. Apply delivered changes before deciding. Check the observed market and
+   entry conditions. If the strategy needs a cost comparison, use
+   `read_get_deepbook_predict` with the inclusive amount and verify the same
+   market, expiry and reference. Report UP, DOWN or SKIP and why in chat.
+   SKIP needs no submission. Distinguish sitting out from a missed round,
+   a refused entry and a virtual fill.
+3. For UP or DOWN use the shared entry steps. Report each round and follow
+   up delayed settlements by original expiry. Repeat only within the
+   requested scope. Stop on request, interruption, game end or a stopping
+   condition. Never backfill or restart on your own. The Host may delay
+   interventions or end the turn before another call.
+
+**Entry for either mode.** Use `current` from the public read or
+`market.current` from a successful wait. Pass the selected `marketId`,
+`expiresAt` and `referencePriceUsd.raw` as `marketId`, `expiresAt` and
+`referenceRaw` to `session_enter_predict_simulation` with `gameId`, `side`
+and `budgetRaw`. After SKIP or refusal you may reconsider the same unfilled
+round before cutoff within the person's instructions. Only one fill is possible
+even if direction or amount changes. Check stored results by expiry after
+uncertain delivery. Never roll a choice forward or convert it to a real order.
+
+**Results for either mode.** Report the round, virtual cost and result,
+available balance and remaining loss capacity as applicable.
+Use `session_check_predict_simulation` with that game and expiry for requested
+results, including per-round reports. Give the check interval from `settlementCheck.registryRead`
 when reporting pending status. A missing check gives no new evidence.
 Report unresolved exposure separately from settled
 virtual net. Use `read_get_predict_simulation` for stored totals and

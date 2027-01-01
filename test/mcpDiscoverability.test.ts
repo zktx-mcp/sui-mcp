@@ -444,6 +444,118 @@ function textPayload(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
 }
 
 describe("MCP discoverability", () => {
+  it("waits for observed virtual rounds across gaps without spending or rolling over a choice", async () => {
+    const { sample, market } = predictFixture();
+    let ledger = 61001n;
+    let reads = 0;
+    const readService = createTestReadService({ predictSource: () => ({
+      clock: async () => ({ time: ledger, checkpoint: ledger }),
+      sample: async expiry => {
+        reads++;
+        if (ledger === 179999n) ledger = 180001n;
+        return { ...sample, current: typeof sample.current === "string" ? sample.current :
+          { ...market, opens: expiry - 60000n, expires: expiry } };
+      }
+    }) });
+    const { client, server } = await connectTestClient({ readService });
+    const name = "session_wait_predict_simulation";
+    try {
+      const start = await client.callTool({ name: "session_start_predict_simulation",
+        arguments: { principalRaw: "5000000", allowanceRaw: "3000000", roundLimitRaw: "2000000" } });
+      const { gameId } = (start.structuredContent as { data: { game: { gameId: string } } }).data.game;
+      const wait = (args = {}) => client.callTool({ name, arguments: { gameId, ...args } });
+      const afterExpiry = new Date(120000).toISOString();
+      const first = await wait();
+      expect(first.structuredContent).toMatchObject({ data: { gameId, waitOutcome: "status_reached",
+        market: { current: { expiresAt: afterExpiry }, entry: { status: "within_window" } } } });
+      expect(first.structuredContent).toEqual(textPayload(first));
+      vi.useFakeTimers({ now: 61001 });
+      reads = 0;
+      const early = wait({ afterExpiry });
+      await vi.advanceTimersByTimeAsync(45000);
+      expect((await early).structuredContent).toMatchObject({ data: { waitOutcome: "timed_out", market: null } });
+      expect(reads).toBe(0);
+
+      const next = wait({ afterExpiry });
+      await vi.advanceTimersByTimeAsync(Date.parse(afterExpiry) - Date.now() - 1);
+      expect(reads).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      // Wall time reached the boundary but the provider still shows the old market.
+      expect(reads).toBe(1);
+      ledger = 122000n;
+      sample.current = "absent";
+      reads = 0;
+      await vi.advanceTimersToNextTimerAsync();
+      expect(reads).toBeGreaterThan(0);
+      sample.current = market;
+      ledger = 165000n;
+      await vi.advanceTimersToNextTimerAsync();
+      expect((await next).structuredContent).toMatchObject({ data: { waitOutcome: "status_reached",
+        market: { current: { expiresAt: new Date(180000).toISOString() }, entry: { status: "closed" } } } });
+      sample.current = "unavailable";
+      expect((await wait()).structuredContent).toMatchObject({ data: { waitOutcome: "unavailable" } });
+      sample.current = market;
+      ledger = 179999n;
+      expect((await wait()).structuredContent).toMatchObject({ data: { waitOutcome: "status_reached",
+        market: { current: { expiresAt: new Date(240000).toISOString() } } } });
+      reads = 0;
+      const sleeping = wait({ afterExpiry: new Date(240000).toISOString() });
+      await vi.advanceTimersByTimeAsync(0);
+      const ended = await client.callTool({ name: "session_end_predict_simulation", arguments: { gameId } });
+      expect(ended.structuredContent).toMatchObject({ data: { game: { round: null, pendingCount: 0, outstandingRiskRaw: "0" } } });
+      for (const reply of [await sleeping, await wait()]) {
+        expect(reply.structuredContent).toMatchObject({ data: { waitOutcome: "game_ended", market: null } });
+      }
+      expect(reads).toBe(0);
+    } finally { vi.useRealTimers(); await server.close(); }
+  });
+
+  it("interrupts virtual market reads on timeout, cancellation, game end and data replacement", async () => {
+    const generation = new AbortController();
+    const polls: AbortSignal[] = [];
+    const readService = createTestReadService({ predictSource: signal => ({
+      clock: async () => ({ time: 61001n, checkpoint: 1n }),
+      sample: async () => {
+        polls.push(signal);
+        return new Promise<never>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+    }) });
+    const { client, server } = await connectTestClient({ readService, simulation: { marketReadLifetime: () => generation.signal } });
+    try {
+      const start = async () => {
+        const reply = await client.callTool({ name: "session_start_predict_simulation",
+          arguments: { principalRaw: "5000000", allowanceRaw: "3000000", roundLimitRaw: "2000000" } });
+        return (reply.structuredContent as { data: { game: { gameId: string } } }).data.game.gameId;
+      };
+      const gameId = await start(), other = await start();
+      const wait = (id: string, signal = new AbortController().signal) => client.callTool({
+        name: "session_wait_predict_simulation", arguments: { gameId: id, timeoutMs: 1000 }
+      }, { signal });
+      vi.useFakeTimers();
+      const timed = wait(gameId);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await timed).structuredContent).toMatchObject({ data: { waitOutcome: "timed_out", market: null } });
+      expect(polls[0]?.aborted).toBe(true);
+      const controller = new AbortController();
+      const cancelled = expect(wait(gameId, controller.signal)).rejects.toBeDefined();
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await cancelled;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(polls[1]?.aborted).toBe(true);
+      const ending = wait(gameId), pending = wait(other);
+      await vi.advanceTimersByTimeAsync(0);
+      await client.callTool({ name: "session_end_predict_simulation", arguments: { gameId } });
+      expect((await ending).structuredContent).toMatchObject({ data: { waitOutcome: "game_ended" } });
+      expect(polls[3]?.aborted).toBe(false);
+      generation.abort();
+      expect((await pending).isError).toBe(true);
+      expect(polls[3]?.aborted).toBe(true);
+    } finally { vi.useRealTimers(); await server.close(); }
+  });
+
   it("keeps virtual fills and delayed settlement inside one MCP session and data generation", async () => {
     const { sample, market } = predictFixture();
     let now = 61001n;
@@ -486,6 +598,11 @@ describe("MCP discoverability", () => {
       const { gameId } = (await call(start, terms)).game;
       expect((await other.client.callTool({ name: read, arguments: { gameId } })).isError).toBe(true);
       const target = { gameId, expiresAt };
+      const observe = "session_wait_predict_simulation";
+      expect(textPayload(await other.client.callTool({ name: observe, arguments: { gameId } })))
+        .toMatchObject({ error: { details: { reason: "simulation_unavailable" } } });
+      // Observing and deciding to sit out leaves the same round open to reconsideration.
+      expect(await call(observe, { gameId })).toMatchObject({ waitOutcome: "status_reached", market: { current: { expiresAt } } });
       const choice = { ...target, marketId: market.id, referenceRaw: String(market.reference), side: "DOWN", budgetRaw: "5000000" };
       expect((await call(enter, { ...choice, budgetRaw: "6000001" })).result).toBe("round_limit");
       expect((await call(enter, { ...choice, budgetRaw: "5000001" })).result).toBe("loss_limit");
@@ -843,11 +960,13 @@ describe("MCP discoverability", () => {
         const text = firstContent && "text" in firstContent ? firstContent.text : "";
         expect(text.length).toBeGreaterThan(0);
         if (expectedResource.uri === "suimcp://docs/mcp-tools") {
+          expect(text).toMatch(/session_wait_predict_simulation[\s\S]*afterExpiry[\s\S]*timed_out/);
           expect(text).toMatch(/session_enter_predict_simulation[\s\S]*Only `filled` creates a position/);
           const status = text.slice(text.indexOf("`statusCategory` is the one current decision"));
           expect(status).toMatch(/closed Predict strategy\s+proposal[\s\S]*?Never request a replacement\.\s+A direct order requires a separate user request/);
         }
         if (expectedResource.uri === "suimcp://docs/agent-behavior") {
+          expect(text).toMatch(/session_wait_predict_simulation[\s\S]*SKIP needs no submission[\s\S]*Only one fill is possible/);
           expect(text).toMatch(/session_start_predict_simulation[\s\S]*session_check_predict_simulation[\s\S]*session_end_predict_simulation/);
           expect(text).toMatch(/at each BTC market opening[\s\S]*current\.opensAt[\s\S]*saved recurrence targets those openings/);
           expect(text).toMatch(/each wake inspect the exact automation by ID[\s\S]*If any is uncertain, suspend decisions/);
@@ -1061,6 +1180,7 @@ describe("MCP discoverability", () => {
         expect(description?.length).toBeLessThanOrEqual(180);
         expect(description).not.toMatch(/\b(always|never|must|should|critical|important)\b/i);
       }
+      expect(toolsByName.get(TOOL_NAMES.sessionWaitPredictSimulation)?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
       expect(toolsByName.get(TOOL_NAMES.sessionCheckPredictStrategy)?.annotations).toMatchObject({readOnlyHint:false,openWorldHint:true});
       expect(toolsByName.get(TOOL_NAMES.settingsCreateLocalSettingsSession)).toMatchObject({
         annotations: { readOnlyHint: false, openWorldHint: true },

@@ -20,6 +20,7 @@ export const TOOL_NAMES = {
   sessionCheckPredictStrategy:"session_check_predict_strategy",
   sessionCheckPredictRounds:"session_check_predict_rounds",
   sessionStartPredictSimulation: "session_start_predict_simulation",
+  sessionWaitPredictSimulation: "session_wait_predict_simulation",
   sessionEnterPredictSimulation: "session_enter_predict_simulation",
   sessionCheckPredictSimulation: "session_check_predict_simulation",
   readGetPredictSimulation: "read_get_predict_simulation",

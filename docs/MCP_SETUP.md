@@ -469,7 +469,12 @@ or wallet is needed. If the app cannot display the page, status still works.
 For a wallet-free simulation, check for `session_start_predict_simulation`.
 In ordinary chat, specify virtual USDC principal, allowed loss and maximum
 per round. Ask for the current market, choose UP or DOWN and a total budget,
-then ask for that round's settlement, virtual balance and game end. No user
+then ask for that round's settlement, virtual balance and game end.
+For repeated virtual play, check for `session_wait_predict_simulation`.
+Give the chat AI your strategy, the choices it can make, when to stop and
+what to report each round. Your app can interrupt the run or delay messages
+during a wait. Stopping repetition leaves the game open until you end it or
+the session ends. No user
 project folder is needed. Keep the same MCP connection throughout. A backend
 restart or reconnection loses the game even if the chat remains open.
 See [Virtual Predict games](MCP_TOOLS.md#virtual-predict-games).

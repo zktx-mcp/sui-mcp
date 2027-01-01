@@ -1,11 +1,14 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { PredictSimulation, simulationChoice, simulationReport, simulationResult,
-  simulationTarget, simulationTerms } from "../../../core/session/predictSimulation.js";
+  simulationTarget, simulationTerms, simulationWaitOutcome } from "../../../core/session/predictSimulation.js";
 import { marketSchema } from "../../../core/session/predictMarkets.js";
-import { expirySchema } from "../../../core/read/predictObservation.js";
+import { timeoutInputSchema } from "./shared.js";
+import { WaitRequestAbortedError } from "../../../core/session/wait.js";
+import { sessionDomainToolError } from "../../toolErrors.js";
+import { expirySchema, predictObservationSchema } from "../../../core/read/predictObservation.js";
 import { registerSuiMcpTool } from "../../registerTool.js";
-import { predictPriceRule } from "../../responseGuidance.js";
+import { predictEntryRule, predictObservationRules, predictPriceRule } from "../../responseGuidance.js";
 import { errorToolResult, okToolResult } from "../../result.js";
 import { successOutputSchema } from "../../schemas.js";
 import type { McpServerDeps } from "../../server.js";
@@ -17,10 +20,20 @@ const outputSchema = successOutputSchema({
   userAnswerUse: userAnswerUseSchema
 });
 
-function respond(response: ReturnType<PredictSimulation["read"]>) {
-  if (!response) return errorToolResult({ kind: "input_invalid", details: {
+function missingGame() {
+  return errorToolResult({ kind: "input_invalid", details: {
     reason: "simulation_unavailable", message: "No such virtual game in this MCP session. Check the game ID. Reconnecting loses previous games."
   } });
+}
+
+const participation = [
+  "For requested virtual repetition, the current chat AI follows the person's strategy, delegated discretion and stop conditions. No schedule. Apply delivered changes before deciding. Stop on request, interruption or a stop condition. Never backfill.",
+  "Report each observed round and reason in chat. SKIP is observation only. A skip or rejected entry permits reconsideration before cutoff. Only one fill per game and round.",
+  "For an open game call session_wait_predict_simulation with gameId for the current round. For a later market set afterExpiry to the last observed market.current.expiresAt. Only status_reached identifies a target."
+];
+
+function respond(response: ReturnType<PredictSimulation["read"]>) {
+  if (!response) return missingGame();
   return okToolResult({ mode: "virtual", ...response, userAnswerUse: {
     canAnswer: [
       "Virtual BTC/USD one-minute game only. The MCP session can end before chat. Reconnection, backend shutdown or local data replacement loses all simulation results.",
@@ -30,6 +43,7 @@ function respond(response: ReturnType<PredictSimulation["read"]>) {
       "round.estimate is the selected side at round.observation.observedAt. Use estimatedCostUsdc once. Recorded settlement above reference gives UP, equality or lower gives DOWN. Null outcome is unresolved.",
       "settlementCheck is this call's verified mainnet market read. Use registryRead.start through checkpoint and registryRead.endLedgerMs (Unix milliseconds), distinct from entry. Pending means no price at that read. A null check gives no new evidence. game.round.settlement is stored.",
       "Check pending rounds even after ending with session_check_predict_simulation using gameId and expiresAt. nextPendingExpiry identifies the earliest. Use read_get_predict_simulation with gameId and optional expiresAt for stored results.",
+      ...participation,
       "For an open game use read_get_deepbook_predict, then session_enter_predict_simulation with gameId, current.marketId, current.expiresAt, current.referencePriceUsd.raw as referenceRaw, side and budgetRaw. End with session_end_predict_simulation."
     ],
     cannotAnswer: ["Real funds, trading authority, execution, payment, odds or advice. Virtual fills omit queue execution, own market impact and gas."],
@@ -70,6 +84,43 @@ export function registerPredictSimulation(server: McpServer, deps: McpServerDeps
     description: "Starts a wallet-free game for this MCP session. Principal, allowed principal loss and per-round maximum are in millionths of virtual USDC.",
     inputSchema: simulationTerms, outputSchema, annotations: { readOnlyHint: false }
   }, (terms, ctx) => respond(session(ctx.mcpReq.signal).store.start(terms)));
+
+  registerSuiMcpTool(server, TOOL_NAMES.sessionWaitPredictSimulation, {
+    title: "Wait for a virtual Predict round",
+    description: "Observes the current BTC minute market or one with expiry greater than afterExpiry (UTC minute). timeoutMs defaults to 45000 and allows up to 55000.",
+    inputSchema: simulationTarget.extend({ afterExpiry: expirySchema.optional(), timeoutMs: timeoutInputSchema }),
+    outputSchema: successOutputSchema({
+      mode: z.literal("virtual"), ...simulationTarget.shape, afterExpiry: expirySchema.nullable(),
+      waitOutcome: simulationWaitOutcome,
+      market: predictObservationSchema.nullable(), userAnswerUse: userAnswerUseSchema
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: true }
+  }, async (input, ctx) => {
+    const request = ctx.mcpReq.signal;
+    try {
+      const { store, signal, guard } = session(request);
+      // An observation may follow a rollover. Only entry locks the selected minute.
+      const response = await store.wait(input, poll => deps.readService.readDeepbookPredict({}, poll), signal, guard);
+      guard();
+      if (!response) return missingGame();
+      return okToolResult({ mode: "virtual", ...response, userAnswerUse: {
+        canAnswer: [
+          ...participation,
+          "This MCP session only. Reconnection loses the game. Waiting changes no game state. Host interruptions may prevent a reply.",
+          "status_reached identifies market.current at market.observation.observedAt, even if entry is closed. The following fields are relative to market.",
+          ...predictObservationRules, predictEntryRule,
+          "For an eligible virtual entry use session_enter_predict_simulation with gameId, market.current.marketId as marketId, market.current.expiresAt as expiresAt and market.current.referencePriceUsd.raw as referenceRaw, side and fee-inclusive budgetRaw in virtual USDC millionths. Entry checks a fresh estimate.",
+          "timed_out supplies no market. unavailable means the lookup failed to verify a market. Check market.notices if present. Repeat with the same boundary only while authorized.",
+          "game_ended stops participation. Use read_get_predict_simulation with gameId for virtual totals and session_check_predict_simulation with gameId and the pending expiry as expiresAt."
+        ],
+        cannotAnswer: ["A new round from elapsed time, an entry guarantee, a fill, odds, advice, real orders or payment."],
+        answerFields: ["gameId", "afterExpiry", "waitOutcome", "market"], preconditionFields: ["waitOutcome"]
+      } });
+    } catch (error) {
+      if (request.aborted) return sessionDomainToolError(new WaitRequestAbortedError())!;
+      throw error;
+    }
+  });
 
   registerSuiMcpTool(server, TOOL_NAMES.sessionEnterPredictSimulation, {
     title: "Simulate a Predict entry",

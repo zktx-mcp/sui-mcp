@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { orderSelectionSchema } from "../action/predictOrder.js";
 import { predictOutcome } from "../read/deepbookPredict.js";
-import { ordered, predictObservationSchema, type PredictObservation } from "../read/predictObservation.js";
+import { DEFAULT_WAIT_TIMEOUT_MS, sleepMs } from "./wait.js";
+import { PREDICT_POLL_MS, ordered, predictObservationSchema, type PredictObservation } from "../read/predictObservation.js";
 import { displayPredictUsdc } from "../read/predictUnits.js";
 import { marketSchema, type MarketFact } from "./predictMarkets.js";
 import { validPredictPrincipal, lossCapacity, predictPreparationSchema, withinRoundLimit } from "./predictPreparation.js";
@@ -45,6 +46,7 @@ function roundResult(row: Fill) {
     netRaw: payoutRaw === null ? null : String(BigInt(payoutRaw) - BigInt(row.estimate.estimatedCostUsdc.raw)) };
 }
 
+export const simulationWaitOutcome = z.enum(["status_reached", "timed_out", "unavailable", "game_ended"]);
 export const simulationResult = z.enum(["started","read","ended","filled","already_filled","choice_conflict",
   "game_ended","round_limit","insufficient_funds","loss_limit","market_unavailable","market_changed",
   "entry_closed","entry_unavailable","estimate_unavailable","round_missing","settlement_unavailable","pending","settled","already_settled"]);
@@ -78,9 +80,13 @@ export class PredictSimulation {
 
   close() { this.db.close(); }
 
-  private report(gameId: string, expiresAt?: string): Report | undefined {
-    const game = this.db.prepare("SELECT terms, ended FROM games WHERE gameId=?").get(gameId) as
+  private game(gameId: string) {
+    return this.db.prepare("SELECT terms, ended FROM games WHERE gameId=?").get(gameId) as
       { terms: string; ended: number } | undefined;
+  }
+
+  private report(gameId: string, expiresAt?: string): Report | undefined {
+    const game = this.game(gameId);
     if (!game) return;
     const terms: Terms = JSON.parse(game.terms);
     let confirmed = 0n, risk = 0n, pendingCount = 0;
@@ -112,12 +118,66 @@ export class PredictSimulation {
     if (game) return reply(expiresAt && !game.round ? "round_missing" : "read", game);
   }
 
+  // Wake only this game's current requests after the end transaction commits.
+  private readonly waits = new Map<AbortController, string>();
+
   end(gameId: string) {
-    return this.db.transaction(() => {
+    const result = this.db.transaction(() => {
       this.db.prepare("UPDATE games SET ended=1 WHERE gameId=?").run(gameId);
       const game = this.report(gameId);
       if (game) return reply("ended", game);
     })();
+    if (result) {
+      for (const [wake, id] of this.waits) if (id === gameId) wake.abort();
+    }
+    return result;
+  }
+
+  async wait({ gameId, afterExpiry, timeoutMs = DEFAULT_WAIT_TIMEOUT_MS }: {
+    gameId: string; afterExpiry?: string | undefined; timeoutMs?: number | undefined
+  }, observe: (signal: AbortSignal) => Promise<PredictObservation>, owner: AbortSignal, guard: () => void) {
+    const game = this.game(gameId);
+    if (!game) return;
+    const result = (waitOutcome: z.infer<typeof simulationWaitOutcome>,
+      market: PredictObservation | null = null) => ({ gameId, afterExpiry: afterExpiry ?? null, waitOutcome, market });
+    if (game.ended) return result("game_ended");
+
+    const wake = new AbortController();
+    this.waits.set(wake, gameId);
+    const signal = AbortSignal.any([owner, wake.signal]);
+    const deadline = performance.now() + timeoutMs;
+    const timer = setTimeout(() => wake.abort(), timeoutMs);
+    const stopped = () => {
+      guard();
+      if (this.game(gameId)?.ended) return result("game_ended");
+      if (wake.signal.aborted || performance.now() >= deadline) return result("timed_out");
+    };
+    // Wall time schedules the first lookup only. A later ledger market must still be observed.
+    let delay = afterExpiry ? Date.parse(afterExpiry) - Date.now() : 0;
+    try {
+      for (;;) {
+        if (delay > 0) await sleepMs(Math.min(delay, timeoutMs), signal);
+        const before = stopped();
+        if (before) return before;
+        const market = await observe(signal);
+        const after = stopped();
+        if (after) return after;
+        if (market.status !== "observed" || (!market.current && market.entry.status !== "no_market"))
+          return result("unavailable", market);
+        if (market.current && (!afterExpiry || market.current.expiresAt > afterExpiry))
+          return result("status_reached", market);
+        delay = PREDICT_POLL_MS;
+      }
+    } catch (error) {
+      if (signal.aborted) {
+        const stop = stopped();
+        if (stop) return stop;
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.waits.delete(wake);
+    }
   }
 
   async enter(choice: Choice, observe: (amount: string) => Promise<PredictObservation>, guard: () => void) {
