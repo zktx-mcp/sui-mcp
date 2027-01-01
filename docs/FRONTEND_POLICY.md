@@ -698,7 +698,16 @@ Selecting UP or DOWN displays the fixed round, reference, direction and
 comparison amount as text the person can copy into chat. This selection
 does not send an order or grant approval.
 
-The same screen keeps personal games locked until the person transfers
+On an explicit virtual game request, GET `/predict/simulation/<gameId>`
+uses the same chart with virtual USDC totals, a matching fill and the
+latest settled result by expiry. Anyone local with the exact URL can
+watch. GET `/api/predict/simulation/<gameId>` reads only that game's
+session-local evidence under the same loopback and data request rules.
+The spectator view has no real-game panel, comparison inputs or game
+controls. Keep movement separate from recorded virtual results.
+Closing the view leaves chat and game lifetimes unchanged.
+
+The public screen keeps personal games locked until the person transfers
 the locally generated challenge into a dedicated Settings card and
 confirms the account, scope and deadline. GET `/api/predict/games` requires
 the in-memory verifier in a dedicated header. Omit browser credentials,

@@ -88,8 +88,12 @@ A joining client authenticates the existing owner using the profile identity and
 
 Virtual Predict games use a private in-memory SQLite database per backend
 MCP session. Game terms,
-lifecycle, virtual fills and settlement evidence belong to individual games. Closing the transport, replacing local data or
-stopping the backend discards it. It never enters the profile or backups.
+lifecycle, virtual fills and settlement evidence belong to individual games.
+An in-memory directory lets local viewers with a game's exact URL read
+its virtual results. The backend discards the directory entries and their
+session database on observed session closure, data replacement or shutdown.
+An abrupt app exit may leave the backend session open. Neither the games
+nor the directory enters the profile or backups.
 
 Writes use SQLite's normal file-backed engine. On first startup the runtime publishes a newly initialized database in an empty profile directory. An existing empty database file causes startup to stop. An existing file is checked read-only before opening for writes: its table, column, constraint, index and trigger definitions must match the current schema. The schema names its own format in the constraint on `settings_control.data_format`, so a database whose stored JSON has another meaning is refused even when its tables are otherwise the same. The identifier changes whenever a stored field, or the meaning of a stored JSON value, changes. The runtime does not migrate, repair or silently reset another format.
 

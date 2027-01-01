@@ -132,8 +132,15 @@ An invalid amount fails input validation. No account or authorization is used.
   `raw` strings, `decimals` and exact `display` strings. `source` identifies
   packages, feed, quote coin and method. No orders or payment evidence.
 
-`read_get_predict_url` takes no arguments. Its `url` points to the shared
-loopback server's `/predict` page. `display` explains the Host handoff.
+`read_get_predict_url` returns the shared loopback `/predict` address in
+`url` when called without arguments. Optional `gameId` selects an existing
+virtual game from this MCP session and returns `/predict/simulation/<gameId>`.
+A missing or foreign game returns `simulation_unavailable`. Anyone local
+with this URL can watch that game's virtual results without authentication.
+The URL cannot control play, check settlement or access real records.
+Viewing ends when the backend observes session closure, replaces local
+data or shuts down. An abrupt app exit can leave the session active.
+`display` explains the Host handoff.
 This returns neither a card nor confirmation that the page opened.
 The public market works without a wallet. For saved real games, open Settings
 with `{"predictView":true}`. Only the person transfers the challenge from
@@ -145,7 +152,7 @@ until the stated deadline or loss of eligibility.
 ## Virtual Predict games
 
 These tools simulate one-minute BTC/USD rounds with virtual USDC. They require
-no wallet, account, project folder, schedule or browser. The backend keeps
+no wallet, account, project folder, schedule or browser. Watching is optional. The backend keeps
 each game in its originating MCP session only. Another app or connection
 cannot recover it. Reconnection, backend shutdown (including when the app
 hosting the backend exits) or local data replacement loses all results,

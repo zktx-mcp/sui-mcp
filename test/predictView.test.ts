@@ -582,3 +582,93 @@ it("keeps prior facts stale until confirmation and separates recovered samples a
     vi.unstubAllGlobals();
   }
 });
+
+it("watches only the selected virtual game and clears its position on loss of access", async () => {
+  vi.resetModules();
+  vi.useFakeTimers();
+  vi.setSystemTime(61001);
+  const gameId = "abcdef01-0123-4321-8123-0123456789ab";
+  const nodes = new Map<string, Node>();
+  function node(id:string) {
+    if (!nodes.has(id)) nodes.set(id, new Node());
+    return nodes.get(id)!;
+  }
+  const doc = Object.assign(new EventTarget(), {
+    hidden:false, getElementById:node, querySelector:() => node("plot"), createElementNS:() => new Node()
+  });
+  vi.stubGlobal("document",doc);
+  vi.stubGlobal("window", Object.assign(new EventTarget(), {
+    location:{pathname:"/predict/simulation/"+gameId}, matchMedia:() => Object.assign(new EventTarget(), {matches:true}),
+    setTimeout,clearTimeout
+  }));
+  vi.stubGlobal("ResizeObserver",class { observe() {} });
+  const {market,sample} = predictFixture();
+  const expiresAt = new Date(Number(market.expires)).toISOString();
+  const channel = new TransformStream<Uint8Array,Uint8Array>();
+  const writer = channel.writable.getWriter();
+  const point = (time:number,raw:string) => ({time,recorded:time+20,raw,decimals:3,gap:false});
+  async function send(frame:SpotFrame) {
+    await writer.write(new TextEncoder().encode(JSON.stringify(frame)+"\n"));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  let available = true, ended = false;
+  let held: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  const fetch = vi.fn(async (url:string, init:RequestInit) => {
+    const headers = new Headers(init.headers);
+    if (headers.has(PREDICT_STREAM)) return new Response(channel.readable,{headers:{"content-type":"application/x-ndjson"}});
+    if (url === "/api/predict") return Response.json(await observePredict(() => ({
+      clock:async () => ({time:BigInt(Date.now()),checkpoint:1n}), sample:async () => sample
+    }),{}));
+    if (held) await held.promise;
+    if (!available) return new Response("",{status:404});
+    const match = headers.get("x-sui-predict-expiry") === expiresAt;
+    return Response.json({gameId,status:ended ? "ended" : "open",availableRaw:ended ? "12000000" : "8000000",
+      confirmedNetRaw:ended ? "2000000" : "0",outstandingRiskRaw:ended ? "0" : "2000000",
+      pendingCount:ended ? 0 : 1,nextPendingExpiry:ended ? null : expiresAt,
+      pending:match && !ended ? {marketId:market.id,referenceRaw:String(market.reference),expiresAt,side:"UP",
+        costRaw:"2000000",winningPayoutRaw:"4000000"} : null,
+      settled:ended ? {expiresAt,side:"UP",outcome:"UP",payoutRaw:"4000000",netRaw:"2000000"} : null});
+  });
+  vi.stubGlobal("fetch",fetch);
+  try {
+    await import("../src/predict/view.js");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(node("app").innerHTML).toContain("Virtual USDC");
+    expect(node("app").innerHTML).not.toMatch(/<dialog|id="amount"|show-games/);
+    expect(node("result").textContent).toBe("DOWN");
+    expect(node("settled").textContent).toBe("");
+    expect(node("virtual-fill").textContent).toBe("UP · Cost 2 · Gross if won 4");
+    await send({kind:"clock",ledger:61001,limit:"2000",validFor:8000});
+    await send({kind:"history",points:[point(61201,"44998000")],active:true,partial:true});
+    expect(node("position").textContent).toBe("Virtual UP fill · below ref");
+    await send({kind:"live",point:point(61401,"44999000")});
+    expect(node("position").textContent).toContain("↑ toward");
+    available = false;
+    await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
+    expect(node("position").textContent).toBe("");
+    expect(node("available").textContent).toBe("");
+    expect(node("retry-game").hidden).toBe(false);
+    expect(node("result").textContent).toBe("DOWN");
+    available = ended = true;
+    node("retry-game").dispatchEvent(new Event("click"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(node("game-state").textContent).toBe("Ended");
+    expect(node("settled").textContent).toContain("Won · UP");
+    expect(node("returns").textContent).toBe("Payout 4 · Net 2");
+    held = Promise.withResolvers<void>();
+    await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
+    const pending = fetch.mock.calls.filter(([url]) => url.endsWith(gameId)).at(-1)![1].signal!;
+    expect(pending.aborted).toBe(false);
+    doc.hidden = true;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(pending.aborted).toBe(true);
+    held.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(node("settled").textContent).toBe("");
+    expect(node("virtual-details").textContent).not.toContain("Payout");
+    for (const [url,init] of fetch.mock.calls) {
+      expect(["/api/predict","/api/predict/simulation/"+gameId]).toContain(url);
+      expect(init.credentials).toBe("omit");
+    }
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
+});

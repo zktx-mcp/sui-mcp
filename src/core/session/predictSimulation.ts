@@ -1,3 +1,4 @@
+import { money, simulationTarget, simulationTotals, simulationView, type SimulationView } from "../read/predictSimulationView.js";
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -14,7 +15,7 @@ export const simulationTerms = z.strictObject({
   principalRaw, allowanceRaw, roundLimitRaw: principalRaw
 }).refine(validPredictPrincipal,
   "Allowed loss must be within positive virtual principal.");
-export const simulationTarget = z.strictObject({ gameId: z.uuid() });
+
 export const simulationChoice = simulationTarget.extend(orderSelectionSchema.pick({
   marketId: true, expiresAt: true, referenceRaw: true, side: true, budgetRaw: true
 }).shape).refine(c => c.budgetRaw !== "0" && c.referenceRaw !== "0", "Use a positive reference and budget.");
@@ -27,11 +28,8 @@ const fill = simulationChoice.safeExtend({
   settlement: marketSchema.nullable()
 });
 type Fill = z.infer<typeof fill>;
-const money = z.string().regex(/^-?\d+$/);
-export const simulationReport = simulationTarget.extend({
-  terms: simulationTerms, status: z.enum(["open","ended"]),
-  confirmedNetRaw: money, outstandingRiskRaw: money, availableRaw: money, capacityRaw: money,
-  pendingCount: z.int(), nextPendingExpiry: simulationChoice.shape.expiresAt.nullable(),
+export const simulationReport = simulationTotals.extend({
+  terms: simulationTerms, capacityRaw: money,
   round: fill.safeExtend({
     outcome: simulationChoice.shape.side.nullable(), payoutRaw: money.nullable(), netRaw: money.nullable()
   }).nullable()
@@ -70,7 +68,7 @@ function refusal(game: Report, choice: Choice) {
 // Only accepted fills and their official settlement contribute to totals.
 export class PredictSimulation {
   private readonly db = new Database(":memory:");
-  constructor() {
+  constructor(private readonly views?: Map<string, PredictSimulation>) {
     this.db.exec(`
       CREATE TABLE games (gameId TEXT PRIMARY KEY, terms TEXT NOT NULL, ended INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE fills (gameId TEXT REFERENCES games, expiresAt TEXT, data TEXT NOT NULL,
@@ -78,14 +76,39 @@ export class PredictSimulation {
     `);
   }
 
-  close() { this.db.close(); }
+  close() {
+    if (this.views) for (const [id, store] of this.views) if (store === this) this.views.delete(id);
+    this.db.close();
+  }
+
+  ownsView(gameId: string) {
+    return this.views?.get(gameId) === this;
+  }
+
+  view(gameId: string, expiresAt?: string): SimulationView | undefined {
+    let settled: SimulationView["settled"] = null;
+    const game = this.report(gameId, expiresAt, item => {
+      const { expiresAt, side, outcome, payoutRaw, netRaw } = item;
+      // The traversal is ordered by expiry, independent of settlement check order.
+      if (outcome !== null && payoutRaw !== null && netRaw !== null)
+        settled = { expiresAt, side, outcome, payoutRaw, netRaw };
+    });
+    if (!game) return;
+    const { status, confirmedNetRaw, outstandingRiskRaw, availableRaw, pendingCount, nextPendingExpiry, round } = game;
+    const pending = round && round.expiresAt === expiresAt && round.outcome === null ? {
+      expiresAt, marketId: round.marketId, referenceRaw: round.referenceRaw, side: round.side,
+      costRaw: round.estimate.estimatedCostUsdc.raw, winningPayoutRaw: round.estimate.winningPayoutUsdc.raw
+    } : null;
+    return simulationView.parse({ gameId, status, confirmedNetRaw, outstandingRiskRaw, availableRaw,
+      pendingCount, nextPendingExpiry, pending, settled });
+  }
 
   private game(gameId: string) {
     return this.db.prepare("SELECT terms, ended FROM games WHERE gameId=?").get(gameId) as
       { terms: string; ended: number } | undefined;
   }
 
-  private report(gameId: string, expiresAt?: string): Report | undefined {
+  private report(gameId: string, expiresAt?: string, visit?: (item: ReturnType<typeof roundResult>) => void): Report | undefined {
     const game = this.game(gameId);
     if (!game) return;
     const terms: Terms = JSON.parse(game.terms);
@@ -93,6 +116,7 @@ export class PredictSimulation {
     let nextPendingExpiry: string | null = null, round: Report["round"] = null;
     for (const data of this.db.prepare("SELECT data FROM fills WHERE gameId=? ORDER BY expiresAt").pluck().iterate(gameId)) {
       const item = roundResult(JSON.parse(String(data)));
+      visit?.(item);
       if (item.netRaw === null) {
         risk += BigInt(item.estimate.estimatedCostUsdc.raw);
         nextPendingExpiry ??= item.expiresAt;
@@ -106,11 +130,13 @@ export class PredictSimulation {
   }
 
   start(terms: Terms) {
-    return this.db.transaction(() => {
+    const result = this.db.transaction(() => {
       const id = randomUUID();
       this.db.prepare("INSERT INTO games(gameId,terms) VALUES (?,?)").run(id, JSON.stringify(terms));
       return reply("started", this.report(id)!);
     })();
+    this.views?.set(result.game.gameId, this);
+    return result;
   }
 
   read(gameId: string, expiresAt?: string) {

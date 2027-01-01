@@ -1,10 +1,12 @@
 import "./view.css";
+import { mountSimulation, spectatorPanel } from "./simulation.js";
+import { simulationId, simulationPage } from "../core/read/predictSimulationView.js";
 import { SpotChart, type Price } from "./spot.js";
 import { differenceUsd, scaledPrice } from "../core/read/predictSpot.js";
 import { mountGames, recordedPosition } from "./games.js";
 import { signedRawToDisplay } from "../../review-app/src/format.js";
 import {
-  PREDICT_API, PREDICT_BUDGET_SYNTAX, PREDICT_HEADER, PREDICT_POLL_MS,
+  PREDICT_PAGE, PREDICT_API, PREDICT_BUDGET_SYNTAX, PREDICT_HEADER, PREDICT_POLL_MS,
   predictObservationSchema, type PredictObservation
 } from "../core/read/predictObservation.js";
 
@@ -36,6 +38,7 @@ function dialog(id: string, title: string, content: string) {
   </dialog>`;
 }
 
+const gameId = simulationId(window.location?.pathname ?? "", simulationPage);
 byId("app").innerHTML = `
 <svg id="plot" role="img" aria-label="Observed BTC spot prices across rounds, USD and UTC">
   <defs>
@@ -61,8 +64,8 @@ byId("app").innerHTML = `
     <span id="updates" role="status">Reading mainnet…</span>
     <div class="actions">
       <button id="toggle" type="button">Pause</button>
-      <button id="show-games" type="button" aria-haspopup="dialog">Show my games</button>
-      <button id="show-selection" type="button" aria-haspopup="dialog" aria-label="Fixed terms" hidden>Fixed<span class="extra"> terms</span></button>
+      ${gameId ? `<a href="${PREDICT_PAGE}">Public view</a>` : `<button id="show-games" type="button" aria-haspopup="dialog">Show my games</button>
+      <button id="show-selection" type="button" aria-haspopup="dialog" aria-label="Fixed terms" hidden>Fixed<span class="extra"> terms</span></button>`}
       <button id="retryMarket" type="button" hidden>Retry market</button>
       <button id="retrySpot" type="button" hidden>Retry prices</button>
     </div>
@@ -89,7 +92,7 @@ byId("app").innerHTML = `
   <div id="field"><span id="empty">Waiting for market data</span></div>
 </div>
 </div>
-<section class="compare" aria-label="Compare outcomes">
+${gameId ? spectatorPanel : `<section class="compare" aria-label="Compare outcomes">
   <div class="budget">
     <label for="amount">Budget <span>USDC</span></label>
     <input id="amount" inputmode="decimal" autocomplete="off" placeholder="Amount" aria-describedby="hint terms" />
@@ -110,7 +113,7 @@ byId("app").innerHTML = `
   </div>
 </section>
 ${dialog("fixed", "Fixed terms", '<div class="content" id="selection" tabindex="0"></div>')}
-${dialog("games", "My Predict games", "")}`;
+${dialog("games", "My Predict games", "")}`}`;
 
 function bindDialog(id: string, trigger: string) {
   const panel = byId(id) as HTMLDialogElement;
@@ -131,9 +134,10 @@ function bindDialog(id: string, trigger: string) {
   });
   return panel;
 }
-const fixed = bindDialog("fixed", "show-selection");
-byId("show-selection").addEventListener("click", () => fixed.showModal());
-const games = mountGames(byId("show-games"), bindDialog("games", "show-games"), {
+const spectator = gameId ? mountSimulation(gameId, show, () => draw()) : undefined;
+const fixed = spectator ? undefined : bindDialog("fixed", "show-selection");
+if (fixed) byId("show-selection").addEventListener("click", () => fixed.showModal());
+const games = spectator ? undefined : mountGames(byId("show-games"), bindDialog("games", "show-games"), {
   changed: () => draw(),
   eligible: choice => {
     const round = opportunity();
@@ -183,7 +187,7 @@ let baseline: {key: string; time: number} | undefined;
 function position(current:PredictObservation["current"], matches:boolean, scaled:(price:Price)=>bigint,
   difference:Price|null) {
   const samples = chart.samples;
-  const saved = recordedPosition(games.current,current);
+  const saved = spectator ? spectator.render(current) : recordedPosition(games?.current,current);
   const latest = samples.at(-1), prior = samples.at(-2);
   const ready = chart.live && matches && !stale && !paused && !document.hidden && !failure && !away;
   let text = saved?.text ?? "", movement = "", relation = "", crossing = false, rising = false;
@@ -534,7 +538,7 @@ function countdown() {
 }
 
 function budget() {
-  return input.value !== rejectedBudget && PREDICT_BUDGET_SYNTAX.test(input.value) ? input.value : "";
+  return !spectator && input.value !== rejectedBudget && PREDICT_BUDGET_SYNTAX.test(input.value) ? input.value : "";
 }
 
 function opportunity() {
@@ -548,7 +552,7 @@ function selectable() {
   return { marketId: round.marketId, expiresAt: round.expiresAt, referenceRaw: round.referencePriceUsd.raw,
     budgetUsdc: last.comparison.budgetUsdc.display };
 }
-for (const side of directions) byId("select-" + side).addEventListener("click", () => {
+if (games && fixed) for (const side of directions) byId("select-" + side).addEventListener("click", () => {
   const choice = selectable();
   if (!choice) return;
   const selection = { ...choice, side: side.toUpperCase() };
@@ -559,6 +563,7 @@ for (const side of directions) byId("select-" + side).addEventListener("click", 
 });
 
 function comparison() {
+  if (spectator) return;
   const amount = budget();
   const results = amount && requestedBudget === amount ? last?.comparison : null;
   const estimated = results && directions.some(side => results[side].status === "estimated");
@@ -624,7 +629,7 @@ function render(data: PredictObservation) {
 
 function updateStatus() {
   if (!canPulse()) stopMotion();
-  games.checkDraft();
+  games?.checkDraft();
   if (stale) draw();
   byId("updates").className = failure || stale || paused ? "attention" : "";
   if (last) {
@@ -647,6 +652,7 @@ function updateStatus() {
 }
 
 function schedule() {
+  spectator?.update(!paused && !document.hidden && !away, last?.current?.expiresAt);
   window.clearTimeout(timer);
   countdown();
   updateStatus();
@@ -700,7 +706,8 @@ async function refresh() {
     }
     requestStarted = started;
     received = performance.now();
-    next = received + PREDICT_POLL_MS;
+    // Waiting for a shared observation already consumes part of the interval.
+    if (amount) next = received + PREDICT_POLL_MS;
     stale = false;
     requestedBudget = amount;
     last = data;
@@ -718,7 +725,7 @@ async function refresh() {
   }
 }
 
-input.addEventListener("input", () => {
+if (!spectator) input.addEventListener("input", () => {
   requestedBudget = "";
   comparison();
 });
@@ -753,7 +760,7 @@ function visibility() {
 document.addEventListener("visibilitychange",visibility);
 window.addEventListener?.("pagehide",() => { away = true; visibility(); });
 window.addEventListener?.("pageshow",() => { away = false; visibility(); });
-for (const id of ["five", "ten"]) byId(id).addEventListener("click", () => {
+if (!spectator) for (const id of ["five", "ten"]) byId(id).addEventListener("click", () => {
   input.value = byId(id).textContent!;
   input.dispatchEvent(new Event("input"));
 });

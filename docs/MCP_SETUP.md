@@ -479,6 +479,21 @@ project folder is needed. Keep the same MCP connection throughout. A backend
 restart or reconnection loses the game even if the chat remains open.
 See [Virtual Predict games](MCP_TOOLS.md#virtual-predict-games).
 
+Ask to watch your virtual game in the built-in browser. The AI uses the
+game ID from chat. No code, wallet or Settings confirmation is needed.
+Anyone on this computer with the exact URL can watch while the backend
+session holds the game. An abrupt app exit can leave viewing available
+if the backend never receives the close request.
+
+**Virtual USDC** shows available funds after pending costs, settled net
+and outstanding risk. Select it for the earliest pending expiry and
+details. A matching fill shows its side, cost including fees and gross
+payout if it wins. **Won** or **Lost** refers to the settled bet with
+the latest expiry. Older results recorded late still update the totals.
+Ask in chat to check settlement, even after ending the game. **Public
+view** returns to the market comparison. Pausing or closing the screen
+does not end the game or stop the AI.
+
 While visible, the chart follows public Pyth BTC/USD observations from
 DeepBook’s PropBook events on the configured Sui mainnet gRPC endpoint.
 Open views share the event subscription. The chart shows the most recent
@@ -503,7 +518,7 @@ Choose **Previous** to see that round’s expiry, reference and settlement.
 **Earlier · stale** identifies a retained result. When a market status
 has an arrow, select it to read the notices. Press Escape to dismiss.
 
-Enter a USDC budget to see the minimum premium and order fee and compare
+On the public screen, enter a USDC budget to see the minimum premium and order fee and compare
 estimated costs and gross payouts. This does not place an order.
 After selecting UP or DOWN, **Fixed terms** (**Fixed** in compact views)
 reopens that selection for copying even if the displayed round has changed.
@@ -518,7 +533,7 @@ Reopen the view after changing the server port.
 
 ### Show my games
 
-This screen is for real games only. Virtual games stay in chat.
+**Show my games** on the public screen is for saved real games only.
 
 Use the existing WalletConnect connection and its saved Sui read address.
 Choose **Show my games** on the Predict screen. Copy the **chat request**

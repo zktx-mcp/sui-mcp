@@ -1,3 +1,4 @@
+import type { PredictSimulation } from "../core/session/predictSimulation.js";
 import { predictStream } from "../core/read/predictStream.js";
 import { confirmOrderWindow } from "../core/read/predictOrder.js";
 import { observePredictOrder } from "../core/read/predictOrderHistory.js";
@@ -174,11 +175,16 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       lifetime.throwIfAborted();
       return observation;
     };
+    const simulationViews = new Map<string, PredictSimulation>();
     const httpHandler = createReviewRequestHandler({
       logger,
       predict: {
         url: predictUrl,
         stream: predictStream(config.grpcUrl,marketReadLifetime),
+        simulation(gameId, expiresAt) {
+          access.assertCurrent();
+          return simulationViews.get(gameId)?.view(gameId, expiresAt);
+        },
         saved(proof,page) {
           access.assertCurrent();
           return workflow && store.predictRounds.readPrivate(proof,page,workflow);
@@ -257,7 +263,7 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       });
     const mcp = createInternalMcpHandler(() => createMcpServer({
       marketReadLifetime,
-      predictUrl,
+      predictUrl, simulationViews,
       predictHistory: request => {
         const signal = AbortSignal.any([marketReadLifetime(),request,AbortSignal.timeout(8000)]);
         const client = predictReadClient(config.grpcUrl,signal);

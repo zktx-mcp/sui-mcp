@@ -179,7 +179,7 @@ h1 small { color: var(--muted); letter-spacing: 0; }
 #phase { background: transparent; border: none; padding: 0; text-align: inherit; font-weight: inherit; }
 #phase:disabled { cursor: default; min-height: 0; }
 .previous::after, #phase:enabled::after { content: " ▾"; color: var(--gold); }
-#round [popover] {
+#round [popover], #virtual-details {
   width: min(92vw, 26rem); max-height: 80dvh; padding: .8rem;
   text-align: left; line-height: 1.45; overflow: auto;
   margin: auto; color: white; background: #042a23; border: 1px solid var(--gold); border-radius: 10px;
@@ -217,7 +217,7 @@ h1 small { color: var(--muted); letter-spacing: 0; }
 
 /* Use a single explanation for the comparison. Width determines
    where the amount and the paired directions share a row. */
-.compare {
+.compare, .virtual {
   width: min(100%, 1180px); justify-self: center; display: grid; gap: var(--gap);
   grid-template-columns: clamp(300px, 29vw, 344px) minmax(0, 1fr);
   align-items: center; padding: var(--gap);
@@ -422,3 +422,50 @@ summary:hover, summary:active { color: var(--gold); }
 #games [role=status]:focus { scroll-margin: 20px; }
 #games [role=alert], #games button:disabled { color: #ffc09e; }
 #games button:disabled { cursor: default; }
+
+/* A single virtual ledger occupies the comparison slot. Its height is
+   measured by the same chart container as the public controls. */
+.actions a { color: var(--gold); font-size: max(12px, .84rem); padding: 4px; }
+.actions a:hover, .actions a:active { color: white; }
+.virtual {
+  position: relative; grid-template-columns: auto minmax(0, 1fr);
+  padding: clamp(4px, 1.5dvh, 16px); border-color: #76e8ff66;
+}
+.virtual-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap); }
+.virtual-title button { color: #a9f0ff; border-color: #76e8ff66; }
+#game-state { font-size: .95rem; }
+#virtual-facts:not([hidden]) {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap);
+  align-items: center; text-align: center;
+}
+#virtual-facts b { font-size: clamp(14px, 1.55vw, 21px); }
+#virtual-facts small { letter-spacing: .025em; color: var(--muted); }
+#virtual-facts > div + div { border-left: 1px solid var(--rule); }
+#virtual-facts #virtual-fill, #virtual-facts .settlement {
+  grid-column: 1 / -1; border: none; font-size: max(12px, .95rem); text-wrap: balance;
+}
+#virtual-fill { font-weight: 650; color: var(--gold); }
+#virtual-fill:empty, .settlement:has(#settled:empty) { display: none; }
+#settled.Won { color: var(--mint); }
+#settled.Lost { color: var(--amber); }
+#returns { display: inline-block; }
+#virtual-details { white-space: pre-line; }
+@media (width < 840px) {
+  .virtual { grid-template-columns: minmax(0, 1fr); }
+  .virtual-title { justify-content: center; }
+}
+@media (height < 420px) {
+  .virtual { padding: 2px; line-height: 1.1; }
+  #virtual-facts b { font-size: 12px; }
+  .virtual-title button { padding: 1px 4px; }
+  #virtual-facts small { text-transform: none; }
+}
+/* Leave room for the trace and position beside it. Full expiry and
+   exact amounts remain available in the Virtual USDC popover. */
+@media (width < 670px) and (height < 320px) {
+  #settled-at { display: none; }
+  #virtual-facts { line-height: 1.05; }
+  #virtual-facts small { letter-spacing: normal; }
+  #virtual-facts b { font-family: ui-monospace, monospace; letter-spacing: -.035em; }
+  .virtual-title { gap: 5px; }
+}

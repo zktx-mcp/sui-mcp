@@ -170,6 +170,11 @@ Never request, supply, read back or relay the challenge, verifier or card
 permission. Do not inspect the private panel on the person's behalf.
 
 Only on an explicit Predict screen request, use `read_get_predict_url`.
+For a virtual game, pass its `gameId` from the current session. Clarify
+which game if necessary. Explain that anyone local with the URL can watch
+until the backend session ends or data is replaced. An abrupt app exit
+can leave access active. Keep reporting and checking settlement in chat
+even if the viewer closes. For the public chart omit `gameId`.
 Open its URL in the Host's right-hand built-in browser and inspect the
 rendered BTC view. A URL alone does not establish display or placement.
 If unsupported or unconfirmed, say so and provide verified status results.

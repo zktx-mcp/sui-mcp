@@ -525,25 +525,6 @@ export function registerDeepbookReadTools(server: McpServer, deps: McpServerDeps
   );
 
   server.registerTool(
-    TOOL_NAMES.readGetPredictUrl,
-    {
-      title: "Locate the DeepBook Predict view",
-      description: "Locate the read-only BTC observation for an explicit request to open the right-hand built-in browser.",
-      inputSchema: z.strictObject({}),
-      outputSchema: successOutputSchema({ url: z.url(), display: z.string() }),
-      annotations: { readOnlyHint: true, openWorldHint: false }
-    },
-    async () => {
-      deps.assertCurrent?.();
-      if (!deps.predictUrl) throw new Error("Predict view unavailable.");
-      return okToolResult({
-        url: deps.predictUrl,
-        display: "Location only. For an explicit Predict screen request, open this local URL in the Host's right-hand built-in browser and inspect the rendered BTC view. If unsupported or unconfirmed, report that and give verified read_get_deepbook_predict results. Never substitute a chat link, live card or external browser."
-      });
-    }
-  );
-
-  server.registerTool(
     TOOL_NAMES.readListDeepbookPools,
     {
       title: "List DeepBook pools",

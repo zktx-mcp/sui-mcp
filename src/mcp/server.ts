@@ -27,6 +27,7 @@ export type McpServerDeps = {
   predictHistory?: (signal:AbortSignal) => import("../core/session/predictRounds.js").HistorySource;
   predictFunds?: (account: string, signal: AbortSignal) => Promise<import("../core/read/predictFundsObservation.js").PredictFundsObservation>;
   predictUrl?: string;
+  simulationViews?: Map<string, import("../core/session/predictSimulation.js").PredictSimulation>;
   cards?: { store: CardStore } | undefined;
   workflow?: WalletWorkflow | undefined;
   promptSurfaces?: readonly AdapterPromptSurface[];

@@ -169,9 +169,13 @@ view, wallet session and Host schedule.
   - Apply only the original market's official settlement, once per fill.
     Keep delayed results pending. Ending a game permanently stops new entries
     but permits later settlement checks in the same MCP session.
-  - Keep each game only in its originating MCP session, separate from real
-    records and backups. Explain that the session can end before the chat
-    and that reconnecting cannot recover even pending rounds.
+  - Keep game state and control in the originating MCP session, separate
+    from real records and backups. On explicit request, allow read-only
+    viewing of that game in the local chart. Anyone on the same machine
+    with the exact URL can watch while the backend session holds the game.
+    The URL gives no access to other games or real account data. Explain
+    that the session can end before the chat and that reconnecting cannot
+    recover even pending rounds.
 
 The following rules govern real Predict games and account access.
 

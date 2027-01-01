@@ -8,6 +8,8 @@ import { SUI_MAINNET_CHAIN_IDENTIFIER } from "../src/core/suiEndpoint.js";
 import { decodeBtcEvent, predictStream } from "../src/core/read/predictStream.js";
 import { PREDICT_STREAM, spotFrame, type SpotFrame } from "../src/core/read/predictSpot.js";
 import { createReviewRequestHandler } from "../src/review-server/server.js";
+import { observePredict } from "../src/core/read/deepbookPredict.js";
+import { predictFixture } from "./fixtures/predict.js";
 import { SpotChart } from "../src/predict/spot.js";
 
 const pkg = config.packages.propbook;
@@ -186,11 +188,15 @@ it("keeps stream requests public, scoped and cancellable through the actual hand
     return true;
   });
   const read = vi.fn();
+  const gameId = "abcdef01-0123-4321-8123-0123456789ab";
+  const view = {gameId,status:"open" as const,availableRaw:"1000000",confirmedNetRaw:"0",outstandingRiskRaw:"0",
+    pendingCount:0,nextPendingExpiry:null,pending:null,settled:null};
+  const simulation = vi.fn((id:string) => id === gameId ? view : undefined);
   const handle = createReviewRequestHandler({logger:{info(){},warn(){},error(){}},
-    predict:{url:"http://127.0.0.1:8080/predict",stream,read}});
-  async function request(headers:Record<string,string>,url="/api/predict") {
+    predict:{url:"http://127.0.0.1:8080/predict",stream,read,simulation}});
+  async function request(headers:Record<string,string>,url="/api/predict",live = true) {
     const res = Object.assign(new EventEmitter(),{writeHead:vi.fn(),setHeader:vi.fn(),end:vi.fn(),write:vi.fn()});
-    await handle({url,method:"GET",headers:{host:"127.0.0.1:8080","x-sui-mcp-predict":"1",[PREDICT_STREAM]:"1",
+    await handle({url,method:"GET",headers:{host:"127.0.0.1:8080","x-sui-mcp-predict":"1",...(live ? {[PREDICT_STREAM]:"1"} : {}),
       ...headers}} as unknown as IncomingMessage,res as unknown as ServerResponse);
     return res;
   }
@@ -202,6 +208,19 @@ it("keeps stream requests public, scoped and cancellable through the actual hand
   expect(res.write).toHaveBeenCalledWith('{"kind":"interrupted"}\n');
   res.emit("close");
   expect(stream.mock.calls[0]![1].aborted).toBe(true);
+  const api = "/api/predict/simulation/" + gameId;
+  for (const key of ["cookie","authorization","origin","x-sui-predict-view","x-sui-predict-selection",PREDICT_STREAM,"x-sui-predict-expiry"])
+    expect((await request({[key]:"invalid"},api,false)).writeHead.mock.calls[0]![0]).toBeGreaterThanOrEqual(400);
+  for (const path of [api+"?amount=5",api+"/",api.replace(gameId,gameId.toUpperCase())])
+    expect((await request({},path,false)).writeHead.mock.calls[0]![0]).toBeGreaterThanOrEqual(400);
+  expect(simulation).not.toHaveBeenCalled();
+  expect((await request({},api.slice(0,-1)+"c",false)).writeHead.mock.calls[0]![0]).toBe(404);
+  const expires = "1970-01-01T00:02:00.000Z";
+  const response = await request({"x-sui-predict-expiry":expires},api,false);
+  expect(simulation).toHaveBeenCalledWith(gameId,expires);
+  expect(response.end).toHaveBeenCalledWith(JSON.stringify(view));
+  expect(response.setHeader).toHaveBeenCalledWith("cache-control","no-store");
+  expect(stream).toHaveBeenCalledOnce();
   expect(read).not.toHaveBeenCalled();
 });
 
@@ -257,4 +276,61 @@ it("never animates joined or recovered samples and expires a quiet live quote",a
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
+});
+
+it("shares only future observations and cancels only after the last viewer leaves", async () => {
+  vi.useFakeTimers();
+  const first = Promise.withResolvers<void>();
+  const signals: AbortSignal[] = [];
+  const read = vi.fn(async (_input: object, signal: AbortSignal) => {
+    signals.push(signal);
+    const turn = signals.length;
+    if (turn === 1) {
+      await first.promise;
+      return observePredict(() => ({clock:async () => ({time:61001n,checkpoint:1n}),
+        sample:async () => predictFixture().sample}),{});
+    }
+    await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    throw Error("source unavailable");
+  });
+  const handle = createReviewRequestHandler({logger:{info(){},warn(){},error(){}},
+    predict:{url:"http://127.0.0.1:8080/predict",read}});
+  function open(url = "/api/predict") {
+    const res = Object.assign(new EventEmitter(),{destroyed:false,writeHead:vi.fn(),setHeader:vi.fn(),end:vi.fn()});
+    const done = handle({url,method:"GET",headers:{host:"127.0.0.1:8080","x-sui-mcp-predict":"1"}} as unknown as IncomingMessage,res as unknown as ServerResponse);
+    return {res,done,close() { res.destroyed = true; res.emit("close"); }};
+  }
+  try {
+    const a = open(), b = open(), peer = open();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledOnce();
+    a.close();
+    expect(signals[0]!.aborted).toBe(false);
+    const c = open();
+    first.resolve();
+    await a.done;
+    await b.done;
+    await peer.done;
+    expect(a.res.end).not.toHaveBeenCalled();
+    expect(b.res.writeHead.mock.calls[0]![0]).toBe(200);
+    expect(peer.res.end).toHaveBeenCalledWith(b.res.end.mock.calls[0]![0]);
+    expect(c.res.end).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2998);
+    expect(read).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    // One comparison can overlap a shared market read, even across budgets.
+    const comparison = open("/api/predict?amount=5");
+    expect(read.mock.calls[2]?.[0]).toEqual({amount:"5"});
+    const excess = open("/api/predict?amount=10");
+    await excess.done;
+    expect(excess.res.writeHead.mock.calls[0]![0]).toBe(429);
+    expect(read).toHaveBeenCalledTimes(3);
+    c.close();
+    expect(signals[1]!.aborted).toBe(true);
+    expect(signals[2]!.aborted).toBe(false);
+    await c.done;
+    comparison.close();
+    await comparison.done;
+  } finally { vi.useRealTimers(); }
 });

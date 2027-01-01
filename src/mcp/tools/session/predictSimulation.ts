@@ -1,7 +1,8 @@
+import { simulationPage, simulationTarget } from "../../../core/read/predictSimulationView.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { PredictSimulation, simulationChoice, simulationReport, simulationResult,
-  simulationTarget, simulationTerms, simulationWaitOutcome } from "../../../core/session/predictSimulation.js";
+  simulationTerms, simulationWaitOutcome } from "../../../core/session/predictSimulation.js";
 import { marketSchema } from "../../../core/session/predictMarkets.js";
 import { timeoutInputSchema } from "./shared.js";
 import { WaitRequestAbortedError } from "../../../core/session/wait.js";
@@ -68,7 +69,7 @@ export function registerPredictSimulation(server: McpServer, deps: McpServerDeps
       const generation = deps.marketReadLifetime?.();
       const lifetime = generation ? AbortSignal.any([connection.signal, generation]) : connection.signal;
       lifetime.throwIfAborted();
-      const store = new PredictSimulation();
+      const store = new PredictSimulation(deps.simulationViews);
       active = { store, lifetime };
       lifetime.addEventListener("abort", () => {
         active = undefined;
@@ -78,6 +79,27 @@ export function registerPredictSimulation(server: McpServer, deps: McpServerDeps
     const signal = AbortSignal.any([request, active.lifetime]);
     return { store: active.store, signal, guard() { signal.throwIfAborted(); deps.assertCurrent?.(); } };
   }
+
+  server.registerTool(
+    TOOL_NAMES.readGetPredictUrl,
+    {
+      title: "Locate the DeepBook Predict view",
+      description: "Locates the public BTC chart or, with gameId, a locally viewable virtual game in this MCP session.",
+      inputSchema: simulationTarget.partial(),
+      outputSchema: successOutputSchema({ url: z.url(), display: z.string() }),
+      annotations: { readOnlyHint: true, openWorldHint: false }
+    },
+    async ({ gameId }) => {
+      deps.assertCurrent?.();
+      if (gameId && !active?.store.ownsView(gameId)) return missingGame();
+      if (!deps.predictUrl) throw new Error("Predict view unavailable.");
+      return okToolResult({
+        url: gameId ? new URL(simulationPage + gameId, deps.predictUrl).href : deps.predictUrl,
+        display: (gameId ? "Virtual game only. Anyone local with this URL can watch until the backend session ends or data is replaced. Abrupt app exit may leave access active. Closing the view does not end play. " : "") +
+          "Location only. For an explicit Predict screen request, open this local URL in the Host's right-hand built-in browser and inspect the rendered BTC view. If unsupported or unconfirmed, report that and give verified " + (gameId ? "read_get_predict_simulation" : "read_get_deepbook_predict") + " results. Never substitute a chat link, live card or external browser."
+      });
+    }
+  );
 
   registerSuiMcpTool(server, TOOL_NAMES.sessionStartPredictSimulation, {
     title: "Start a virtual Predict game",
