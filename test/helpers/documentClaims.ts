@@ -55,8 +55,19 @@ function introducesForbiddenExample(text: string): boolean {
  */
 export function claimUnits(source: string, file: string): ClaimUnit[] {
   const units: ClaimUnit[] = [];
+  const newlines = [...source.matchAll(/\n/g)].map((match) => match.index);
+  const lineAt = (offset: number) => {
+    let low = 0, high = newlines.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (newlines[middle]! < offset) low = middle + 1;
+      else high = middle;
+    }
+    return low + 1;
+  };
   const emit = (text: string, offset: number, introduction?: string, forbiddenExample = false) => {
-    for (const clause of clauses(text)) units.push({ file, line: source.slice(0, offset).split("\n").length,
+    const line = lineAt(offset);
+    for (const clause of clauses(text)) units.push({ file, line,
       text: clause, ...(introduction ? { introduction } : {}), ...(forbiddenExample ? { forbiddenExample: true } : {}) });
   };
   if (/\.[cm]?tsx?$/.test(file)) {
@@ -164,8 +175,11 @@ function denied(text: string, term: RegExpMatchArray, negators: RegExp): boolean
   return /^\s*:\s*(?:not\b(?!\s+(?:only|merely|just)\b)|unsupported\b|unavailable\b|out of scope\b)/i.test(after);
 }
 
-export function unnegatedClaims(source: string, file: string, terms: RegExp): ClaimUnit[] {
-  return claimUnits(source, file).filter((unit) => {
+/** Several patterns share one analysis of the source. Each is judged separately,
+ * in order, so overlapping patterns report their own claims. */
+export function unnegatedClaims(source: string, file: string, patterns: RegExp | readonly RegExp[]): ClaimUnit[] {
+  const units = claimUnits(source, file);
+  return [patterns].flat().flatMap((terms) => units.filter((unit) => {
     if (unit.forbiddenExample) return false;
     return matches(terms, unit.text).some((term) => {
       if (denied(unit.text, term, negative)) return false;
@@ -177,7 +191,7 @@ export function unnegatedClaims(source: string, file: string, terms: RegExp): Cl
       }
       return true;
     });
-  });
+  }));
 }
 
 export function unsupportedJsonRpcClaims(source: string, file: string): ClaimUnit[] {

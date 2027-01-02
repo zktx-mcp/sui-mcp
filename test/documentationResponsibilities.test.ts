@@ -410,7 +410,7 @@ describe("retired card instructions across current reader surfaces", () => {
     /local confirmation stage describes presentation|New purpose cards remain available during initialization or failure/i,
     /operation in closed card data/i
   ];
-  const retiredInstructions = (source: string, file: string) => retired.flatMap((claim) => unnegatedClaims(source, file, claim));
+  const retiredInstructions = (source: string, file: string) => unnegatedClaims(source, file, retired);
   const files = ["README.md", "docs/MCP_SETUP.md", "docs/MCP_TOOLS.md", "docs/AGENT_BEHAVIOR.md", "docs/WALLET_CONNECTION.md", "docs/FRONTEND_POLICY.md", "docs/SDK_API.md", "docs/UTILITY_INDEX.md"];
   it.each(files)("does not retain retired instructions in another section of %s", (file) => {
     expect(retiredInstructions(read(file), file)).toEqual([]);

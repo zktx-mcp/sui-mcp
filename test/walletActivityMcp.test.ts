@@ -26,6 +26,7 @@ import { findForbiddenMcpFields } from "../src/core/action/forbiddenFields.js";
 import { DEFAULT_SUI_GRPC_URL, DEFAULT_SUI_GRAPHQL_URL } from "../src/runtime/config.js";
 import { Transaction } from "@mysten/sui/transactions";
 import { BUILD_CHAIN, validityExpiration } from "./fixtures/deepbookBuildClient.js";
+import { onDemandOutputValidation } from "./helpers/outputValidation.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
@@ -37,7 +38,7 @@ async function harness(ui = true, receiptDetails = false, accountReader?: NonNul
   const deps = { sessions: f.sessions, activityStore: f.activity, cards: { store: f.cards }, workflow: f.workflow, logger: f.logger } as unknown as McpServerDeps;
   registerCardTools(server, deps); registerSessionTools(server, deps); registerActionTools(server, deps);
   registerReviewActivityListTool(server, deps); registerReviewActivitySummaryTools(server, deps);
-  const client = new Client({ name: "wallet-flow-client", version: "1" }, { capabilities: ui ? { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } : {} });
+  const client = new Client({ name: "wallet-flow-client", version: "1" }, { jsonSchemaValidator: onDemandOutputValidation(), capabilities: ui ? { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } : {} });
   const [a, b] = InMemoryTransport.createLinkedPair(); await server.connect(b); await client.connect(a);
   cleanups.push(async () => { await client.close(); await server.close(); f.close(); });
   const call = (name: string, input: Record<string, unknown> = {}) => f.run(() => client.callTool({ name, arguments: input }));

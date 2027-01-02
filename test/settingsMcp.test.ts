@@ -20,6 +20,7 @@ import type { SettingsFileDisplay } from "../src/mcp-ui/contracts.js";
 import type { CallToolResult, ClientCapabilities } from "@modelcontextprotocol/client";
 import { settingsWorkflowFixture } from "./fixtures/settingsWorkflow.js";
 import { deferred } from "./fixtures/walletWorkflow.js";
+import { onDemandOutputValidation } from "./helpers/outputValidation.js";
 import { SIGN_DISPATCH_DECISION_GRACE_MS } from "../src/core/session/transactionRequest.js";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -31,7 +32,7 @@ async function fixture(ui = true, options: Parameters<typeof settingsWorkflowFix
     localSettings: f.localSettings, sessions: f.wallet.sessions, logger: f.wallet.logger };
   registerCardTools(server, deps);
   registerSettingsTools(server, deps);
-  const client = new Client({ name: clientOptions?.name ?? "settings-ui-fixture", version: "1" }, { capabilities: clientOptions?.capabilities ?? (ui ? { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } : {}) });
+  const client = new Client({ name: clientOptions?.name ?? "settings-ui-fixture", version: "1" }, { jsonSchemaValidator: onDemandOutputValidation(), capabilities: clientOptions?.capabilities ?? (ui ? { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } : {}) });
   const [transport, peer] = InMemoryTransport.createLinkedPair();
   const outgoing: unknown[] = [];
   const send = peer.send.bind(peer);

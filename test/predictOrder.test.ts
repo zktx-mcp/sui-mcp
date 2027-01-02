@@ -93,6 +93,11 @@ function placement(account: string, digest: string, newBalance: bigint) {
     event(queuePrefix + "OrderEnqueued",account,placed)]);
 }
 
+// These restores check Predict history. settingsWorkflow.test.ts covers the same
+// validation across the worker boundary.
+const restoreFixture = () => settingsWorkflowFixture({
+  validateUpload: async bytes => validateBackupBytes(bytes,validateSupportedAdapterLifecycle) });
+
 it.each(["strategy","strategy recovery","strategy deadline","opposing","payment","refund","declined","late","settings","revised","balance","fee","unknown","obsolete","interrupted"] as const)(
   "binds a WalletConnect order from reviewed bytes to the recorded game and keeper evidence (%s)", async scenario => {
   let client: ReturnType<typeof createDeepbookBuildClient>;
@@ -266,7 +271,7 @@ it.each(["strategy","strategy recovery","strategy deadline","opposing","payment"
       f.advance(Date.parse(open.snapshot.expiresAt)-f.now().getTime()+1);
       expect(outcome()?.ended).toBe("interrupted");
       const backup = f.run(() => f.localData.exportLocalDataSync());
-      const restored = await settingsWorkflowFixture();
+      const restored = await restoreFixture();
       try {
         await confirmSettingsRecords(restored, backup);
         const w = restored.wallet;
@@ -509,7 +514,7 @@ it.each(["strategy","strategy recovery","strategy deadline","opposing","payment"
         const history = () => next.run(() => next.activity.listPredictPreparations(account,{preparationId}));
         expect(history()).toMatchObject([{ledger:{outstandingRiskRaw:"0",orders:[{attemptId,canCheckResult:true,
           requestStatus:"outcome_unknown",order:{status:"not_submitted"}}]}}]);
-        const restored = await settingsWorkflowFixture();
+        const restored = await restoreFixture();
         try {
           await confirmSettingsRecords(restored,next.run(() => next.localData.exportLocalDataSync()));
           const w = restored.wallet;
@@ -796,7 +801,7 @@ it.each(["strategy","strategy recovery","strategy deadline","opposing","payment"
       ]}}});
       expect(f.run(() => games.game(account,{...t.selection,revision:2,budgetRaw:"10000"}))).toBeDefined();
       expect(f.run(() => games.game(account,{...t.selection,revision:2,budgetRaw:"10001"}))).toBeUndefined();
-      const restored = await settingsWorkflowFixture();
+      const restored = await restoreFixture();
       try {
         const backup = f.run(() => f.localData.exportLocalDataSync());
         expect(JSON.stringify(backup)).not.toContain("original-thread-id");
@@ -865,7 +870,7 @@ it.each(["strategy","strategy recovery","strategy deadline","opposing","payment"
     }
     if (scenario === "payment") {
       expect(f.run(() => f.records.verifiedOrderEnqueue(digest,account))).toEqual(evidence.enqueue);
-      const restored = await settingsWorkflowFixture();
+      const restored = await restoreFixture();
       try {
         await confirmSettingsRecords(restored, archive);
         const wallet = restored.wallet;

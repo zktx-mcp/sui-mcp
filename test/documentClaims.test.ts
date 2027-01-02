@@ -72,6 +72,14 @@ describe("document claim boundaries", () => {
     expect(failure).toMatchObject({ file: "fixture.md", line: 3, text: "This server provides signing readiness." });
   });
 
+  it("judges overlapping patterns separately and in order", () => {
+    const text = "# Evidence\n\nThis server provides signing readiness.\n\nSigning readiness is not supported.\n\nIt provides readiness proof.";
+    const both = { file: "fixture.md", line: 3, text: "This server provides signing readiness." };
+    expect(unnegatedClaims(text, "fixture.md", [readiness, /readiness/i])).toEqual([
+      both, both, { file: "fixture.md", line: 7, text: "It provides readiness proof." }
+    ]);
+  });
+
   it("reads TypeScript literals independently without treating code as Markdown or executing it", () => {
     const source = [
       'const unrelated = "This server does not calculate tax.";',

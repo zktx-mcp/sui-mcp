@@ -62,6 +62,7 @@ import {
 } from "../src/mcp/serverInfo.js";
 import { TOOL_NAMES } from "../src/mcp/toolNames.js";
 import { unnegatedClaims } from "./helpers/documentClaims.js";
+import { onDemandOutputValidation } from "./helpers/outputValidation.js";
 import { TestSqliteActivityStore } from "./fixtures/sqliteActivity.js";
 import { coinInfoService, MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
 import {
@@ -188,7 +189,8 @@ async function connectTestClient(
       scanId: () => `${options.scanIdPrefix ?? "scan_test"}_${++scanCounter}`
     })
   });
-  const client = new Client({ name: "test-client", version: "0.0.0" }, { capabilities: { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } });
+  const client = new Client({ name: "test-client", version: "0.0.0" }, { jsonSchemaValidator: onDemandOutputValidation(),
+    capabilities: { extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } } } });
 
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
