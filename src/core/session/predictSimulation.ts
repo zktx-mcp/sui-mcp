@@ -4,7 +4,7 @@ import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { orderSelectionSchema } from "../action/predictOrder.js";
-import { predictOutcome } from "../read/deepbookPredict.js";
+import { predictOutcome } from "../read/predictSpot.js";
 import { DEFAULT_WAIT_TIMEOUT_MS, sleepMs } from "./wait.js";
 import { PREDICT_POLL_MS, ordered, predictObservationSchema, type PredictObservation } from "../read/predictObservation.js";
 import { displayPredictUsdc } from "../read/predictUnits.js";
@@ -96,12 +96,15 @@ export class PredictSimulation {
     return this.views?.get(gameId) === this;
   }
 
-  view(gameId: string, expiresAt?: string): SimulationView | undefined {
-    const game = this.report(gameId, expiresAt);
+  view(gameId: string, expiresAt?: string, follow?: string[]): SimulationView | undefined {
+    const confirmations: SimulationView["confirmations"] = [];
+    const game = this.report(gameId, expiresAt, follow?.length ? result => {
+      if (follow.includes(result.expiresAt)) confirmations.push(result);
+    } : undefined);
     if (!game) return;
     const { terms, capacityRaw, round, ...totals } = game;
     const pending = round && round.expiresAt === expiresAt && round.outcome === null ? pendingFill(round) : null;
-    return simulationView.parse({ ...totals, pending });
+    return simulationView.parse({ ...totals, pending, confirmations });
   }
 
   private game(gameId: string) {
@@ -109,7 +112,8 @@ export class PredictSimulation {
       { terms: string; ended: number } | undefined;
   }
 
-  private report(gameId: string, expiresAt?: string): Report | undefined {
+  private report(gameId: string, expiresAt?: string,
+    onSettled?: (result: NonNullable<Report["settled"]>) => void): Report | undefined {
     const game = this.game(gameId);
     if (!game) return;
     const terms: Terms = JSON.parse(game.terms);
@@ -127,6 +131,7 @@ export class PredictSimulation {
       } else {
         confirmed += BigInt(netRaw);
         settled = { expiresAt: expiry, side, outcome, payoutRaw, netRaw };
+        onSettled?.(settled);
         if (outcome === side) wins++;
         else losses++;
         // Results beyond a gap count immediately, but cannot establish a streak yet.

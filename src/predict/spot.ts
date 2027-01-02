@@ -20,6 +20,7 @@ export class SpotChart {
   private validThrough = 0;
   private limit:bigint|null = null;
   private latestLive = 0;
+  private liveSample: Sample | undefined;
   private snapshotGap = true;
   private lostFreshness = false;
   private snapshotTime = 0;
@@ -27,7 +28,8 @@ export class SpotChart {
   private snapshotStamp = 0;
   private freshTimer:number|undefined;
 
-  constructor(private readonly changed:(added:boolean,reset:boolean)=>void) {}
+  constructor(private readonly changed:(added:boolean,reset:boolean)=>void,
+    private readonly beforeLive?:(sourceTime:number)=>void) {}
 
   get live() {
     return !this.interrupted && this.latestLive > 0;
@@ -49,6 +51,16 @@ export class SpotChart {
     const wall = Date.now();
     if (!this.live || performance.now() >= this.validUntil || wall >= this.validThrough) return "unknown";
     return spotFreshness(BigInt(this.latestLive),BigInt(Math.floor(Math.max(this.now(),wall))),this.limit);
+  }
+
+  // Only a live event can supply the expiry estimate. History can replace
+  // chart samples, but cannot introduce a quote or restore lost freshness.
+  expiryPrice(start:number, end:number, crossing:number) {
+    const point = this.liveSample;
+    if (!point || point.time < start || point.time > end || this.lostFreshness ||
+        this.freshness() !== "fresh" || crossing >= this.validThrough ||
+        spotFreshness(BigInt(point.time),BigInt(Math.floor(crossing)),this.limit) !== "fresh") return;
+    return point.price;
   }
 
   private age() {
@@ -145,6 +157,7 @@ export class SpotChart {
         if (point.time < (prior?.time ?? 0) || point.time <= this.latestLive || point.time <= this.interruptedAt) return;
         if (point.time === prior?.time && (prior.price.raw !== point.raw || prior.price.decimals !== point.decimals))
           throw Error("Conflicting price evidence");
+        this.beforeLive?.(point.time);
         const localGap = this.live && (point.gap || this.lostFreshness || this.freshness() !== "fresh");
         this.lostFreshness = false;
         reset = this.interrupted || point.gap || localGap;
@@ -154,7 +167,8 @@ export class SpotChart {
         this.latestLive = point.time;
         this.miss();
         if (prior?.time === point.time) this.samples.pop();
-        this.append({...sample(point),gap:reset,localGap});
+        this.liveSample = {...sample(point),gap:reset,localGap};
+        this.append(this.liveSample);
         added = this.freshness() === "fresh";
       }
     }
@@ -167,6 +181,7 @@ export class SpotChart {
     this.stream = undefined;
     this.interrupted = true;
     this.interruptedAt = this.samples.at(-1)?.time ?? 0;
+    this.liveSample = undefined;
     this.latestLive = this.validUntil = 0;
     this.lostFreshness = false;
     this.miss();

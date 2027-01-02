@@ -34,3 +34,7 @@ export function differenceUsd(price:Price, reference:Price) {
 export function spotFreshness(time:bigint, now:bigint, limit:bigint|null) {
   return limit == null || time > now ? "unknown" : now - time <= limit ? "fresh" : "stale";
 }
+
+export function predictOutcome(price: bigint, reference: bigint) {
+  return price > reference ? "UP" as const : "DOWN" as const;
+}

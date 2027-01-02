@@ -703,6 +703,10 @@ uses the same chart with virtual USDC totals, a matching fill and the
 latest settled result by expiry. Anyone local with the exact URL can
 watch. GET `/api/predict/simulation/<gameId>` reads only that game's
 session-local evidence under the same loopback and data request rules.
+The optional `x-sui-predict-expiry` header selects the current pending
+fill. On this game GET only, `x-sui-predict-follow` selects up to ten
+distinct comma-separated UTC minute expiries with millisecond precision
+for stored confirmations. Rotate outstanding expiries on ordinary reads.
 The spectator view has no real-game panel, comparison inputs or game
 controls. Keep movement separate from recorded virtual results.
 Closing the view leaves chat and game lifetimes unchanged. Settlement checks
@@ -720,9 +724,20 @@ sub-cent signs and make exact values available in details.
 Keep a matching chip on its own side of the reference with its cost.
 Separate conditional gross payout, earliest pending fill, aggregate exposure
 and the latest recorded result. Use the session's record and confirmed
-streak. Emphasize a newly observed latest win with returning chips and a
-loss with fragments. Show a combo only for consecutive confirmed wins
-through that expiry. Never replay effects on redraw or recovery. Respect
+streak. At chart expiry, emphasize an estimated win with confetti or an
+estimated loss with fragments once for a matched virtual fill. Use only
+a live BTC observation from that round at or before expiry that remains
+fresh through detection of the crossing, including a delayed read. Keep the
+estimate visibly provisional and show Payout pending for an estimated win.
+Without that evidence, show Awaiting result. Only official settlement
+updates totals. Report the confirmed virtual payout and net by expiry for
+newly observed latest results and late results for fills watched at expiry.
+Highlight corrections near the balance. Show each expiry once per update
+and keep a different latest result visible. Keep effects behind the game
+panel. Return chips only for confirmed wins. Show
+combo text only on confirmation of the greatest settled expiry when no
+earlier fill remains unresolved, using the session's confirmed streak.
+Never replay the verdict on confirmation, redraw or recovery. Respect
 reduced motion, retain textual facts and stop effects when hidden.
 
 The public screen keeps personal games locked until the person transfers

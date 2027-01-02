@@ -1,6 +1,6 @@
 # Predict simulation workspace
 
-Sui MCP 0.11.1 · `suimcp://docs/workspace`
+Sui MCP 0.11.2 · `suimcp://docs/workspace`
 
 For the person's project agent in Codex or Claude Code. Use this resource
 when the person wants to work on Predict simulation strategies in the
@@ -85,7 +85,7 @@ originals. If anything changed, stop and compare again.
 
 ```markdown
 <!-- sui-mcp-predict begin -->
-Sui MCP 0.11.1 · Predict simulation workspace
+Sui MCP 0.11.2 · Predict simulation workspace
 For project strategy requests, read the connected server's suimcp://docs/workspace
 and follow its checks before using skills/system/sui-mcp-predict/SKILL.md.
 Personal strategies live in skills/user/predict/ and requested virtual notes
@@ -103,7 +103,7 @@ name: sui-mcp-predict
 description: Design and manage personal DeepBook Predict simulation strategies, run virtual games on request and improve rules using observed results or saved records.
 ---
 
-Sui MCP 0.11.1 · Simulation only
+Sui MCP 0.11.2 · Simulation only
 
 Follow the project checks in `suimcp://docs/workspace` once per task and
 again on reconnection, using `read_get_server_status` and the resource

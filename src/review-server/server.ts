@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { simulationApi, simulationPage, simulationId, simulationExpiry, type SimulationView } from "../core/read/predictSimulationView.js";
+import { simulationApi, simulationPage, simulationId, simulationExpiry, simulationFollow, followedExpiries, type SimulationView } from "../core/read/predictSimulationView.js";
 import { PREDICT_STREAM } from "../core/read/predictSpot.js";
 import type { predictStream } from "../core/read/predictStream.js";
 import { predictInputSchema } from "../core/read/deepbookPredict.js";
@@ -15,7 +15,7 @@ import { ALLOWED_HOSTNAMES } from "./reviewServerPolicy.js";
 // The shared runtime serves authenticated private MCP/control routes itself.
 // The public page and market read never carry a personal viewing grant.
 type Predict = {
-  simulation?(gameId: string, expiresAt?: string): SimulationView | undefined;
+  simulation?(gameId: string, expiresAt?: string, follow?: string[]): SimulationView | undefined;
   url: string; stream?:ReturnType<typeof predictStream>; saved?(proof:string,page:SavedPage):unknown; read(input: { amount?: string | undefined }, signal: AbortSignal): Promise<PredictObservation> };
 
 // Group only requests waiting before the observation starts. A later viewer
@@ -89,15 +89,17 @@ export function createReviewRequestHandler(options: { logger: Logger; predict?: 
         response.setHeader("referrer-policy", "no-referrer");
         response.setHeader("cross-origin-resource-policy", "same-origin");
         const expiry = headers[simulationExpiry];
-        if ((expiry !== undefined && !gameId) || ((gameId || spectator) &&
+        const follow = headers[simulationFollow];
+        if (((expiry !== undefined || follow !== undefined) && !gameId) || ((gameId || spectator) &&
             (request.url !== path || headers[PREDICT_PROOF] !== undefined || headers[PREDICT_SELECTION] !== undefined ||
               headers[PREDICT_STREAM] !== undefined))) {
           sendJson(response, 400, { error: "invalid_input" }); return;
         }
         if (gameId) {
           const parsed = expirySchema.optional().safeParse(expiry);
-          if (!parsed.success) { sendJson(response, 400, { error: "invalid_input" }); return; }
-          const view = predict.simulation?.(gameId, parsed.data);
+          const selected = followedExpiries.optional().safeParse(follow);
+          if (!parsed.success || !selected.success) { sendJson(response, 400, { error: "invalid_input" }); return; }
+          const view = predict.simulation?.(gameId, parsed.data, selected.data);
           if (!view || view.gameId !== gameId) { sendJson(response, 404, { error: "view_unavailable" }); return; }
           sendJson(response, 200, view);
           return;

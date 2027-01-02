@@ -8,10 +8,10 @@ Use [Node.js 24 with npm](https://nodejs.org/en/download) and an app that can ru
 
 **Already using Sui MCP?** Keep your data and backups. Upgrading from Sui MCP 0.10.x on npm requires a new folder. [Follow the update steps before installing](docs/MCP_SETUP.md#updating-an-existing-sui-mcp-installation).
 
-1. Run `npm view @zktx.io/sui-mcp@0.11.1 version` in a terminal. If it returns `0.11.1`, install the scoped package below. Otherwise [check availability](docs/MCP_SETUP.md#npm-command-returns-404) before proceeding. The unscoped package belongs to another project.
+1. Run `npm view @zktx.io/sui-mcp@0.11.2 version` in a terminal. If it returns `0.11.2`, install the scoped package below. Otherwise [check availability](docs/MCP_SETUP.md#npm-command-returns-404) before proceeding. The unscoped package belongs to another project.
 
    ```sh
-   npm install -g @zktx.io/sui-mcp@0.11.1
+   npm install -g @zktx.io/sui-mcp@0.11.2
    ```
 
 2. Add a local **stdio** server in your app. Set both name and command to `sui-mcp`. Leave arguments and environment empty for a new installation. [Codex](docs/MCP_SETUP.md#codex) · [Claude Desktop](docs/MCP_SETUP.md#claude-desktop) · [Claude Code](docs/MCP_SETUP.md#claude-code) · [Cursor](docs/MCP_SETUP.md#cursor) · [Antigravity](docs/MCP_SETUP.md#antigravity-app)
@@ -20,7 +20,7 @@ Use [Node.js 24 with npm](https://nodejs.org/en/download) and an app that can ru
 
    > Show the Sui MCP package, server name, version and network. Is the DeepBook Predict market tool registered? Which USDC trading pairs are in the DeepBook pool list?
 
-Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.11.1` and `mainnet` from `read_get_server_status`, with `read_get_deepbook_predict` in `implementedTools`. The pairs come from the built-in list via `read_list_deepbook_pools`. Live prices require a separate read. [Troubleshooting](docs/MCP_SETUP.md#troubleshooting)
+Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.11.2` and `mainnet` from `read_get_server_status`, with `read_get_deepbook_predict` in `implementedTools`. The pairs come from the built-in list via `read_list_deepbook_pools`. Live prices require a separate read. [Troubleshooting](docs/MCP_SETUP.md#troubleshooting)
 
 ## Try it
 

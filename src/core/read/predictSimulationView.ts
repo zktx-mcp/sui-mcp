@@ -6,6 +6,11 @@ export const simulationPage = PREDICT_PAGE + "/simulation/";
 export const simulationApi = PREDICT_API + "/simulation/";
 export const simulationExpiry = "x-sui-predict-expiry";
 
+export const simulationFollow = "x-sui-predict-follow";
+export const followLimit = 10;
+export const followedExpiries = z.string().max(25 * followLimit - 1).transform(value => value.split(","))
+  .pipe(z.array(expirySchema).max(followLimit)).refine(values => new Set(values).size === values.length);
+
 export function simulationId(path: string, prefix: string) {
   if (!path.startsWith(prefix)) return;
   const id = path.slice(prefix.length);
@@ -27,5 +32,8 @@ export const simulationTotals = simulationTarget.extend({
   wins: z.int().nonnegative(), losses: z.int().nonnegative(), winStreak: z.int().nonnegative(),
   winRateBps: z.int().min(0).max(10000).nullable()
 });
-export const simulationView = simulationTotals.extend({ pending: fill.nullable() });
+export const simulationView = simulationTotals.extend({
+  pending: fill.nullable(),
+  confirmations: z.array(simulationTotals.shape.settled.unwrap()).max(followLimit)
+});
 export type SimulationView = z.infer<typeof simulationView>;

@@ -13,6 +13,7 @@ class Node extends EventTarget {
   value = "";
   clientWidth = 340;
   clientHeight = 180;
+  scrollTop = 0;
   left = 0;
   top = 0;
   getBoundingClientRect() {
@@ -584,10 +585,10 @@ it("keeps prior facts stale until confirmation and separates recovered samples a
   }
 });
 
-it("watches only the selected virtual game and clears its position on loss of access", async () => {
+function spectatorFixture(start = 61001) {
   vi.resetModules();
   vi.useFakeTimers();
-  vi.setSystemTime(61001);
+  vi.setSystemTime(start);
   const gameId = "abcdef01-0123-4321-8123-0123456789ab";
   const nodes = new Map<string, Node>();
   function node(id:string) {
@@ -614,8 +615,8 @@ it("watches only the selected virtual game and clears its position on loss of ac
     await writer.write(new TextEncoder().encode(JSON.stringify(frame)+"\n"));
     await vi.advanceTimersByTimeAsync(0);
   }
-  let available = true, ended = false;
-  let held: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  const state = {available:true, ended:false, ledger:0,
+    held:undefined as ReturnType<typeof Promise.withResolvers<void>> | undefined};
   const fetch = vi.fn(async (url:string, init:RequestInit) => {
     const headers = new Headers(init.headers);
     if (headers.has(PREDICT_STREAM)) {
@@ -626,14 +627,15 @@ it("watches only the selected virtual game and clears its position on loss of ac
       return new Response(channel.readable,{headers:{"content-type":"application/x-ndjson"}});
     }
     if (url === "/api/predict") return Response.json(await observePredict(() => ({
-      clock:async () => ({time:BigInt(Date.now()),checkpoint:1n}), sample:async () => sample
+      clock:async () => ({time:BigInt(state.ledger || Date.now()),checkpoint:1n}), sample:async () => sample
     }),{}));
+    const {held,available,ended} = state;
     if (held) await held.promise;
     if (!available) return new Response("",{status:404});
     const match = headers.get("x-sui-predict-expiry") === expiresAt;
     const fill = {marketId:market.id,referenceRaw:String(market.reference),expiresAt,side:"UP",
       costRaw:"2000000",winningPayoutRaw:"4000000"};
-    return Response.json({gameId,status:ended ? "ended" : "open",availableRaw:ended ? "12000000" : "8000000",
+    return Response.json({gameId,confirmations:[],status:ended ? "ended" : "open",availableRaw:ended ? "12000000" : "8000000",
       confirmedNetRaw:ended ? "2000000" : "0",outstandingRiskRaw:ended ? "0" : "2000000",
       pendingCount:ended ? 0 : 1,nextPendingExpiry:ended ? null : expiresAt,
       wins:ended ? 1 : 0, losses:0, winStreak:ended ? 1 : 0, winRateBps:ended ? 10000 : null,
@@ -641,6 +643,65 @@ it("watches only the selected virtual game and clears its position on loss of ac
       settled:ended ? {expiresAt,side:"UP",outcome:"UP",payoutRaw:"4000000",netRaw:"2000000"} : null});
   });
   vi.stubGlobal("fetch",fetch);
+  return {state,market,gameId,node,doc,motion,send,point,fetch,get frame() { return frame; }};
+}
+
+it.each(["clock","market","delayed market","next point","stale","history","interrupted","hidden"])(
+  "handles a watched expiry with reduced motion via %s", async trigger => {
+  const {state,market,node,doc,send,point,fetch,gameId} = spectatorFixture(116500);
+  try {
+    await import("../src/predict/view.js");
+    await vi.advanceTimersByTimeAsync(2800);
+    await send({kind:"clock",ledger:119300,limit:trigger === "stale" ? "500" : "2000",validFor:8000});
+    const quote = point(119300,"45000000");
+    if (trigger === "history") await send({kind:"history",active:true,points:[quote],partial:true});
+    else await send({kind:"live",point:quote});
+    expect(node("estimate").textContent).toBe("");
+    if (trigger === "market" || trigger === "delayed market") {
+      market.opens += 60000n;
+      market.expires += 60000n;
+      // The 119300 quote survives expiry but expires before a delayed crossing.
+      state.ledger = trigger === "delayed market" ? 121301 : 120001;
+      await vi.advanceTimersByTimeAsync(200);
+    } else if (trigger === "next point") {
+      await send({kind:"live",point:point(120001,"45001000")});
+    } else {
+      if (trigger === "interrupted") await send({kind:"interrupted"});
+      if (trigger === "hidden") {
+        doc.hidden = true;
+        doc.dispatchEvent(new Event("visibilitychange"));
+      }
+      await vi.advanceTimersByTimeAsync(700);
+    }
+    if (trigger === "hidden") {
+      expect(node("estimate").textContent).toBe("");
+      return;
+    }
+    const awaiting = ["stale","interrupted","history","delayed market"].includes(trigger);
+    expect(node("estimate").textContent).toContain(awaiting
+      ? "Awaiting result" : "Estimated loss · Awaiting settlement");
+    expect(node("available").textContent).toBe("8.00");
+    expect(node("record").textContent).toBe("0W 0L");
+    expect(node("verdict").textContent).toBe("");
+    const reads = () => fetch.mock.calls.filter(([url]) => url.endsWith(gameId)).length;
+    const before = reads();
+    state.ended = true;
+    await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
+    expect(node("estimate").textContent).toBe("");
+    expect(node("confirmation").textContent).toContain("Payout 4");
+    expect(node("confirmation").textContent.includes("Estimate corrected")).toBe(!awaiting);
+    expect(node("confirmation").attributes.get("data-corrected")).toBe(String(!awaiting));
+    expect(node("confirmation").textContent).toContain("Last settled");
+    expect(node("settled").textContent).toBe("");
+    expect(node("virtual-details").textContent.match(/Payout 4/g)).toHaveLength(1);
+    expect(node("available").textContent).toBe("12.00");
+    if (trigger === "clock") expect(reads()).toBe(before+1);
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
+
+it("watches only the selected virtual game and clears its position on loss of access", async () => {
+  const fixture = spectatorFixture();
+  const {state,gameId,node,doc,motion,send,point,fetch} = fixture;
   try {
     await import("../src/predict/view.js");
     await vi.advanceTimersByTimeAsync(1);
@@ -673,12 +734,12 @@ it("watches only the selected virtual game and clears its position on loss of ac
     const wind = () => mark("wind").attributes.get("transform");
     const initial = wind();
     await vi.advanceTimersByTimeAsync(200);
-    frame!();
+    fixture.frame!();
     const settled = wind();
     expect(settled).not.toBe(initial);
     const tip = mark("point").attributes.get("cy");
     await vi.advanceTimersByTimeAsync(100);
-    frame!();
+    fixture.frame!();
     expect(wind()).not.toBe(settled);
     expect(mark("point").attributes.get("cy")).toBe(tip);
     expect(mark("wave")).toBeUndefined();
@@ -715,13 +776,13 @@ it("watches only the selected virtual game and clears its position on loss of ac
     expect(node("phase").textContent).toBe("No more bets");
     expect(node("remaining").textContent).toBe("≈ 00:14");
     expect(node("deadline").textContent).toBe("Until expiry");
-    available = false;
+    state.available = false;
     await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
     expect(node("position").textContent).toBe("");
     expect(node("available").textContent).toBe("");
     expect(node("retry-game").hidden).toBe(false);
     expect(node("result").textContent).toBe("DOWN");
-    available = ended = true;
+    state.available = state.ended = true;
     node("retry-game").dispatchEvent(new Event("click"));
     await vi.advanceTimersByTimeAsync(0);
     expect(node("game-state").textContent).toBe("Ended");
@@ -731,7 +792,7 @@ it("watches only the selected virtual game and clears its position on loss of ac
     expect(node("rate").textContent).toBe("100%");
     expect(node("chip").hidden).toBe(true);
     expect(node("available").textContent).toBe("12.00");
-    held = Promise.withResolvers<void>();
+    const held = state.held = Promise.withResolvers<void>();
     await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
     const pending = fetch.mock.calls.filter(([url]) => url.endsWith(gameId)).at(-1)![1].signal!;
     expect(pending.aborted).toBe(false);
@@ -745,7 +806,7 @@ it("watches only the selected virtual game and clears its position on loss of ac
     doc.hidden = true;
     doc.dispatchEvent(new Event("visibilitychange"));
     expect(pending.aborted).toBe(true);
-    expect(frame).toBeUndefined();
+    expect(fixture.frame).toBeUndefined();
     expect(mark("wind")).toBeUndefined();
     held.resolve();
     await vi.advanceTimersByTimeAsync(0);
@@ -768,7 +829,7 @@ it("preserves small signed differences and rounds cents without floating-point c
   expect(tableAmount("120000",6)).toBe("0.12");
 });
 
-it("animates advancing results once and withholds combos across unresolved earlier fills", async () => {
+it("separates expiry effects from confirmed payouts and withholds combos across unresolved earlier fills", async () => {
   const {mountSimulation} = await import("../src/predict/simulation.js");
   const animated = () => {
     const effect = {frames:[] as Keyframe[],setKeyframes(next:Keyframe[]) { this.frames = next; }};
@@ -792,7 +853,7 @@ it("animates advancing results once and withholds combos across unresolved earli
   const gap = {expiresAt:expiry(3),marketId:market.id,referenceRaw:String(market.reference),
     side:"UP",costRaw:"2000000",winningPayoutRaw:"4000000"};
   const win = (round:number) => ({expiresAt:expiry(round),side:"UP",outcome:"UP",payoutRaw:"4000000",netRaw:"2000000"});
-  let snapshot = {gameId,status:"open",availableRaw:"12000000",confirmedNetRaw:"4000000",outstandingRiskRaw:"2000000",
+  let snapshot = {gameId,confirmations:[],status:"open",availableRaw:"12000000",confirmedNetRaw:"4000000",outstandingRiskRaw:"2000000",
     pendingCount:1,nextPendingExpiry:expiry(3) as string|null,earliestPending:gap as typeof gap|null,pending:null,
     settled:win(2),wins:2,losses:0,winStreak:2,winRateBps:10000};
   vi.useFakeTimers();
@@ -810,8 +871,8 @@ it("animates advancing results once and withholds combos across unresolved earli
     expect(banner).not.toHaveBeenCalled();
     snapshot = {...snapshot,settled:win(4),wins:3,availableRaw:"14000000",confirmedNetRaw:"6000000"};
     await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
-    expect(node("verdict").textContent).toBe("WIN");
-    expect(node("won-round").textContent).toBe("UP · 00:04 UTC");
+    expect(node("confirmation").textContent).toContain("00:04 UTC");
+    expect(node("confirmation").textContent).not.toContain("combo");
     const pieces = node("particles").children as ReturnType<typeof animated>[];
     const count = pieces.length;
     const coin = pieces.find(piece => piece.className === "return-chip")!;
@@ -826,25 +887,25 @@ it("animates advancing results once and withholds combos across unresolved earli
     expect(flight.frames.at(-1)!.transform).toContain("translate(-500px,420px)");
     expect(coin.animate).toHaveBeenCalledTimes(1);
     expect(node("particles").children).toHaveLength(count);
-    expect(banner).toHaveBeenCalledTimes(1);
+    expect(banner).not.toHaveBeenCalled();
     snapshot = {...snapshot,nextPendingExpiry:null,earliestPending:null,pendingCount:0,outstandingRiskRaw:"0",
       wins:4,winStreak:4,availableRaw:"18000000",confirmedNetRaw:"8000000"};
     await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
     expect(node("streak").textContent).toBe("4 wins in a row");
-    expect(banner).toHaveBeenCalledTimes(1);
+    expect(banner).not.toHaveBeenCalled();
     snapshot = {...snapshot,settled:win(5),wins:5,winStreak:5,availableRaw:"20000000",confirmedNetRaw:"10000000"};
     await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
-    expect(node("verdict").textContent).toBe("WIN · 5× COMBO!");
+    expect(node("confirmation").textContent).toContain("5× combo");
     view.update(false);
     expect(node("celebration").hidden).toBe(true);
     view.update(true);
     await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
-    expect(banner).toHaveBeenCalledTimes(2);
+    expect(banner).not.toHaveBeenCalled();
     snapshot = {...snapshot,settled:{...win(6),outcome:"DOWN",payoutRaw:"0",netRaw:"-2000000"},
       losses:1,winStreak:0,winRateBps:8333,availableRaw:"18000000",confirmedNetRaw:"8000000"};
     await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
-    expect(node("verdict").textContent).toBe("LOSE");
-    expect(banner).toHaveBeenCalledTimes(3);
+    expect(node("confirmation").textContent).toContain("Lost · Payout 0");
+    expect(banner).not.toHaveBeenCalled();
     view.update(false);
 
     const initial = {...snapshot,availableRaw:"10000000",confirmedNetRaw:"0",wins:0,losses:0,
@@ -865,9 +926,114 @@ it("animates advancing results once and withholds combos across unresolved earli
     expect(node("chip").effect.frames[0]!.translate).toBe("-230px 120px");
     await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
     expect(node("chip").animate).toHaveBeenCalledTimes(1);
+    const before = pieces.length;
+    first.crossExpiry(Date.parse(current.expiresAt),() => ({raw:"45000001",decimals:3,display:"45000.001"}));
     first.render(null,"");
+    expect(node("verdict").textContent).toBe("Estimated win");
+    expect(node("estimate").textContent).toContain("Payout pending");
+    expect(pieces.length).toBeGreaterThan(before);
+    expect(pieces.slice(before).every(piece => piece.className === "confetti")).toBe(true);
+    first.crossExpiry(Date.parse(current.expiresAt)+1,() => undefined);
+    expect(banner).toHaveBeenCalledTimes(1);
     expect(node("chip").hidden).toBe(true);
-    expect(node("pending").textContent).toContain("Awaiting UP");
+    expect(node("pending").textContent).toContain("Earliest pending · UP");
+    entry = {...initial,settled:{...win(2),outcome:"DOWN",payoutRaw:"0",netRaw:"-2000000"},
+      wins:0,losses:1,confirmedNetRaw:"-2000000",availableRaw:"8000000",winRateBps:0};
+    await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
+    expect(node("confirmation").textContent).toContain("Estimate corrected");
+    expect(node("estimate").textContent).toBe("");
+    expect(banner).toHaveBeenCalledTimes(1);
     first.update(false);
+
+    entry = {...initial,availableRaw:"8000000",outstandingRiskRaw:"2000000",pendingCount:1,
+      nextPendingExpiry:current.expiresAt,earliestPending:fill,pending:fill};
+    const loss = mountSimulation(gameId,show,() => loss.render(current,""),motion);
+    loss.update(true,current.expiresAt);
+    await vi.advanceTimersByTimeAsync(0);
+    const after = pieces.length;
+    loss.crossExpiry(Date.parse(current.expiresAt),() => current.referencePriceUsd!);
+    loss.render(null,"");
+    expect(node("verdict").textContent).toBe("Estimated loss");
+    expect(pieces.length).toBeGreaterThan(after);
+    expect(pieces.slice(after).every(piece => piece.className === "fragment")).toBe(true);
+    loss.update(false);
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
+
+it("rotates delayed expiries on existing reads and corrects older results together without a later combo", async () => {
+  const {mountSimulation} = await import("../src/predict/simulation.js");
+  const {market,sample} = predictFixture();
+  const base = (await observePredict(() => ({
+    clock:async () => ({time:61001n,checkpoint:1n}), sample:async () => sample
+  }),{})).current!;
+  const gameId = "abcdef01-0123-4321-8123-0123456789ab";
+  const expiry = (i:number) => new Date((i+2)*60000).toISOString();
+  const fill = (i:number) => ({marketId:market.id,referenceRaw:String(market.reference),expiresAt:expiry(i),
+    side:"UP",costRaw:"1000000",winningPayoutRaw:"2000000"});
+  const win = (i:number) => ({expiresAt:expiry(i),side:"UP",outcome:"UP",payoutRaw:"2000000",netRaw:"1000000"});
+  const batches:string[][] = [];
+  let index = 0;
+  const nodes = new Map<string,Node>();
+  function node(id:string) {
+    if (!nodes.has(id)) nodes.set(id,new Node());
+    return nodes.get(id)!;
+  }
+  vi.useFakeTimers();
+  vi.stubGlobal("document",{getElementById:node});
+  vi.stubGlobal("window",{setTimeout,clearTimeout});
+  vi.stubGlobal("fetch",async (_url:string, init:RequestInit) => {
+    const headers = new Headers(init.headers);
+    const selected = headers.get("x-sui-predict-follow")?.split(",") ?? [];
+    batches.push(selected);
+    const done = index >= 12;
+    const pendingCount = done ? 0 : Math.min(11,index+1);
+    const wins = done ? index : index === 11 ? 1 : 0;
+    return Response.json({gameId,status:"open",pendingCount,wins,losses:0,
+      confirmedNetRaw:String(wins*1000000),availableRaw:String((20+wins-pendingCount)*1000000),
+      outstandingRiskRaw:String(pendingCount*1000000),winRateBps:wins ? 10000 : null,winStreak:done ? wins : 0,
+      earliestPending:done ? null : fill(0),nextPendingExpiry:done ? null : expiry(0),
+      pending:index < 11 ? fill(index) : null,settled:wins ? win(index === 13 ? 12 : 11) : null,
+      confirmations:done ? Array.from({length:11},(_,i) => win(i)).filter(item => selected.includes(item.expiresAt)) : []});
+  });
+  try {
+    const motion = Object.assign(new EventTarget(),{matches:true}) as MediaQueryList;
+    const view = mountSimulation(gameId,(id,text) => { node(id).textContent = text; },
+      () => view.render(index < 11 ? {...base,opensAt:expiry(index-1),expiresAt:expiry(index)} : null,""),motion);
+    for (; index<11; index++) {
+      view.update(true,expiry(index));
+      await vi.advanceTimersByTimeAsync(0);
+      view.crossExpiry(Date.parse(expiry(index)),() => base.referencePriceUsd!);
+    }
+    view.update(true,expiry(11));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(batches).toHaveLength(12);
+    expect(batches.at(-1)).toHaveLength(10);
+    index++;
+    await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
+    expect(batches).toHaveLength(13);
+    expect(new Set(batches.slice(-2).flat()).size).toBe(11);
+    expect(node("confirmation").textContent.match(/Estimate corrected/g)).toHaveLength(10);
+    expect(node("settled-at").textContent).toContain("00:13 UTC");
+    expect(node("settled").textContent).toContain("Last settled · Won · UP");
+    expect(node("confirmation").textContent).not.toContain("combo");
+    const box = node("confirmation");
+    box.scrollTop = 50;
+    view.render(null,"");
+    expect(box.scrollTop).toBe(50);
+    index++;
+    await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
+    expect(batches.at(-1)).toHaveLength(1);
+    expect(box.scrollTop).toBe(0);
+    const [latest,older] = box.textContent.split("\n");
+    expect(latest).toContain("Last settled · 1970-01-01 00:14 UTC");
+    expect(latest).toContain("13× combo");
+    expect(older).toContain("Estimate corrected");
+    expect(older).not.toContain("combo");
+    expect(node("settled").textContent).toBe("");
+    expect(node("confirmation").textContent.match(/Estimate corrected/g)).toHaveLength(1);
+    expect(node("estimate").textContent).toBe("");
+    await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
+    expect(batches.at(-1)).toEqual([]);
+    view.update(false);
   } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
 });

@@ -12,7 +12,7 @@ import { formatRawAmount } from "./coinMetadata.js";
 import { DEFAULT_DEEPBOOK_SIMULATION_SENDER } from "./readServiceTypes.js";
 import { PREDICT_BUDGET_SYNTAX, predictObservationSchema, ordered, type PredictObservation } from "./predictObservation.js";
 
-import { differenceUsd, spotFreshness } from "./predictSpot.js";
+import { differenceUsd, predictOutcome, spotFreshness } from "./predictSpot.js";
 
 const btc = config.underlyings.BTC!;
 const minute = 60_000n;
@@ -117,10 +117,6 @@ export function decodePredictMarket(object: { objectId: string; type: string; co
       settlement: e.settlement_price, paused: m.mint_paused, min: e.config.min_entry_probability,
       max: e.config.max_entry_probability, balance: m.fee_incentive_balance.value };
   } catch { return "unavailable"; }
-}
-
-export function predictOutcome(settlement: bigint, reference: bigint) {
-  return settlement > reference ? "UP" as const : "DOWN" as const;
 }
 
 const digits = z.string().regex(/^\d{1,20}$/).transform(BigInt);

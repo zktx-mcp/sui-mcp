@@ -181,9 +181,9 @@ export async function createRuntimeApplication(bootConfig: BootConfig, logger: L
       predict: {
         url: predictUrl,
         stream: predictStream(config.grpcUrl,marketReadLifetime),
-        simulation(gameId, expiresAt) {
+        simulation(gameId, expiresAt, follow) {
           access.assertCurrent();
-          return simulationViews.get(gameId)?.view(gameId, expiresAt);
+          return simulationViews.get(gameId)?.view(gameId, expiresAt, follow);
         },
         saved(proof,page) {
           access.assertCurrent();

@@ -2,7 +2,7 @@ import { cost } from "@mysten/deepbook-v3/predict";
 import type { PredictOrderTerms } from "../action/predictOrder.js";
 import { orderEvidenceSchema, type OrderResult } from "../action/predictOrderHistory.js";
 import { predictDeployment } from "../read/predictDeployment.js";
-import { predictOutcome } from "../read/deepbookPredict.js";
+import { predictOutcome } from "../read/predictSpot.js";
 import { ordered } from "../read/predictObservation.js";
 
 function check(valid: boolean): asserts valid {

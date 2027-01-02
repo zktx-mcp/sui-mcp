@@ -866,6 +866,12 @@ describe("MCP discoverability", () => {
       lookupId = earlier.id;
       priceRaw = String(earlier.reference);
       expect((await call(check, { expiresAt, gameId: reversed.gameId })).result).toBe("settled");
+      const followed = simulationViews.get(reversed.gameId)!.view(reversed.gameId,undefined,[expiresAt,late.expiresAt]);
+      expect(followed?.confirmations).toEqual([
+        {expiresAt,side:"DOWN",outcome:"DOWN",payoutRaw:"9130000",netRaw:"4134150"},
+        {expiresAt:late.expiresAt,side:"DOWN",outcome:"UP",payoutRaw:"0",netRaw:"-5998650"}
+      ]);
+      expect((await call(read,{gameId:reversed.gameId,expiresAt})).game).not.toHaveProperty("confirmations");
       expect(view(reversed.gameId)).toMatchObject({confirmedNetRaw:"-1864500",pendingCount:0,
         settled:{expiresAt:late.expiresAt,outcome:"UP"}});
       lookupId = market.id;

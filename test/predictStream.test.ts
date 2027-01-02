@@ -190,7 +190,7 @@ it("keeps stream requests public, scoped and cancellable through the actual hand
   const read = vi.fn();
   const gameId = "abcdef01-0123-4321-8123-0123456789ab";
   const view = {gameId,status:"open" as const,availableRaw:"1000000",confirmedNetRaw:"0",outstandingRiskRaw:"0",
-    pendingCount:0,nextPendingExpiry:null,pending:null,earliestPending:null,settled:null,
+    pendingCount:0,nextPendingExpiry:null,pending:null,earliestPending:null,settled:null,confirmations:[],
     wins:0,losses:0,winRateBps:null,winStreak:0};
   const simulation = vi.fn((id:string) => id === gameId ? view : undefined);
   const handle = createReviewRequestHandler({logger:{info(){},warn(){},error(){}},
@@ -214,11 +214,18 @@ it("keeps stream requests public, scoped and cancellable through the actual hand
     expect((await request({[key]:"invalid"},api,false)).writeHead.mock.calls[0]![0]).toBeGreaterThanOrEqual(400);
   for (const path of [api+"?amount=5",api+"/",api.replace(gameId,gameId.toUpperCase())])
     expect((await request({},path,false)).writeHead.mock.calls[0]![0]).toBeGreaterThanOrEqual(400);
+  const follow = "x-sui-predict-follow";
+  const batch = Array.from({length:10},(_,i) => new Date((i+1)*60000).toISOString());
+  for (const value of ["", "invalid", batch[0]+","+batch[0], batch.join(",")+",1970-01-01T00:11:00.000Z"])
+    expect((await request({[follow]:value},api,false)).writeHead.mock.calls[0]![0]).toBe(400);
+  expect((await request({[follow]:batch[0]!})).writeHead.mock.calls[0]![0]).toBe(400);
   expect(simulation).not.toHaveBeenCalled();
   expect((await request({},api.slice(0,-1)+"c",false)).writeHead.mock.calls[0]![0]).toBe(404);
   const expires = "1970-01-01T00:02:00.000Z";
   const response = await request({"x-sui-predict-expiry":expires},api,false);
-  expect(simulation).toHaveBeenCalledWith(gameId,expires);
+  expect(simulation).toHaveBeenCalledWith(gameId,expires,undefined);
+  await request({[follow]:batch.join(","),"x-sui-predict-expiry":expires},api,false);
+  expect(simulation).toHaveBeenCalledWith(gameId,expires,batch);
   expect(response.end).toHaveBeenCalledWith(JSON.stringify(view));
   expect(response.setHeader).toHaveBeenCalledWith("cache-control","no-store");
   expect(stream).toHaveBeenCalledOnce();

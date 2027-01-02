@@ -1,7 +1,8 @@
 import { decisionReportSchema, PredictStrategy } from "./predictStrategy.js";
 import { z } from "zod";
 import type { SqliteDatabase } from "../activity/sqliteActivityStoreTypes.js";
-import { predictMinuteExpiry, predictOutcome } from "../read/deepbookPredict.js";
+import { predictMinuteExpiry } from "../read/deepbookPredict.js";
+import { predictOutcome } from "../read/predictSpot.js";
 import { receiptGasMist, receiptGasSchema } from "../action/suiChainReceiptEvidence.js";
 import { orderCheckSchema } from "../action/predictOrderHistory.js";
 import { orderAmounts } from "./predictOrderAccounting.js";

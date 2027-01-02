@@ -172,7 +172,11 @@ function stopMotion() {
 const chart = new SpotChart((added,reset) => {
   if (reset) { baseline = undefined; stopMotion(); }
   draw(added && !reset);
-});
+}, spectator ? sourceTime => {
+  // A point exactly on the boundary belongs in the comparison. A later
+  // point can advance the clock but must not replace the expiring quote.
+  if (last?.current && sourceTime > Date.parse(last.current.expiresAt)) crossExpiry(sourceTime);
+} : undefined);
 reducedMotion.addEventListener("change", () => { stopMotion(); draw(); });
 let animation = 0;
 let away = false;
@@ -253,12 +257,24 @@ function recovery() {
   };
 }
 
+let expiryTimer: number | undefined;
+function crossExpiry(now: number) {
+  if (!spectator || paused || away || document.hidden) return;
+  spectator.crossExpiry(now, (start,end) => chart.expiryPrice(start,end,now));
+}
+
 function draw(added = false) {
   if (animation) window.cancelAnimationFrame(animation);
   animation = 0;
   const samples = chart.samples, latest = samples.at(-1);
   const now = chart.now();
+  crossExpiry(now);
   const current = last?.current && now < Date.parse(last.current.expiresAt) ? last.current : null;
+  if (spectator) {
+    window.clearTimeout(expiryTimer);
+    if (current && !paused && !away && !document.hidden)
+      expiryTimer = window.setTimeout(() => draw(), Math.ceil(Date.parse(current.expiresAt) - now));
+  }
   const spot = last?.spot;
   const live = chart.live && latest;
   const retainedEvent = !live && latest?.event && (!spot || latest.time >= Date.parse(spot.sourceTime));
@@ -781,6 +797,9 @@ async function refresh() {
     if (amount) next = received + PREDICT_POLL_MS;
     stale = false;
     requestedBudget = amount;
+    // A market read can advance the timeline across expiry before the
+    // next animation frame, including when the next market is missing.
+    crossExpiry(Math.max(chart.now(),Date.parse(stamp.observedAt)));
     last = data;
     changes = render(data);
   } catch {

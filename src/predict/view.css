@@ -534,14 +534,18 @@ summary:hover, summary:active { color: var(--gold); }
 }
 #celebration :is(small,span) { background: #08121ef5; padding: .2em .7em; border-radius: 2em; }
 #celebration small { color: white; letter-spacing: .025em; }
-#verdict { font: italic 1000 min(15cqw, 24cqh, 200px)/1 Impact, system-ui, sans-serif; }
-#celebration.combo, #celebration.Won { color: var(--gold); }
-.combo #verdict {
-  font-size: min(7cqw, 18cqh, 120px); color: transparent; text-shadow: none;
-  background: linear-gradient(#fffedb, #ffcd4d 55%, #ff961c); background-clip: text;
-  filter: drop-shadow(0 .05em #89501d) drop-shadow(0 0 .2em #ffbb4444);
+#verdict { font: italic 1000 min(8cqw, 22cqh, 135px)/1 Impact, system-ui, sans-serif; }
+#celebration.Won, #estimate { color: var(--gold); }
+#confirmation {
+  color: var(--gold); font-size: max(11px, .9rem); font-weight: 650;
+  max-height: 3.8em; overflow: auto; white-space: pre-line;
 }
-#profit { font-weight: 800; font-size: clamp(12px, min(2.5cqw, 6cqh), 36px); }
+#confirmation[data-corrected=true] {
+  background: var(--gold); color: #101827; border-radius: .35em;
+  font-size: clamp(13px, 1.1rem, 18px); font-weight: 800;
+  padding: .25em .55em; margin-bottom: .25em; max-height: 4.3em;
+}
+#estimate-status { font-weight: 800; font-size: clamp(12px, min(2.5cqw, 6cqh), 36px); }
 #particles { position: absolute; inset: 0; overflow: clip; pointer-events: none; z-index: 2; }
 #particles i { left: 0; top: 0; }
 .return-chip { --rim: var(--gold); --body: #da941d; width: clamp(14px, 4cqw, 40px); aspect-ratio: 1; }
@@ -550,7 +554,8 @@ summary:hover, summary:active { color: var(--gold); }
 .confetti:nth-child(3n) { background: #f7efff; }
 .fragment { background: var(--coral); clip-path: polygon(0 0,100% 36%,58% 100%); }
 .virtual {
-  position: relative; background: linear-gradient(118deg,#122131,#101827);
+  /* Chips fly toward the balance behind the entire opaque game panel. */
+  position: relative; z-index: 3; background: linear-gradient(118deg,#122131,#101827);
   border-top: 1px solid #adc7eb40; padding: var(--space) var(--edge-space);
 }
 .virtual-title {
@@ -633,14 +638,14 @@ summary:hover, summary:active { color: var(--gold); }
     border-radius: 9px; background: #08121ef5; box-shadow: 0 1px 10px #0008;
   }
   #celebration :is(small,span) { padding: 0; font-size: 10px; line-height: 1.1; }
-  #verdict, .combo #verdict { font-size: clamp(13px, min(5cqw, 23cqh), 32px); }
+  #verdict { font-size: clamp(13px, min(5cqw, 23cqh), 32px); }
 }
 @container field (height < 82px) {
   #chip, #chip.wide { right: 2%; padding: 0 4px; font-size: 10px; }
   .spectating #reference { padding: 0 3px; }
   .spectating #field:has(#chip:not([hidden])) #reference { right: 59%; }
   #celebration { gap: 0; padding: 2px 5px; }
-  #verdict, .combo #verdict { font-size: clamp(11px, 3.4cqw, 15px); }
+  #verdict { font-size: clamp(11px, 3.4cqw, 15px); }
   #celebration small { letter-spacing: 0; text-transform: none; }
 }
 

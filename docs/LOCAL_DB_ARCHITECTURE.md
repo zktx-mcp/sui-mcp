@@ -49,7 +49,7 @@ The package targets Node.js `>=22`. Node 22 or 24 LTS is recommended.
 
 ## File Location
 
-Sui MCP 0.11.1 cannot open databases or import backups from the
+Sui MCP 0.11.2 cannot open databases or import backups from the
 `sui-mcp.local-data.3` format used by Sui MCP 0.10.x on npm.
 [Preserve the existing profile before switching](MCP_SETUP.md#updating-an-existing-sui-mcp-installation).
 

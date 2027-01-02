@@ -783,12 +783,15 @@ Verify the protocol requirement separately. Do not invent compliant behavior.
   and verification, identifying missing, weakened or unverified guarantees.
   In-scope defects and missing required checks prevent completion.
 - Inspect `package.json` for the actual commands. Use `npm install` under
-  the agreed access rules. For final development checks run
+  the agreed access rules. Select local checks under AGENTS.md §6.
+  Inspect untracked files separately. For release preparation, verify
+  affected artifacts and delivery paths, including changes to packaging
+  or installation. Keep required CI and release checks. Internal policy
+  work that also changes tests or shipped material needs the affected
+  product checks.
+- When the full local suite is due under AGENTS.md §6, run
   `git diff --check HEAD`, `npm run typecheck`,
   `npm test -- --no-file-parallelism` and `npm run build` in sequence.
-  Inspect untracked files separately. Apply the verification and reuse
-  conditions of AGENTS.md §6. Internal policy work that also changes
-  tests or shipped material needs the affected product checks.
 - At the release boundary run `npm run release:check` on the matching
   artifact with network and loopback access. This includes whole-project
   checks, a package inspection and installed startup. Verify actual Host
