@@ -56,7 +56,7 @@ export function parseCardInput(kind: CardKind, input: unknown) {
 export type ReadCardSelection = ReturnType<typeof parseCardInput>;
 
 export function matchesAcceptedRead(selection: ReadCardSelection, accepted: Record<string, unknown>) {
-  // Stored selections from before normalization still identify the original card.
+  // Compare addresses by Sui identity and every other selection field exactly.
   const key = selection.kind === "account" ? "account" : selection.kind === "chart" ? "poolId" : undefined;
   const input: Record<string, unknown> = selection.input;
   if (key && typeof accepted[key] === "string" && accepted[key] !== input[key]) {

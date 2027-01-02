@@ -1088,7 +1088,7 @@ it.each([["stop_connection", "normal_card_read"], ["cancel", "operation_get"], [
     await mcp.call(CARD_TOOLS.act, press);
     expect(w.run(() => w.cardRecords.get(cardId)?.state)).toMatchObject({ state: "closed", reason: "cancelled" });
     expect(removals(f, topic)).toBe(0);
-    // The exact replay of the same stop returns the ended card; status-only and saved reads only record locally.
+    // Replaying Stop and reading the closed card below leave the response pending.
     await mcp.call(CARD_TOOLS.act, press);
     await mcp.call(CARD_TOOLS.read, { cardId, permission, mode: "status_only" });
     await w.run(() => mcp.client.readResource({ uri: CARD_RESOURCE_PREFIX + cardId }));

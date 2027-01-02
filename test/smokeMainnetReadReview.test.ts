@@ -77,7 +77,7 @@ vi.mock("../src/core/review/reviewComputation.js", async (original) => {
 vi.mock("../src/runtime/suiEndpoint.js", async (original) => {
   const actual = await original<typeof import("../src/runtime/suiEndpoint.js")>();
   return { ...actual, verifyMainnetGrpcEndpoint: async () => {
-    if (fixture.endpointFailure) throw new actual.SuiEndpointError("endpoint_unreachable", "Fixture endpoint is unreachable.");
+    if (fixture.endpointFailure) throw new actual.SuiEndpointError("endpoint_unreachable", `Endpoint failure for ${fixture.account}`);
     return { client: {}, chainIdentifier: actual.SUI_MAINNET_CHAIN_IDENTIFIER };
   } };
 });
@@ -218,6 +218,7 @@ it("distinguishes a review input error from a failure before the review was reac
   fixture.endpointFailure = true;
   const early = await runSmoke(swapEnv);
   expect(early.exit).toHaveBeenCalledWith(1);
+  expect(early.errors).toContain("endpoint_unreachable");
   expect(early.report).toMatchObject({ ok: false, errorCategory: "endpoint_unreachable" });
   expect(early.report).not.toHaveProperty("chainIdentifier");
   // Not reached is not `not_run`: the optional review inputs were present.

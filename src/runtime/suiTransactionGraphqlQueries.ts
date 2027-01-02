@@ -163,11 +163,13 @@ export async function queryScanAccountTransactions(
   input: {
     last: number;
     before?: string | undefined;
+    callerCursor: boolean;
     filter: Record<string, unknown>;
     limits: GraphqlServiceLimits;
   }
 ): Promise<GraphqlTransactionsResult> {
   return queryGraphql<GraphqlTransactionsResult>(client, {
+    callerCursor: input.callerCursor,
     query: `
       query SuiMcpScanAccountActivity(
         $last: Int!
@@ -294,7 +296,7 @@ function positiveIntFromServiceConfig(value: unknown, field: string): number {
 
 async function queryGraphql<T>(
   client: SuiGraphQLClient,
-  options: { query: string; variables?: Record<string, unknown> | undefined }
+  options: { callerCursor?: boolean; query: string; variables?: Record<string, unknown> | undefined }
 ): Promise<T> {
   try {
     const result = await client.query<T>({ query: options.query, variables: options.variables ?? {} });
@@ -304,7 +306,8 @@ async function queryGraphql<T>(
       // rejection is intentionally detected conservatively and otherwise falls
       // back to provider_error.
       throw new TransactionActivitySourceError(
-        message.toLowerCase().includes("cursor") ? "cursor_invalid" : "provider_error",
+        options.callerCursor && result.errors.length === 1 && /^invalid cursor\.?$/i.test(message.trim())
+          ? "cursor_invalid" : "provider_error",
         "Sui GraphQL query returned errors",
         { message }
       );
@@ -319,7 +322,7 @@ async function queryGraphql<T>(
     }
     const message = error instanceof Error ? error.message : String(error);
     throw new TransactionActivitySourceError(
-      message.toLowerCase().includes("cursor") ? "cursor_invalid" : "provider_error",
+      "provider_error",
       "Sui GraphQL query failed",
       { message }
     );

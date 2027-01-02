@@ -2,9 +2,12 @@
 
 Use these expected answers to check how AI clients explain intent evidence.
 
-The deterministic source of truth is `test/fixtures/intentEvidenceScenarios.ts`.
+The quote-detour scenario uses the answer boundaries in
+`test/fixtures/intentEvidenceGoldenAnswers.ts`. The replay in
+`test/intentEvidenceScenarioReplay.test.ts` checks the amounts for both the
+quote detour and the explicit USDC selection.
 
-It owns:
+For the three Korean dollar scenarios, `test/fixtures/intentEvidenceScenarios.ts` defines the following fields.
 
 - exact prompts;
 - MCP tool path;

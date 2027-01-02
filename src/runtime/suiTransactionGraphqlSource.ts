@@ -176,6 +176,7 @@ export class GraphqlSuiTransactionActivitySource implements SuiTransactionActivi
       const result = await queryScanAccountTransactions(client, {
         last: pageLimit,
         before: cursor,
+        callerCursor: input.cursor !== undefined && transactions.length === 0,
         filter: range && (input.filter.beforeCheckpoint === undefined || Number(input.filter.beforeCheckpoint) > Number(range.last.checkpoint) + 1)
           ? { ...input.filter, beforeCheckpoint: graphQlBeforeCheckpointForInclusiveUpperBound(range.last.checkpoint) } : input.filter,
         limits

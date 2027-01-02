@@ -1,6 +1,6 @@
 # MCP Tools
 
-Check `read_get_server_status.implementedTools` on the running server. This reference covers the [source checkout](MCP_SETUP.md#developer-checkout-setup). The published npm package also reports 0.10.2 but lacks Predict tools, Predict inputs and game records. Use the resources served by the running installation for its contracts.
+Check `read_get_server_status.implementedTools` on the running server. Use the resources served by the running installation for its contracts.
 
 This document is the MCP API reference. It owns tool contracts, response fields, statuses, follow-up fields, and output boundaries.
 
@@ -429,7 +429,7 @@ Successful at-time responses return:
 - `match.kind`, which can be `exact_bucket`, `nearest_before`, or `nearest_after`;
 - `match.distanceMinutes`;
 - `match.representativePrice`, whose `field` is `matchedCandle.close`;
-- `matchedCandle`, an pool-bound DeepBook candle;
+- `matchedCandle`, a pool-bound DeepBook candle;
 - the same `pair`, `candleAvailability`, `source`, `quantitySemantics`, `responseSummary`, and `unsupportedClaims` boundaries as the range-history tool.
 
 `status: "no_price_in_search_window"` indicates a covered interval with no matching fill candle. Pool creation proves that earlier periods had no fills. The search continues forward within the selected distance. Missing index coverage that could change the match is reported as unavailable.
@@ -928,7 +928,7 @@ Unknown explicit accounts, unrelated digest lookups, rows outside the requested 
 
 The tools do not store raw GraphQL payloads, transaction bytes, signatures, BCS payloads, non-known party account addresses, P&L, route recommendations, or signing material.
 
-do not treat `transaction.status: "unknown"` as a not-found signal.
+When inspecting a transaction, do not treat `transaction.status: "unknown"` as a not-found signal. Check for `persistence.reason: "transaction_not_found"` to determine whether the source returned no transaction for the digest.
 
 Protocol matches are transaction activity labels only.
 
@@ -2363,8 +2363,8 @@ providers affect read data quality; use trusted Sui mainnet providers.
 
 Sui MCP serves the URI prefixes `suimcp://` and `ui://sui-mcp/`.
 The
-`sui-mcp/card`, `sui-mcp/receipt-display` and
-`sui-mcp/wallet-display` and `sui-mcp/settings-file` metadata keys bind stored cards to their
+`sui-mcp/card`, `sui-mcp/receipt-display`,
+`sui-mcp/wallet-display`, and `sui-mcp/settings-file` metadata keys bind stored cards to their
 permissions and display facts. Clients must use the returned URI/key values.
 
 

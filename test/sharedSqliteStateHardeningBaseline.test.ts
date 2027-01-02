@@ -123,6 +123,18 @@ describe("shared SQLite state hardening baseline", () => {
     });
   });
 
+  it("rejects a live plan with a missing preview amount kind across stores", () => {
+    withTwoStores(({ first, second, secondDb }) => {
+      const session = readySession();
+      first.create(session.id, session);
+      expect(second.get(session.id)?.plans).toEqual(session.plans);
+      secondDb.prepare(`UPDATE live_review_sessions
+        SET plans_json = json_remove(plans_json, '$[0].assetFlowPreview.outgoing[0].amountKind'),
+            revision = revision + 1 WHERE id = ?`).run(session.id);
+      expect(() => first.get(session.id)).toThrow("Invalid live review plan evidence");
+    });
+  });
+
   it("rejects revision-unaware SQL writers after the hardened schema exists", () => {
     withTwoStores(({ first, secondDb }) => {
       first.create("review_1", readySession());

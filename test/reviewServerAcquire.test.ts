@@ -62,8 +62,10 @@ describe("startOrDeferReviewServer", () => {
       throw addrInUse();
     });
     let releaseDelay: (() => void) | undefined;
+    const info = vi.fn();
     const deps = baseDeps({
-      probeIdentity: vi.fn(async () => ownIdentity(4242)),
+      logger: { ...noopLogger, info },
+      probeIdentity: vi.fn(async () => ({ ...ownIdentity(4242), packageVersion: "1.2.3" })),
       // Hold the watch loop at its first delay so it does not retry during the test.
       delay: () => new Promise<void>((resolve) => {
         releaseDelay = resolve;
@@ -74,6 +76,7 @@ describe("startOrDeferReviewServer", () => {
 
     expect(lifecycle.deferred).toBe(true);
     expect(deps.probeIdentity).toHaveBeenCalledWith(8765);
+    expect(info).toHaveBeenCalledWith(expect.any(String), { port: 8765, ownerPid: 4242, ownerVersion: "1.2.3" });
     expect(start).toHaveBeenCalledTimes(1); // only the initial bind attempt; no aggressive retry/signal
 
     await lifecycle.close();

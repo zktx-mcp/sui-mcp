@@ -563,20 +563,16 @@ describe("MCP schemas", () => {
   });
 
   it("keeps asset flow preview display-intent amounts separate from actual flows", () => {
-    const legacyPlan = {
-      ...plan,
-      assetFlowPreview: {
-        outgoing: [{ symbol: "SUI", amount: "1" }],
-        expectedIncoming: [{ symbol: "USDC", amount: "unknown", approx: true }]
-      }
+    const outgoing = { symbol: "SUI", amount: "1" };
+    const incoming = { symbol: "USDC", amount: "unknown", approx: true };
+    const preview = {
+      outgoing: [{ ...outgoing, amountKind: "display_intent" }],
+      expectedIncoming: [{ ...incoming, amountKind: "display_intent" }]
     };
-    const parsedPlan = actionPlanSchema.parse(legacyPlan);
-    expect(parsedPlan.assetFlowPreview.outgoing[0]).toMatchObject({
-      amountKind: "display_intent"
-    });
-    expect(parsedPlan.assetFlowPreview.expectedIncoming[0]).toMatchObject({
-      amountKind: "display_intent"
-    });
+    expect(actionPlanSchema.parse({ ...plan, assetFlowPreview: preview }).assetFlowPreview).toEqual(preview);
+    for (const missing of [{ outgoing: [outgoing] }, { expectedIncoming: [incoming] }, { minimumIncoming: [incoming] }, { fees: [outgoing] }]) {
+      expect(actionPlanSchema.safeParse({ ...plan, assetFlowPreview: { ...preview, ...missing } }).success).toBe(false);
+    }
 
     const invalidAmountKind = ["signable", "raw"].join("_");
     expect(

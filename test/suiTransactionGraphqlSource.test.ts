@@ -244,7 +244,7 @@ describe("GraphqlSuiTransactionActivitySource", () => {
     } satisfies Partial<TransactionActivitySourceError>);
   });
 
-  it("maps cursor-related GraphQL errors to cursor_invalid", async () => {
+  it("maps an explicit rejection of the caller cursor to cursor_invalid", async () => {
     mockVerifiedEndpoint()
       .mockResolvedValueOnce({
         errors: [{ message: "invalid cursor" }]
@@ -261,6 +261,52 @@ describe("GraphqlSuiTransactionActivitySource", () => {
     ).rejects.toMatchObject({
       reason: "cursor_invalid"
     } satisfies Partial<TransactionActivitySourceError>);
+  });
+
+  it.each(["absent", "internal", "transport", "outage", "mixed"])("keeps %s cursor failures with the provider", async (kind) => {
+    const query = mockVerifiedEndpoint();
+    if (kind === "internal") query.mockResolvedValueOnce({ data: { transactions: {
+      nodes: [{ digest }], pageInfo: { hasPreviousPage: true, startCursor: "next" }
+    } } });
+    if (kind === "transport") query.mockRejectedValueOnce(new Error("invalid cursor"));
+    else query.mockResolvedValueOnce({ errors: [
+      { message: kind === "outage" ? "cursor service unavailable" : "invalid cursor" },
+      ...(kind === "mixed" ? [{ message: "timeout" }] : [])
+    ] });
+    const source = new GraphqlSuiTransactionActivitySource({ url: "https://graphql.mainnet.sui.io/graphql" });
+    await expect(source.scanAccount({ account, relationship: "affected", limit: 2,
+      ...(kind === "absent" ? {} : { cursor: "caller" }) })).rejects.toMatchObject({ reason: "provider_error" });
+    if (kind === "internal") expect(query.mock.calls.at(-1)?.[0].variables.before).toBe("next");
+  });
+
+  it.each([
+    { checkpoint: { sequenceNumber: "45.5" } },
+    { checkpoint: { sequenceNumber: Number.MAX_SAFE_INTEGER + 1 } },
+    { gasEffects: { gasSummary: { computationCost: 1e21, storageCost: 1, storageRebate: 0 } } },
+    { gasEffects: { gasSummary: { storageRebate: "-1" } } },
+    { balanceChanges: { nodes: [{ amount: Number.MAX_SAFE_INTEGER + 1, coinType: { repr: "SUI" } }] } },
+    { events: { nodes: [{ sequenceNumber: -1 }] } },
+    { executionError: { message: "abort", instructionOffset: 1e21 } }
+  ])("rejects malformed provider integers in %j", async effects => {
+    mockVerifiedEndpoint().mockResolvedValueOnce({ data: { transaction: { digest, effects } } });
+    const source = new GraphqlSuiTransactionActivitySource({ url: "https://graphql.mainnet.sui.io/graphql" });
+    await expect(source.getTransaction(digest)).rejects.toMatchObject({ reason: "provider_error" });
+  });
+
+  it("keeps exact BigInt balance and abort digits beyond the JSON safe integer range", async () => {
+    const amount = "9007199254740993";
+    mockVerifiedEndpoint().mockResolvedValueOnce({ data: { transaction: { digest, effects: {
+      checkpoint: { sequenceNumber: Number.MAX_SAFE_INTEGER },
+      balanceChanges: { nodes: [{ amount: "-" + amount, coinType: { repr: "SUI" } }] },
+      executionError: { message: "abort", abortCode: amount }
+    } } } });
+    const source = new GraphqlSuiTransactionActivitySource({ url: "https://graphql.mainnet.sui.io/graphql" });
+    await expect(source.getTransaction(digest)).resolves.toMatchObject({
+      checkpoint: "9007199254740991", details: {
+        balanceChanges: [{ amountRaw: "-9007199254740993", direction: "decrease" }],
+        executionError: { abortCodeRaw: "9007199254740993" }
+      }
+    });
   });
 
   it("returns continuation cursors from paginated transaction scans", async () => {

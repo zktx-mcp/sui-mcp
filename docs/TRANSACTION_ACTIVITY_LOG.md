@@ -49,7 +49,7 @@ private card permissions, SDK secrets, submission authority, raw bytes and
 signatures. Imported history is never a live request or management capability.
 This is evidence about local Sui MCP reviews, not complete wallet history.
 
-In the [Predict checkout](MCP_SETUP.md#deepbook-predict), an order attempt
+A [DeepBook Predict](MCP_SETUP.md#deepbook-predict) order attempt
 also retains its game revision and attributed queue evidence. A successful
 transaction alone cannot establish a fill or payment. Use the [saved game
 report](MCP_TOOLS.md#saved-game-reports) for game totals and the exact

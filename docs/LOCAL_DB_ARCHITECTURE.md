@@ -49,9 +49,8 @@ The package targets Node.js `>=22`. Node 22 or 24 LTS is recommended.
 
 ## File Location
 
-This storage contract describes the [Predict checkout](MCP_SETUP.md#developer-checkout-setup).
-Published npm 0.10.2 uses `sui-mcp.local-data.3` and has no Predict records.
-The builds share a version string but cannot exchange databases or backups.
+Sui MCP 0.11.0 cannot open databases or import backups from the
+`sui-mcp.local-data.3` format used by Sui MCP 0.10.x on npm.
 [Preserve the existing profile before switching](MCP_SETUP.md#updating-an-existing-sui-mcp-installation).
 
 The default data directory name is `sui-mcp` on each supported operating

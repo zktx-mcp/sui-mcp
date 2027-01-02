@@ -5,7 +5,7 @@ individual Sui wallet requests. It is not login, proof of address ownership, cus
 [Frontend Policy](https://github.com/zktx-mcp/sui-mcp/blob/main/docs/FRONTEND_POLICY.md)
 in the source repository; tools are in [MCP Tools](MCP_TOOLS.md).
 
-[Predict in the source checkout](MCP_SETUP.md#deepbook-predict) uses this
+For real [DeepBook Predict](MCP_SETUP.md#deepbook-predict) games, use this
 same connection. A temporary grant to view saved games in the browser
 allows no wallet requests. Confirming a game budget or strategy moves no
 funds. Each funding transaction or order requires a Review selection

@@ -3245,6 +3245,7 @@ describe("SuiReadService", () => {
     });
     expect(missingPool).toMatchObject({
       detailStatus: "pool_key_required",
+      requested: { managerAddress },
       userAnswerUse: {
         canAnswer: expect.arrayContaining(["why_deepbook_pool_account_inventory_detail_is_unavailable"]),
         cannotAnswer: expect.arrayContaining(["deepbook_pool_account_inventory_when_detailStatus_is_not_available"]),
@@ -3261,6 +3262,7 @@ describe("SuiReadService", () => {
     });
     expect(missingManager).toMatchObject({
       detailStatus: "manager_address_required",
+      pool: { poolKey: "SUI_USDC", base: "SUI", quote: "USDC" },
       userAnswerUse: {
         canAnswer: expect.arrayContaining(["why_deepbook_pool_account_inventory_detail_is_unavailable"]),
         cannotAnswer: expect.arrayContaining(["deepbook_pool_account_inventory_when_detailStatus_is_not_available"]),
@@ -3285,44 +3287,6 @@ describe("SuiReadService", () => {
       }
     });
     expect(undiscoveredManager.userAnswerUse.canAnswer).not.toContain(
-      "deepbook_pool_account_inventory_when_pool_and_manager_are_supplied"
-    );
-
-    const accountNotFoundService = createService({
-      deepbook: {
-        async accountExists() {
-          return false;
-        },
-        async account() {
-          throw new Error("account should not be called for account_not_found guidance");
-        },
-        async lockedBalance() {
-          throw new Error("lockedBalance should not be called for account_not_found guidance");
-        },
-        async accountOpenOrders() {
-          throw new Error("accountOpenOrders should not be called for account_not_found guidance");
-        }
-      }
-    });
-    const accountNotFound = await accountNotFoundService.summarizeDeepbookAccountInventory({
-      account: accountAddress,
-      poolKey: "SUI_USDC",
-      managerAddress
-    });
-    expect(accountNotFound).toMatchObject({
-      detailStatus: "account_not_found",
-      accountExists: false,
-      userAnswerUse: {
-        canAnswer: expect.arrayContaining(["deepbook_pool_account_absence_when_pool_and_manager_are_supplied"]),
-        cannotAnswer: expect.arrayContaining([
-          "deepbook_pool_account_inventory_when_detailStatus_is_not_available",
-          "current_wallet_coin_balance",
-          "funding_source"
-        ]),
-        preconditionFields: ["detailStatus"]
-      }
-    });
-    expect(accountNotFound.userAnswerUse.canAnswer).not.toContain(
       "deepbook_pool_account_inventory_when_pool_and_manager_are_supplied"
     );
 
@@ -3408,36 +3372,9 @@ describe("SuiReadService", () => {
     });
   });
 
-  it("requires both pool and discovered manager address for DeepBook account detail reads", async () => {
+  it("rejects an invalid DeepBook manager address", async () => {
     const service = createService();
 
-    await expect(
-      service.summarizeDeepbookAccountInventory({
-        account: accountAddress,
-        managerAddress
-      })
-    ).resolves.toMatchObject({
-      detailStatus: "pool_key_required",
-      requested: { managerAddress }
-    });
-    await expect(
-      service.summarizeDeepbookAccountInventory({
-        account: accountAddress,
-        poolKey: "SUI_USDC"
-      })
-    ).resolves.toMatchObject({
-      detailStatus: "manager_address_required",
-      pool: { poolKey: "SUI_USDC", base: "SUI", quote: "USDC" }
-    });
-    await expect(
-      service.summarizeDeepbookAccountInventory({
-        account: accountAddress,
-        poolKey: "SUI_USDC",
-        managerAddress: "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-      })
-    ).resolves.toMatchObject({
-      detailStatus: "manager_address_not_discovered_for_active_account"
-    });
     await expect(
       service.summarizeDeepbookAccountInventory({
         account: accountAddress,
@@ -3619,8 +3556,20 @@ describe("SuiReadService", () => {
     expect(result).toMatchObject({
       detailStatus: "account_not_found",
       accountExists: false,
-      source: { methods: ["getBalanceManagerIds", "accountExists"] }
+      source: { methods: ["getBalanceManagerIds", "accountExists"] },
+      userAnswerUse: {
+        canAnswer: expect.arrayContaining(["deepbook_pool_account_absence_when_pool_and_manager_are_supplied"]),
+        cannotAnswer: expect.arrayContaining([
+          "deepbook_pool_account_inventory_when_detailStatus_is_not_available",
+          "current_wallet_coin_balance",
+          "funding_source"
+        ]),
+        preconditionFields: ["detailStatus"]
+      }
     });
+    expect(result.userAnswerUse.canAnswer).not.toContain(
+      "deepbook_pool_account_inventory_when_pool_and_manager_are_supplied"
+    );
     expect(result).not.toHaveProperty("accountSummary");
     expect(result).not.toHaveProperty("openOrderIds");
   });

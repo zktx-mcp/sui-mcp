@@ -2542,9 +2542,11 @@ describe("SqliteActivityStore", () => {
     });
   });
 
-  it("default-fills legacy asset flow preview amount kinds while reading persisted plans", async () => {
+  it("rejects missing preview amount kinds in review history and backup export", async () => {
     await withTempDb(async (store, dbPath) => {
-      const reviewSessionId = "review_legacy_asset_flow_preview";
+      const settings = localDataOptions();
+      await store.createPreferencesRepository().ensureDefaultLocalSettings(settings);
+      const reviewSessionId = "review_missing_amount_kind";
       await recordConnectedReview(store, {
         reviewSessionId,
         planId: `plan_${reviewSessionId}`,
@@ -2552,30 +2554,26 @@ describe("SqliteActivityStore", () => {
         createdAtSeconds: 0,
         state: "blocked"
       });
-
-      const legacyPlanJson = JSON.stringify({
-        ...planFor(`plan_${reviewSessionId}`),
-        assetFlowPreview: {
-          outgoing: [{ symbol: "SUI", amount: "1" }],
-          expectedIncoming: [{ symbol: "USDC", amount: "unknown", approx: true }]
-        }
+      const backup = store.createLocalDataService(settings);
+      const exported = await backup.exportLocalData();
+      await expect(previewBackup(backup, exported)).resolves.toMatchObject({ status: "valid" });
+      const { planJson } = await store.getReviewSessionDetail({ reviewSessionId, account: walletAccount });
+      const invalid = JSON.stringify(planJson, (key, value) => key === "amountKind" ? undefined : value);
+      exported.data.reviewSessions[0]!.plan_json = invalid;
+      await expect(previewBackup(backup, exported)).rejects.toMatchObject({
+        kind: "input_invalid", details: { reason: "invalid_json_shape", field: "plan_json" }
       });
       const db = new Database(dbPath);
       try {
-        db.prepare("UPDATE review_sessions SET plan_json = ? WHERE id = ?").run(
-          legacyPlanJson,
-          reviewSessionId
-        );
+        db.prepare("UPDATE review_sessions SET plan_json = ? WHERE id = ?").run(invalid, reviewSessionId);
       } finally {
         db.close();
       }
 
-      const detail = await store.getReviewSessionDetail({ reviewSessionId, account: walletAccount });
-      expect(detail.planJson.assetFlowPreview.outgoing[0]).toMatchObject({
-        amountKind: "display_intent"
-      });
-      expect(detail.planJson.assetFlowPreview.expectedIncoming[0]).toMatchObject({
-        amountKind: "display_intent"
+      await expect(store.getReviewSessionDetail({ reviewSessionId, account: walletAccount }))
+        .rejects.toMatchObject({ kind: "internal_error" });
+      await expect(backup.exportLocalData()).rejects.toMatchObject({
+        kind: "input_invalid", details: { reason: "invalid_json_shape", field: "plan_json" }
       });
     });
   });

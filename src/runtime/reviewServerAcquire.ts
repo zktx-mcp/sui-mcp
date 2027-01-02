@@ -13,7 +13,7 @@ export type ReviewServerIdentity = {
   service: string;
   role: string;
   pid: number;
-  version?: string;
+  packageVersion?: string;
 };
 
 export type ReviewServerLifecycle = {
@@ -94,7 +94,7 @@ export async function startOrDeferReviewServer<T extends StartedReviewServerLike
   deps.logger.info("review port owned by a healthy peer; deferring and watching for takeover", {
     port,
     ownerPid: holder.pid,
-    ...(holder.version ? { ownerVersion: holder.version } : {})
+    ...(holder.packageVersion ? { ownerVersion: holder.packageVersion } : {})
   });
 
   const reacquireIntervalMs = deps.reacquireIntervalMs ?? DEFAULT_REACQUIRE_INTERVAL_MS;

@@ -492,9 +492,7 @@ summary:hover, summary:active { color: var(--gold); }
 }
 .spectating .above { fill: #24e9aa0e; }
 .spectating .below { fill: #ff68500f; }
-.spectating .trace { stroke: #84ddff; stroke-width: clamp(2px, .36dvh, 3px); filter: drop-shadow(0 0 5px #4dbbff88); }
-.spectating #plot[data-relation=aligned] .trace { stroke: var(--mint); }
-.spectating #plot[data-relation=opposite] .trace { stroke: var(--coral); }
+.spectating .trace { stroke: currentColor; stroke-width: clamp(2px, .36dvh, 3px); filter: drop-shadow(0 0 5px #4dbbff88); }
 .spectating .past { fill: #07132277; }
 .spectating .cutoffLine, .spectating .guide { stroke: var(--gold); }
 .spectating .expiryLine { stroke: #d4e6f5; }
@@ -645,3 +643,13 @@ summary:hover, summary:active { color: var(--gold); }
   #verdict, .combo #verdict { font-size: clamp(11px, 3.4cqw, 15px); }
   #celebration small { letter-spacing: 0; text-transform: none; }
 }
+
+.spectating #plot { color: #84ddff; }
+.spectating #plot[data-relation=aligned] { color: var(--mint); }
+.spectating #plot[data-relation=opposite] { color: var(--coral); }
+.spectating .recent {
+  fill: none; stroke: url(#recent); stroke-width: clamp(3px, .52dvh, 5px);
+  stroke-linejoin: round; vector-effect: non-scaling-stroke;
+}
+.spectating .spark { fill: none; stroke-width: 1.5; stroke-linecap: round; }
+.spectating .wave { fill: none; stroke: currentColor; stroke-width: 2; filter: drop-shadow(0 0 5px currentColor); }

@@ -36,6 +36,7 @@ import { sameHandle, type LocalTransactionMaterialStore } from "../session/trans
 import {
   SqliteSessionRecordStore,
   SqlitePrivateReviewArtifactStore,
+  readLivePlans,
   sessionFromLiveReviewSessionRow,
   insertLiveReviewSessionRow,
   updateLiveReviewSessionRow,
@@ -623,8 +624,7 @@ export class SqliteActivityStore implements ActivityStore {
     let liveReviewForAccount = false;
     if (live && live.account === row.account) {
       try {
-        const plans = JSON.parse(live.plans_json) as Array<{ id?: unknown }>;
-        liveReviewForAccount = Array.isArray(plans) && plans.some((plan) => plan?.id === row.plan_id);
+        liveReviewForAccount = readLivePlans(live).some((plan) => plan.id === row.plan_id);
       } catch { /* An unreadable live plan is not a binding to this history. */ }
     }
     return {

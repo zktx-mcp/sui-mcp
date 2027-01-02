@@ -142,6 +142,8 @@ describe("Sui CLI transaction diagnostics utility", () => {
     const redactionCases = [
       ["private-key", "[REDACTED_SENSITIVE_TERM]"],
       ["private_key", "[REDACTED_SENSITIVE_TERM]"],
+      ["prod_private_key", "prod_[REDACTED_SENSITIVE_TERM]"],
+      ["privatekey1", "[REDACTED_SENSITIVE_TERM]1"],
       ["private key", "[REDACTED_SENSITIVE_TERM]"],
       ["privatekey", "[REDACTED_SENSITIVE_TERM]"],
       ["mnemonic", "[REDACTED_SENSITIVE_TERM]"],
@@ -167,6 +169,8 @@ describe("Sui CLI transaction diagnostics utility", () => {
       "private-key",
       "private_key",
       "privatekey",
+      "prod_private_key",
+      "privatekey1",
       "mnemonic",
       "signature",
       "signed_transaction",

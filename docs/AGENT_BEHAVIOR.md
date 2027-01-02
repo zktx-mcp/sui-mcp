@@ -8,14 +8,14 @@ It is not the contributor rulebook and it is not enforcement. Contributor polici
 
 ## Support Matrix
 
-Use the running server's `read_get_server_status` result and check `implementedTools` before offering a workflow. Published npm 0.10.2 lacks the Predict tools in the [source checkout](MCP_SETUP.md#developer-checkout-setup) with the same version. If a required tool is absent, explain which step is unavailable.
+Use the running server's `read_get_server_status` result and check `implementedTools` before offering a workflow. If a required tool is absent, explain which step is unavailable.
 
 | Surface | Status | Behavior |
 | --- | --- | --- |
 | Sui mainnet state reads | Current | Use read tools for supported balances, DeepBook pools, token registry metadata, mid-price snapshots, orderbook context, raw-quantity quotes, and DeepBook account inventory. |
 | DeepBook USDC candle-history reads | Current pool-bound DeepBook candle evidence | `read_get_deepbook_usdc_price_history` reads pool-bound DeepBook USDC candles for the requested UTC interval. `read_get_deepbook_usdc_price_at_time` selects the candle for or nearest to one target UTC time and identifies `matchedCandle.close` as the representative price. Sui MCP calculates both from finalized mainnet fills for the identified pool. They do not establish a live quote, USD value, route choice, P&L, tax, transaction-building input, signing readiness, or user-account history. |
 | Account, Receipt and DeepBook USDC cards | Internal read-only MCP Apps | Use `ui_open_account`, `ui_open_receipt`, or `ui_open_chart` for an interactive read card. They display server-read facts and do not sign, submit transactions, rank routes, compute fiat USD value, P&L, tax or cost basis. |
-| DeepBook Predict | Checkout with Predict tools | Read a BTC market without a wallet. Personal viewing requires Settings confirmation. Use the simulation tools for virtual games. Separate stored real game reports from explicit checks that record market observations, skips or payment evidence. |
+| DeepBook Predict | Public markets, virtual play and real games | Read a BTC market without a wallet. Personal viewing requires Settings confirmation. Use the simulation tools for virtual games. Separate stored real game reports from explicit checks that record market observations, skips or payment evidence. |
 | DeepBook swap review sessions | Internal Review card and backend WalletConnect | Account-bound review independently verifies stored material, digest, ownership, policy, human-readable facts, simulation and PTB evidence. An explicit app-only action requests wallet approval. The backend needs a verified wallet signature for submission. Ordinary MCP responses are facts, never signing authority or bytes. |
 | External proposal review sessions | Non-signable review in the current release | `action_create_proposal_review` can create an internal Review card from a structured external payment or Sui action proposal. Treat the proposal as untrusted display and review context only. It does not build, verify, simulate, sign, or execute transaction material. |
 | Wallet signing | User-approved WalletConnect request | The backend validates returned bytes and signer against the admitted review and submits once. The card and model never receive bytes or signatures. |

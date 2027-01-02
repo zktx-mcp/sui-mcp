@@ -15,7 +15,7 @@ DeepBook orderbook, raw-quantity quote, and display-amount quote reads use an in
 
 Signable swap review for the account-bound DeepBook swap route is part of current runtime support; `read_list_supported_protocols` and the concrete MCP tool responses are the authoritative status. The internal Review card displays account-bound evidence after the backend validates the pinned registry, refreshes the live quote, resolves objects, and simulates the exact stored material with validation checks enabled. `ready_for_wallet_review` describes that evidence, not signing authority.
 
-In the [Predict checkout](../docs/MCP_SETUP.md#deepbook-predict), BTC expiry markets use a separate reference and settlement price.
+[DeepBook Predict](../docs/MCP_SETUP.md#deepbook-predict) BTC expiry markets have a reference price and a settlement price.
 For a binary range at the reference, UP requires a higher settlement.
 Equality or a lower settlement gives DOWN. An observed spot price cannot
 establish the result. A delayed order's pricing time can differ from the

@@ -32,7 +32,7 @@ function targetsBareInteractiveElement(selector: string): boolean {
   });
 }
 
-describe("shared-vs-page styling boundary (Plan B B1)", () => {
+describe("shared-vs-page styling boundary", () => {
   it("keeps the single Settings operation action scoped and depth motion optional", () => {
     const ui = readCss("review-app/public/ui.css");
     const row = ui.match(/\.settings-card \.settings-action-row\s*\{([^}]+)\}/)?.[1];
@@ -67,14 +67,14 @@ describe("shared-vs-page styling boundary (Plan B B1)", () => {
   });
 
   // Current layouts consume shared controls without defining a second style source.
-  const migratedPageCss = [
+  const pageCss = [
     "review-app/src/account.css",
     "src/mcp-ui/view/workflow.css",
     "src/mcp-ui/view/style.css"
   ];
 
-  it("migrated page stylesheets declare no ui- class rule and no bare interactive-element rule", () => {
-    for (const path of migratedPageCss) {
+  it("page stylesheets declare no ui- class rule and no bare interactive-element rule", () => {
+    for (const path of pageCss) {
       for (const selector of selectorsOf(readCss(path))) {
         expect(selector.includes(".ui-"), `${path}: "${selector}" must not target a shared atom`).toBe(false);
         expect(

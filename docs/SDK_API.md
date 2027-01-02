@@ -7,7 +7,6 @@ in the card dependency notices described below.
 
 ## DeepBook Predict observations
 
-Predict requires the [source checkout](MCP_SETUP.md#developer-checkout-setup).
 The browser view uses the configured Sui mainnet gRPC client's `streamEvents`
 for live observations and bounded history. It verifies PropBook's
 `ObservationRecorded` event type, encoding, BTC feed and underlying before
@@ -380,7 +379,9 @@ SDK path; testing it alone does not establish the runtime's gRPC behavior.
 
 The source of truth for address-balance withdrawal and gas reservation formats
 is Sui mainnet-v1.72.5 `sui-types/src/coin_reservation.rs` and
-`transaction.rs`, together with the installed Sui 3.2.0 BCS and transaction definitions. The derivation of the reservation decoder retains its original source attribution. The SDK’s
+`transaction.rs`, together with the installed Sui 3.2.0 BCS and transaction definitions. The reservation decoder adapts portions of the reservation format from
+`@mysten/sui` 2.17.0 (`utils/coin-reservation.ts`). Copyright (c) Mysten Labs, Inc.
+See `LICENSES/@mysten-sui-2.17.0-Apache-2.0.txt` in the package. The SDK’s
 `utils/coin-reservation.ts` helper is not publicly exported. The local read-only
 funding verifier uses the SDK's public BCS, base58 and dynamic-field primitives
 for the documented reservation format; it does not replace SDK coin selection

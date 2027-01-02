@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { safeErrorDiagnostic } from "../core/errorDiagnostic.js";
 import { prepareRuntimeDatabase } from "./prepareRuntimeDatabase.js";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { LOCAL_DATA_EXPORT_FORMAT } from "../core/activity/localDataTypes.js";
@@ -51,7 +52,7 @@ async function main(): Promise<void> {
     // and EOF while backend startup is pending. No second reader buffers bytes.
     stage = "stdio_start";
     bridge = await startSharedStdio({ stdio, port: bootConfig.reviewPort, control: controlReady, ready: backendReady,
-      onError: (error) => logger.error("MCP transport failed", { error: error.message }) });
+      onError: (error) => logger.error("MCP transport failed", safeErrorDiagnostic(error)) });
     const protocolClosed = stdio.onclose;
     stdio.onclose = () => { protocolClosed?.(); closeForClient(); };
     if (termination.requested) { await bridge.close(); return; }
@@ -66,7 +67,7 @@ async function main(): Promise<void> {
         openDatabase = undefined;
         return createRuntimeApplication(bootConfig, logger, instanceId, prepared);
       },
-      onError: (error) => logger.error("shared server request failed", { error: error instanceof Error ? error.message : "unknown error" })
+      onError: (error) => logger.error("shared server request failed", safeErrorDiagnostic(error))
     }), bootConfig.reviewPort, {
       probeIdentity: async (port) => {
         try { return await probeAuthenticatedServer(port, control); } catch { return null; }

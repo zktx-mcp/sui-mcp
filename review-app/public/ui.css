@@ -358,10 +358,6 @@ input.ui-input {
   text-align: right;
 }
 
-/* Signer-readiness dot (the review header): ready = matches the bound account,
-   settling = reconnecting, idle = no browser signer. Colour is a cue, not the only
-   signal — the signing section states readiness in text. */
-
 /* Result banner: a prominent outcome with an icon and color (not color alone). */
 .ui-status-banner {
   display: flex;

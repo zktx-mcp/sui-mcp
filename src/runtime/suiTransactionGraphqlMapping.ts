@@ -103,10 +103,7 @@ export function transactionFactFromNode(node: GraphqlTransactionNode): SuiTransa
     throw new TransactionActivitySourceError("provider_error", "Sui GraphQL transaction was missing digest");
   }
   const sender = typeof node.sender?.address === "string" ? parseSuiAddress(node.sender.address) : undefined;
-  const checkpointValue = node.effects?.checkpoint?.sequenceNumber;
-  const checkpoint = typeof checkpointValue === "number" || typeof checkpointValue === "string"
-    ? String(checkpointValue)
-    : undefined;
+  const checkpoint = uint53String(node.effects?.checkpoint?.sequenceNumber);
   const timestamp = typeof node.effects?.timestamp === "string" ? normalizeGraphqlTimestamp(node.effects.timestamp) : undefined;
   return {
     digest: node.digest,
@@ -174,7 +171,7 @@ function moveCallFactsFromKind(kind: GraphqlTransactionKind | null | undefined) 
 function balanceChangeFactsFromEffects(effects: GraphqlTransactionNode["effects"]): ExternalActivityBalanceChangeFact[] {
   const nodes = Array.isArray(effects?.balanceChanges?.nodes) ? effects.balanceChanges.nodes : [];
   return nodes.flatMap((change, index) => {
-    const amountRaw = unsignedOrSignedIntegerString(change.amount);
+    const amountRaw = integerString(change.amount, true);
     const coinType = stringValue(change.coinType?.repr);
     if (!amountRaw || !coinType) {
       return [];
@@ -209,7 +206,7 @@ function objectChangeFactsFromEffects(effects: GraphqlTransactionNode["effects"]
 function eventFactsFromEffects(effects: GraphqlTransactionNode["effects"]) {
   const nodes = Array.isArray(effects?.events?.nodes) ? effects.events.nodes : [];
   return nodes.flatMap((event) => {
-    const sequenceNumber = unsignedOrSignedIntegerString(event.sequenceNumber);
+    const sequenceNumber = uint53String(event.sequenceNumber);
     if (!sequenceNumber) {
       return [];
     }
@@ -228,10 +225,10 @@ function gasFactFromEffects(effects: GraphqlTransactionNode["effects"]) {
   if (!summary) {
     return undefined;
   }
-  const computationCostRaw = unsignedOrSignedIntegerString(summary.computationCost);
-  const storageCostRaw = unsignedOrSignedIntegerString(summary.storageCost);
-  const storageRebateRaw = unsignedOrSignedIntegerString(summary.storageRebate);
-  const nonRefundableStorageFeeRaw = unsignedOrSignedIntegerString(summary.nonRefundableStorageFee);
+  const computationCostRaw = uint53String(summary.computationCost);
+  const storageCostRaw = uint53String(summary.storageCost);
+  const storageRebateRaw = uint53String(summary.storageRebate);
+  const nonRefundableStorageFeeRaw = uint53String(summary.nonRefundableStorageFee);
   return {
     gasObjectId: stringValue(effects?.gasEffects?.gasObject?.address),
     computationCostRaw,
@@ -252,7 +249,7 @@ function executionErrorFactFromEffects(effects: GraphqlTransactionNode["effects"
   const module = error.module ?? fn?.module;
   return {
     message,
-    abortCodeRaw: unsignedOrSignedIntegerString(error.abortCode),
+    abortCodeRaw: integerString(error.abortCode),
     identifier: stringValue(error.identifier),
     instructionOffset: integerNumber(error.instructionOffset),
     sourceLineNumber: integerNumber(error.sourceLineNumber),
@@ -269,8 +266,8 @@ function objectChangeKind(change: GraphqlObjectChange): "created" | "mutated" | 
 }
 
 function balanceChangeDirection(amountRaw: string): "increase" | "decrease" | "zero" {
+  if (/^-?0+$/.test(amountRaw)) return "zero";
   if (amountRaw.startsWith("-")) return "decrease";
-  if (amountRaw === "0") return "zero";
   return "increase";
 }
 
@@ -289,21 +286,28 @@ function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function unsignedOrSignedIntegerString(value: unknown): string | undefined {
-  if (typeof value === "number" && Number.isInteger(value)) {
-    return String(value);
-  }
-  if (typeof value === "bigint") {
-    return String(value);
-  }
-  if (typeof value === "string" && /^-?\d+$/.test(value)) {
-    return value;
-  }
-  return undefined;
+function invalidInteger(): never {
+  throw new TransactionActivitySourceError("provider_error", "Sui GraphQL returned an invalid integer");
+}
+
+function integerString(value: unknown, signed = false): string | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== "string" && typeof value !== "bigint" && !Number.isSafeInteger(value)) invalidInteger();
+  const digits = String(value);
+  if (!(signed ? /^-?\d+$/ : /^\d+$/).test(digits)) invalidInteger();
+  return digits;
+}
+
+function uint53String(value: unknown): string | undefined {
+  const digits = integerString(value);
+  if (digits !== undefined && !Number.isSafeInteger(Number(digits))) invalidInteger();
+  return digits;
 }
 
 function integerNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isInteger(value) ? value : undefined;
+  if (value == null) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 2147483647) invalidInteger();
+  return value;
 }
 
 function executionStatusFromGraphql(value: unknown) {

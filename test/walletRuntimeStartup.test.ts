@@ -407,13 +407,24 @@ it("uses the same approved project and profile identity for stdio peers", async 
   const controls: ControlIdentity[] = [];
   const processListeners = new Map((["SIGINT", "SIGTERM"] as const).map((event) => [event, new Set(process.listeners(event))]));
   const inputListeners = new Map(["end", "close"].map((event) => [event, new Set(process.stdin.listeners(event))]));
-  // Exercise start.ts and real control-key/identity generation. Only ownership
-  // acquisition and the stdio bridge are replaced; no relay or port is opened.
+  // Exercise start.ts and real control-key/identity generation. Ownership
+  // acquisition and both transports are replaced; no relay or port is opened.
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   vi.doMock("../src/runtime/reviewServerAcquire.js", () => ({
-    startOrDeferReviewServer: async () => ({ deferred: true, close: async () => {} })
+    startOrDeferReviewServer: async (start: (port: number) => Promise<unknown>, port: number) => {
+      const deferred = controls.length > 1;
+      if (!deferred) await start(port);
+      return { deferred, close: async () => {} };
+    }
+  }));
+  vi.doMock("../src/runtime/shared/server.js", () => ({
+    startSharedServer: async ({ onError }: { onError(error: unknown): void }) => {
+      onError(Object.assign(new Error("PRIVATE-request"), { code: "EIO" }));
+    }
   }));
   vi.doMock("../src/runtime/shared/stdio.js", () => ({
-    startSharedStdio: async ({ control }: { control: ControlIdentity | Promise<ControlIdentity> }) => {
+    startSharedStdio: async ({ control, onError }: { control: ControlIdentity | Promise<ControlIdentity>; onError(error: Error): void }) => {
+      onError(new SyntaxError("PRIVATE-input"));
       controls.push(await control);
       return { close: async () => {} };
     }
@@ -427,6 +438,10 @@ it("uses the same approved project and profile identity for stdio peers", async 
       await vi.waitFor(() => expect(controls).toHaveLength(index + 1));
       expect(process.listenerCount("SIGTERM")).toBe(processListeners.get("SIGTERM")!.size + index + 1);
     }
+    const logs = stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+    expect(logs).not.toContain("PRIVATE-");
+    expect(logs).toContain('"errorClass":"SyntaxError"');
+    expect(logs).toContain('"code":"EIO"');
     // Peers share one owner only when they also store the same local data format.
     const expected = fingerprint(JSON.stringify({ dataFormat: "sui-mcp.local-data.7", network: "mainnet", chainIdentifier: SUI_MAINNET_CHAIN_IDENTIFIER,
       walletConnectProjectId: WALLETCONNECT_PROJECT_ID, grpcOverride: null, graphqlOverride: null }));
@@ -442,6 +457,7 @@ it("uses the same approved project and profile identity for stdio peers", async 
     for (const [event, before] of inputListeners) {
       for (const listener of process.stdin.listeners(event)) if (!before.has(listener)) process.stdin.removeListener(event, listener as (...args: unknown[]) => void);
     }
+    stderr.mockRestore(); vi.doUnmock("../src/runtime/shared/server.js");
     vi.doUnmock("../src/runtime/reviewServerAcquire.js"); vi.doUnmock("../src/runtime/shared/stdio.js"); vi.resetModules();
     rmSync(directory, { recursive: true, force: true });
   }

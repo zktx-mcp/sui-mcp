@@ -62,7 +62,7 @@ describe("MCP read cards, persisted results and private display", () => {
       const tools = (await context.client.listTools()).tools;
       expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([CARD_TOOLS.read, CARD_TOOLS.submit]));
       expect(tools.find((tool) => tool.name === CARD_TOOLS.submit)?._meta).toMatchObject({ ui: { visibility: ["app"] } });
-      for (const old of ["ui.open_card", "ui.close_card", "ui.record_card_diagnostics"]) expect(tools.some((tool) => tool.name === old)).toBe(false);
+      for (const tool of tools) expect(tool.name).not.toMatch(/^ui[._](open_card|close_card|record_card_diagnostics)$/);
     } finally { await context.close(); }
   });
   it("requests missing input without a saved card, source access or UI permission", async () => {

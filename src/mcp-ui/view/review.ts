@@ -132,7 +132,7 @@ function proposalFacts(plan: Review["plan"], checks: NonNullable<Review["plan"][
     node.append(row("Unverified source assumptions", "The original text is unavailable."));
   }
   node.append(row("Declared timing", timingLabels[proposal.freshness.status]), element("p", "ui-note", proposal.freshness.reason));
-  // Older wording may claim that the source text is displayed even when unavailable.
+  // The assumption rows above reflect whether the source text is available.
   const otherClaims = proposal.unsupportedClaims.filter((claim) => claim.id !== SOURCE_ASSUMPTIONS_UNVERIFIED);
   for (const group of [proposal.missingEvidence, proposal.requiredUserChoices, otherClaims]) {
     for (const item of group) node.append(row(item.label, item.reason));

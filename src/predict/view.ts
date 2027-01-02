@@ -1,4 +1,5 @@
 import "./view.css";
+import { rushDefs, rushMotion } from "./rush.js";
 import { mountSimulation, spectatorPanel, spectatorPlot, tableAmount } from "./simulation.js";
 import { simulationId, simulationPage } from "../core/read/predictSimulationView.js";
 import { SpotChart, type Price } from "./spot.js";
@@ -39,12 +40,14 @@ function dialog(id: string, title: string, content: string) {
 }
 
 const gameId = simulationId(window.location?.pathname ?? "", simulationPage);
+const rush = gameId ? rushMotion() : undefined;
 if (gameId) byId("app").className = "spectating";
 const phaseControl = `<button type="button" id="phase" popovertarget="notes" aria-describedby="notes" aria-live="polite" disabled>Reading market…</button>
       <p id="notes" popover></p>`;
 byId("app").innerHTML = `
 <svg id="plot" role="img" aria-label="Observed BTC spot prices across rounds, USD and UTC">
   <defs>
+    ${rush ? rushDefs() : ""}
     <linearGradient id="water" gradientUnits="userSpaceOnUse" x2="0">
       <stop stop-color="#26afff" stop-opacity=".45" />
       <stop offset=".6" stop-color="#169eff" stop-opacity=".16" />
@@ -162,6 +165,7 @@ const field = byId("field");
 const marks = byId("marks");
 const pulse = byId("pulse");
 function stopMotion() {
+  rush?.reset();
   pulse.replaceChildren();
   byId("result").setAttribute("data-confirmed", "false");
 }
@@ -200,6 +204,10 @@ function position(current:PredictObservation["current"], matches:boolean, scaled
   const saved = spectator ? spectator.render(current,prices) : recordedPosition(games?.current,current);
   const latest = samples.at(-1), prior = samples.at(-2);
   const ready = chart.live && matches && !stale && !paused && !document.hidden && !failure && !away;
+  const priorPrice = prior && latest && !latest.gap ? scaled(prior.price) : undefined;
+  const change = priorPrice !== undefined && latest ? scaled(latest.price)-priorPrice : 0n;
+  const crossed = !!(difference && priorPrice !== undefined &&
+    (priorPrice-scaled(current!.referencePriceUsd!))*BigInt(difference.raw) < 0n);
   let text = saved?.text ?? "", movement = "", relation = "", crossing = false, rising = false;
   if (!ready || !saved?.key || !difference || !latest) {
     if (baseline) pulse.replaceChildren();
@@ -214,10 +222,7 @@ function position(current:PredictObservation["current"], matches:boolean, scaled
     relation = both ? "both" : delta === 0n ? "equal" :
       (delta > 0n) === (saved.side === "UP") ? "aligned" : "opposite";
     if (prior && prior.time >= baseline.time && !latest.gap) {
-      const priorPrice = scaled(prior.price);
-      const change = scaled(latest.price) - priorPrice;
-      const previous = priorPrice - scaled(current!.referencePriceUsd!);
-      crossing = previous * delta < 0n;
+      crossing = crossed;
       if (!change) text += " · flat";
       else {
         rising = change > 0n;
@@ -230,7 +235,7 @@ function position(current:PredictObservation["current"], matches:boolean, scaled
   show("position", text);
   byId("position").className = movement;
   plot.setAttribute("data-relation", relation);
-  return {movement,crossing,rising};
+  return {movement,crossing,rising,change,crossed};
 }
 
 // Preserve display progress across ticks and layout changes. These values
@@ -295,7 +300,7 @@ function draw(added = false) {
   const anchor = reference ?? latest?.price;
   const decimals = 18;
   const scaled = (p:Price) => scaledPrice(p,decimals);
-  const {movement,crossing,rising} = position(current,matches,scaled,difference,
+  const {movement,crossing,rising,change,crossed} = position(current,matches,scaled,difference,
     spectator ? ["BTC/USD · "+status, "Spot "+usd(quote)+" · Reference "+usd(reference)+" · Difference "+usd(difference,true),
       current && "Expiry "+current.expiresAt, current && last?.entry.pricingCutoff && "Pricing cutoff "+last.entry.pricingCutoff,
       "Countdown estimates can lag. Market status does not guarantee entry."].filter(Boolean).join("\n") : "");
@@ -303,6 +308,8 @@ function draw(added = false) {
   show("sample",retained ? "Last point "+utc(new Date(retained.time).toISOString())+" UTC" :
     anchor && !latest ? "Waiting for fresh spot" : live && chart.partial ? "Partial history" : "");
   show("empty",anchor ? "" : "Waiting for a fresh spot sample");
+  const rushing = rush && live && difference && current && canPulse() && !away && !failure;
+  if (!rushing) rush?.reset();
   if (!anchor) return;
 
   // The grid and tint span the viewport. The data, labels and markers use
@@ -313,7 +320,7 @@ function draw(added = false) {
   const start = current ? Date.parse(current.opensAt) : now;
   const end = current ? Date.parse(current.expiresAt) : now;
 
-  function mark(tag: "line" | "circle" | "rect" | "text" | "path", attrs: Record<string, string | number>, style: string, text?: string) {
+  function mark(tag: "use" | "line" | "circle" | "rect" | "text" | "path", attrs: Record<string, string | number>, style: string, text?: string) {
     const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
     for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, String(value));
     element.setAttribute("class", style);
@@ -337,6 +344,7 @@ function draw(added = false) {
     marks.replaceChildren();
     scale.replaceChildren();
     pulse.replaceChildren();
+    rush?.reset();
     show("empty", "Enlarge chart");
     return;
   }
@@ -404,14 +412,23 @@ function draw(added = false) {
 
   // Each cubic is linear in time and monotone in price. Horizontal
   // tangents meet at the actual sample without introducing an extremum.
-  let first = 0, path = "", trace = "", wash = "", isolated = "";
+  const recentStart = rushing ? latest.time-9000 : Infinity;
+  let first = 0, path = "", trace = "", wash = "", isolated = "", recent = "";
   points.forEach(({sample,px,value},i) => {
     if (sample.gap) first = i;
     const py = y(value);
-    if (first === i) path = `M${px},${py}`;
-    else {
-      const prev = points[i-1]!, third = (px-prev.px)/3;
-      path += ` C${prev.px+third},${y(prev.value)} ${px-third},${py} ${px},${py}`;
+    if (first === i) {
+      path = `M${px},${py}`;
+      recent = "";
+    } else {
+      const prev = points[i-1]!, third = (px-prev.px)/3, prevY = y(prev.value);
+      const cubic = ` C${prev.px+third},${prevY} ${px-third},${py} ${px},${py}`;
+      path += cubic;
+      // Keep the whole entering cubic so clipping preserves its tangents.
+      if (sample.time > recentStart) {
+        if (!recent) recent = `M${prev.px},${prevY}`;
+        recent += cubic;
+      }
     }
     if (i < points.length-1 && !points[i+1]!.sample.gap) return;
     if (i > first) {
@@ -419,9 +436,15 @@ function draw(added = false) {
       wash += path+` V${bottom} H${points[first]!.px} Z`;
     } else if (sample !== latest) isolated += path+"h0";
   });
+  const advanceRush = rushing ? rush.draw(mark,{
+    key:current.marketId+"/"+current.expiresAt+"/"+reference!.raw, latest:latest.time, gap:latest.gap,
+    prior:added ? samples.at(-2)?.time : undefined, change:Number(change)/10**decimals, crossing:crossed,
+    stamp:began, closed:last!.entry.status === "closed", recentStart,left,width,top,bottom,x
+  }) : undefined;
   const paths:SVGElement[] = [];
   if (trace) {
     paths.push(mark("path",{d:wash},"wash"),mark("path",{d:trace},"trace"));
+    if (advanceRush && recent) paths.push(mark("path",{d:recent},"recent"));
     for (const node of paths) node.setAttribute("clip-path","url(#reveal)");
   }
   if (isolated) paths.push(mark("path",{d:isolated,"clip-path":"url(#reveal)"},"isolated"));
@@ -457,6 +480,7 @@ function draw(added = false) {
     if (animate && (elapsed >= 3000 || current && now+elapsed >= end)) { draw(); return; }
     if (animate) animation = window.requestAnimationFrame(advance);
     if (settled && axis) {
+      advanceRush?.(stamp);
       axis.time = time;
       axis.stamp = stamp;
       return;
@@ -509,6 +533,7 @@ function draw(added = false) {
     }
     if (tip) {
       py = py*ratio+shift;
+      advanceRush?.(stamp,px,py);
       for (const node of moving) {
         node.setAttribute("cx",String(px));
         node.setAttribute("cy",String(py));

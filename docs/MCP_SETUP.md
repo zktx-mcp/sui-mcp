@@ -4,16 +4,9 @@ This is the setup guide for Sui MCP clients. It owns installation, MCP client co
 
 It does not define tool field contracts or response wording. Use `docs/MCP_TOOLS.md` for the MCP API reference and `docs/AGENT_BEHAVIOR.md` for the answer playbook.
 
-## Choose your installation
+Install `@zktx.io/sui-mcp@0.11.0` once with npm and register the command in each app. The package includes [DeepBook Predict](#deepbook-predict). A [source build](#developer-checkout-setup) is optional for contributors.
 
-| Installation | Launch command | Data and capabilities |
-| --- | --- | --- |
-| [Published npm package](#published-package-setup) | `sui-mcp` | `sui-mcp.local-data.3`. Public reads, activity, cards and wallet-approved DeepBook swaps. No Predict tools. |
-| [Source checkout with Predict](#developer-checkout-setup) | `node` with the absolute path to the built script | `sui-mcp.local-data.7`. Adds one-minute BTC markets, games, funding and individually approved orders. |
-
-Both report `@zktx.io/sui-mcp` version `0.10.2`. [Check the running tools](#1-confirm-the-running-server) in each app. Apps that read MCP resources receive the documents from the installation they run.
-
-**Already installed?** [Follow the update steps first](#updating-an-existing-sui-mcp-installation). Resolve outstanding requests, stop the shared server and keep each format's data and backups separate. Switching formats requires an empty folder on first use.
+**Already installed?** [Check the update steps first](#updating-an-existing-sui-mcp-installation). If you installed Sui MCP 0.10.x from npm, keep your old folder and backups and start 0.11.0 in a new folder.
 
 - [Install with npm](#published-package-setup)
 - Choose your app: [Codex](#codex), [Claude Desktop](#claude-desktop), [Claude Code](#claude-code), [Cursor](#cursor), or [Antigravity App](#antigravity-app)
@@ -40,22 +33,20 @@ Interactive cards require the app's MCP Apps support. A local stdio connection a
 
 ## Published Package Setup
 
-For public reads and swaps, install once with npm and register the command in each app. For Predict, go directly to [Developer Checkout Setup](#developer-checkout-setup).
-
 ### Install once with npm
 
 Check that the version described by this guide is available:
 
 ```sh
-npm view @zktx.io/sui-mcp@0.10.2 version
+npm view @zktx.io/sui-mcp@0.11.0 version
 ```
 
-Continue below only when the result is `0.10.2`. On a 404, run `npm view @zktx.io/sui-mcp@latest version` and use the guide for the version it returns, such as [0.10.1](https://github.com/zktx-mcp/sui-mcp/blob/v0.10.1/docs/MCP_SETUP.md), [0.10.0](https://github.com/zktx-mcp/sui-mcp/blob/v0.10.0/docs/MCP_SETUP.md) or [0.9.5](https://github.com/zktx-mcp/sui-mcp/blob/v0.9.5/docs/MCP_SETUP.md). To check why 0.10.2 is unavailable, see [version availability](#npm-command-returns-404). The optional [developer checkout](#developer-checkout-setup) runs a source build.
+Continue only if npm returns `0.11.0`. If the package is unavailable, keep your existing installation and [check the registry](#npm-command-returns-404). Use `npm view @zktx.io/sui-mcp@latest version` to identify the available release and consult its own setup guide before installing it.
 
 Install the published package:
 
 ```sh
-npm install -g @zktx.io/sui-mcp@0.10.2
+npm install -g @zktx.io/sui-mcp@0.11.0
 ```
 
 Install once in the Node/npm environment your apps use, then register each app separately. `-g` makes the executable available across projects; it does not automatically configure every app or grant access to other operating-system users. The installed version stays in place until you explicitly update it.
@@ -68,7 +59,7 @@ If installation reports a permission error, see [Global installation permission 
 
 Tell the agent which app you use and which published version you want. For example:
 
-> Set up the published Sui MCP package for **[my app]**. Check the available version of `@zktx.io/sui-mcp` on npm and use the matching setup guide. Preserve my other MCP servers. If my data format is incompatible, explain the options and preserve my data unless I explicitly choose deletion. If Sui MCP is already registered, inspect that registration and follow the update instructions before replacing anything. If the tool is missing, check the local app’s Sui MCP startup log or ask me for its error line. After the app reloads, call `read_get_server_status` in that same app and report the returned package, version and network. If you cannot make the call, tell me how to run it and leave the running version unconfirmed.
+> Set up Sui MCP 0.11.0 for **[my app]**. Check that the exact scoped package is available on npm before changing anything. Preserve other servers. Check for existing registrations and data first. Follow the update steps with me if needed. Keep incompatible files and backups untouched and use a new private directory. If startup fails, inspect the app’s Sui MCP log or ask for the error line with private details removed. After reload, call `read_get_server_status` in that app and report the package, version, network and available Predict tools. If you cannot make the call, tell me how to check and leave the running version unconfirmed.
 
 ## Codex
 
@@ -190,9 +181,9 @@ After registering your app, paste this into a new chat, not a terminal:
 Use Sui MCP to show its package name, server name, version and network.
 ```
 
-The app should call `read_get_server_status`. Confirm `packageName` is `@zktx.io/sui-mcp`, `serverName` is `sui-mcp`, `version` is `0.10.2` and `network` is `mainnet`. These are the expected identifiers, not a sample observation. If the version differs, use [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation) rather than assuming the new installation replaced a running server.
+The app should call `read_get_server_status`. Confirm `packageName` is `@zktx.io/sui-mcp`, `serverName` is `sui-mcp`, `version` is `0.11.0` and `network` is `mainnet`. These are the expected identifiers, not a sample observation. If the version differs, use [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation) rather than assuming the new installation replaced a running server.
 
-Both builds use these identifiers. Ask the app to check `implementedTools` in the same response. The checkout described here lists `read_get_deepbook_predict`, `read_get_predict_url` and `session_check_predict_strategy`. Published 0.10.2 has none of them. If the tools differ from what you expect, check the actual command, arguments and data folder in every app. Stop all connections before changing builds. A version match alone cannot identify the executable.
+Check `implementedTools` in the same response for the tools you need. For example, 0.11.0 includes `read_get_deepbook_predict`, `read_get_predict_url`, `session_start_predict_simulation` and `session_check_predict_strategy`. If the tools differ, check the command, arguments and data folder in every app. Stop all connections before switching installations. The version alone cannot identify a source revision. MCP resources come from the running installation.
 
 ### 2. Try a read without connecting a wallet
 
@@ -240,7 +231,7 @@ You can use Sui MCP from several local apps at the same time, for example Codex 
 
 With default settings, the apps automatically use the same local backend, data folder, saved settings and one current wallet connection. A connection made or disconnected in one app affects the current connection seen by the others. There is still only one connection with one fixed address per approved chain, not one wallet connection per app. Completed cards keep their original results; another app's actions do not reopen or rewrite them. Transaction approval is required for every transaction.
 
-All participating apps must use the same build, package release and configuration. For a checkout, reuse the same absolute script path and dedicated data folder in each app. Use identical data directory, port and [endpoint overrides](#advanced-runtime-settings) across participating apps, including which variables are unset. A fresh npm installation needs no overrides. An incompatible running backend is refused rather than replaced. This sharing is local to the computer/user, not a remote or cloud connection.
+All participating apps must use the same build, package release and configuration. For a checkout, reuse the same absolute script path and dedicated data folder in each app. Use the same absolute data directory in every app. Relative paths resolve from each app’s working directory and can select different databases. Match the port and [endpoint overrides](#advanced-runtime-settings) across participating apps, including which variables are unset. A fresh npm installation needs no overrides. An incompatible running backend is refused rather than replaced. This sharing is local to the computer/user, not a remote or cloud connection.
 
 When updating the package or applying stored endpoint changes, stop Sui MCP in all participating apps and let the shared backend exit before reopening them. Closing one chat or one app may leave the backend running for the others. Follow [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation); an ordinary second-app registration does not require reinstalling the package or repeating a completed connection test.
 
@@ -253,7 +244,7 @@ If you want a custom Sui gRPC or GraphQL provider, or local data controls, confi
 - "Show my Sui MCP local settings."
 - "Open my Sui MCP Settings card."
 
-The tool opens an internal card; use its scoped controls in the chat app. No external URL is returned. Custom endpoint changes apply after the MCP server restarts. Advanced temporary environment overrides are documented in [Advanced Runtime Settings](#advanced-runtime-settings).
+The tool opens an internal card; use its scoped controls in the chat app. No external URL is returned. Use only endpoint URLs that are safe to share. Settings cards and tool responses can show full URLs, and backups include stored endpoints. Keep API keys and other secrets out of the URL, including the GraphQL path. Custom endpoint changes apply after the MCP server restarts. Advanced temporary environment overrides are documented in [Advanced Runtime Settings](#advanced-runtime-settings).
 
 DeepBook orderbook, raw-quantity quote, and display-amount quote reads use an internal mainnet SDK simulation sender placeholder.
 
@@ -281,9 +272,7 @@ messages. See [MCP Tools](MCP_TOOLS.md) for request and error semantics.
 
 ## Developer Checkout Setup
 
-For DeepBook Predict, build the source tree containing this guide. If obtaining a copy from the [source repository](https://github.com/zktx-mcp/sui-mcp), select a revision that includes Predict before cloning or downloading its archive. The default branch may lack these tools.
-
-Check that your copy contains `src/predict/view.ts`, `src/core/session/predictStrategy.ts` and `package-lock.json` before building for Predict. A public branch can have the same package version and different tools. If these files are missing, use the source revision that includes Predict. Installing the published package cannot add it.
+Contributors can build a revision from the [source repository](https://github.com/zktx-mcp/sui-mcp). Use the source and lockfile from the same revision. A checkout can differ from the npm package even when the version matches. Use a separate development data folder.
 
 Use Node.js 24 with npm, network access for dependencies and Sui mainnet, and a local stdio client. Node.js 22.12 or later in 22.x and Node.js 26 or later also satisfy the build and test tools’ Node ranges. The package runtime declares Node.js 22 or newer.
 
@@ -306,7 +295,7 @@ Use Node.js 24 with npm, network access for dependencies and Sui mainnet, and a 
      "sui-mcp": {
        "command": "/absolute/path/to/node",
        "args": ["/absolute/path/to/sui-mcp/dist/runtime/start.js"],
-       "env": { "SUI_MCP_DATA_DIR": "/absolute/path/to/sui-predict-data" }
+       "env": { "SUI_MCP_DATA_DIR": "/absolute/path/to/sui-dev-data" }
      }
    }
    ```
@@ -319,12 +308,12 @@ Use Node.js 24 with npm, network access for dependencies and Sui mainnet, and a 
    args = ["/absolute/path/to/sui-mcp/dist/runtime/start.js"]
 
    [mcp_servers.sui-mcp.env]
-   SUI_MCP_DATA_DIR = "/absolute/path/to/sui-predict-data"
+   SUI_MCP_DATA_DIR = "/absolute/path/to/sui-dev-data"
    ```
 
 4. Save and reload each app with those same paths and shared port. The app launches Node directly. Keep standard output free of shell messages. [Check the tools and list pools](#first-use-flow), then ask for [DeepBook Predict status](#deepbook-predict) without a wallet. A fresh profile needs a new wallet connection only for wallet-dependent features.
 
-To return to npm, settle outstanding work, stop all connections and restore the published command and its own data path in every app. Remove the checkout argument. If the published installation used the default folder, remove the checkout data override. Never import backups across formats.
+To return to npm, [check availability and finish outstanding work](#updating-an-existing-sui-mcp-installation). Stop all connections, restore the npm command and remove the checkout argument in every app. Restore the npm data path only if the database matches the target format. Otherwise choose a new folder. Keep development data separate.
 
 ## Commands
 
@@ -344,16 +333,16 @@ npm run smoke:mainnet
 
 ## Install from the MCP Registry
 
-If the MCP Registry lists `io.github.zktx-mcp/sui-mcp` version `0.10.2`, select that entry and check that its stdio package is `@zktx.io/sui-mcp@0.10.2`. After registration, confirm the running version with `read_get_server_status`.
+If the MCP Registry lists `io.github.zktx-mcp/sui-mcp` version `0.11.0`, select that entry and check that its stdio package is `@zktx.io/sui-mcp@0.11.0`. After registration, confirm the running version with `read_get_server_status`.
 
 ## Download on demand (npx)
 
-If you prefer npx to a global install, [confirm 0.10.2 is available on npm](#published-package-setup) before replacing the global command in your app registration with this exact-version launch configuration.
+If you prefer npx to a global install, [confirm 0.11.0 is available on npm](#published-package-setup) before replacing the global command in your app registration with this exact-version launch configuration.
 
 ```json
 {
   "command": "npx",
-  "args": ["-y", "@zktx.io/sui-mcp@0.10.2"]
+  "args": ["-y", "@zktx.io/sui-mcp@0.11.0"]
 }
 ```
 
@@ -362,30 +351,27 @@ For Codex, the equivalent is:
 ```toml
 [mcp_servers.sui-mcp]
 command = "npx"
-args = ["-y", "@zktx.io/sui-mcp@0.10.2"]
+args = ["-y", "@zktx.io/sui-mcp@0.11.0"]
 ```
 
-This downloads the requested published package as needed. On native Windows clients that require the command shim, use `cmd` as the command and `["/c", "npx", "-y", "@zktx.io/sui-mcp@0.10.2"]` as its arguments. A cold cache can exceed the app's startup timeout. The global install avoids per-launch package resolution. Keep the exact version in every app's configuration.
+This downloads the requested published package as needed. On native Windows clients that require the command shim, use `cmd` as the command and `["/c", "npx", "-y", "@zktx.io/sui-mcp@0.11.0"]` as its arguments. A cold cache can exceed the app's startup timeout. The global install avoids per-launch package resolution. Keep the exact version in every app's configuration.
 
 ## Switching the Installed Package
 
 ### Updating an Existing Sui MCP Installation
 
-**Before changing builds**, resolve wallet prompts and check unconfirmed transactions in the original installation. Keep the review ID, attempt ID and digest for each unresolved transaction. Never resend to find out what happened. Stop Sui MCP in every app and wait for the shared backend to exit before switching.
+**Upgrading from Sui MCP 0.10.x on npm requires a new folder.** Its databases and backups use `sui-mcp.local-data.3`. Version 0.11.0 accepts only `sui-mcp.local-data.7` and cannot convert or import older formats.
 
-**Switching between npm and the Predict checkout?** Follow [Developer Checkout Setup](#developer-checkout-setup) for the command and dedicated data path in either direction. Keep each folder and its backups with the matching build. The numbered steps below apply only to published npm upgrades.
+1. Run `npm view @zktx.io/sui-mcp@0.11.0 version`. If it does not return `0.11.0`, keep your current installation and [check availability](#npm-command-returns-404).
+2. In the original installation, resolve wallet prompts and check unconfirmed transactions by their original digest. Save the review session ID, attempt ID and digest for each unresolved transaction. Never resend to find out what happened. A new folder has no record of these requests. Ending the MCP session also loses virtual games, including pending results.
+3. Disable Sui MCP in every participating app or fully quit those apps. Wait for the shared backend to exit. Closing one window can leave it running.
+4. For any incompatible or uncertain format, keep the [entire old folder](#database-format-mismatch), including SQLite companion files, and all backups intact. Use the **same new private folder** in every app as shown below. Leave an existing compatible 0.11.0 profile at its current path.
+5. For a global installation, run `npm install -g @zktx.io/sui-mcp@0.11.0` once and use the `sui-mcp` command. For [npx](#download-on-demand-npx), update the exact version in every registration.
+6. Reopen the connections with the same port and configuration. [Confirm the running server and tools](#1-confirm-the-running-server) in each app. A fresh folder starts with defaults. Reapply custom settings and connect a wallet only if needed.
 
-**Updating from 0.10.0 or 0.10.1?** Keep your existing data folder and backups. Published versions 0.10.0, 0.10.1 and 0.10.2 use `sui-mcp.local-data.3`. Skip step 3 when updating among those published releases. You still need to stop the shared backend because all connected apps must run the same package release.
+#### Select a new data folder
 
-**Updating the published package from 0.9.5 or earlier?** Version 0.10.2 cannot open that folder or import its backups. It refuses the incompatible database at startup and leaves it unchanged. Follow step 3 to preserve the old records or explicitly discard them.
-
-1. [Check that npm has the exact version you intend to install](#published-package-setup). Keep the existing installation if the target version is unavailable.
-2. Confirm that all participating apps have released the shared backend. Closing just a chat or window can leave the old process running.
-3. **For a database format change**, move the entire old Sui MCP data folder aside to keep it, or delete that folder if you explicitly choose to discard its contents. To read the preserved records, use an older Sui MCP release that supports their format. On restart the server creates a fresh, empty folder at the same path. If you prefer to leave the old folder in place, point every participating app to the same empty directory instead. See [folder locations and deletion effects](#database-format-mismatch).
-4. For a global install, run `npm install -g @zktx.io/sui-mcp@0.10.2` once and keep the `sui-mcp` launch command. If you use npx, update the exact package version in each registration.
-5. Reopen the connections. In each app [confirm the running version](#1-confirm-the-running-server) with `read_get_server_status`. Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.10.2` and `mainnet`. A fresh data folder starts with default settings. Reapply any custom endpoints or networks you use there and connect a wallet when needed.
-
-**Optional: use a different data location.** Only change the registration if you want Sui MCP to use a different path. Replace `/absolute/path/to/sui-data` below with the same absolute path in each app. On Windows, for example, use `C:/local-data/sui-data`. The folder name is yours to choose. Preserve the other settings.
+Set `SUI_MCP_DATA_DIR` in each app’s server registration before restarting. Replace `/absolute/path/to/sui-data` with an unused absolute path outside the old folder and cloud storage. On Windows, for example, use `C:/local-data/sui-data`. Let Sui MCP create the folder. If you create it yourself, leave it empty and private to your user account (on macOS and Linux, owner access only). Keep the path for future launches and preserve unrelated settings.
 
 - **Claude Desktop, Cursor and Antigravity:** Merge this member into the existing `mcpServers.sui-mcp` entry. If it already has an `env` object, add the variable there.
 
@@ -410,9 +396,9 @@ This downloads the requested published package as needed. On native Windows clie
   claude mcp add --transport stdio --scope user sui-mcp --env "SUI_MCP_DATA_DIR=/absolute/path/to/sui-data" -- sui-mcp
   ```
 
-If startup reports a [database format mismatch](#database-format-mismatch), check which data directory the failing app actually uses. Reinstalling npm leaves the database intact. Deleting old data or settings requires a separate choice by the user.
+If startup reports a [database format mismatch](#database-format-mismatch), check the data directory the failing app actually uses. Reinstalling the package leaves the database intact.
 
-For agents reading stored activity, 0.10.2 returns account amounts under `accountCoinFlows.rows`. Its transaction counts describe the completeness of the returned transactions, and `rowsTruncated` describes the list of asset types. Live scan `analysis.coinFlows` remains transaction-wide. [Activity tool contracts](MCP_TOOLS.md)
+For agents reading stored activity, account amounts appear under `accountCoinFlows.rows`. Its transaction counts describe the completeness of the returned transactions, and `rowsTruncated` describes the list of asset types. Live scan `analysis.coinFlows` remains transaction-wide. [Activity tool contracts](MCP_TOOLS.md)
 
 ### Switching from a Different Package
 
@@ -433,7 +419,7 @@ restart first. A previous wallet pairing can remain in the wallet app; remove
 an unwanted pairing there rather than assuming new local storage disconnected it.
 
 Replace the old registration instead of adding a second one. Use
-`sui-mcp` as the default registration name. Install `@zktx.io/sui-mcp@0.10.2`
+`sui-mcp` as the default registration name. Install `@zktx.io/sui-mcp@0.11.0`
 globally and register the `sui-mcp` command, or use the exact-version
 [npx alternative](#download-on-demand-npx). A client-defined alias does not change the package,
 server identity or permissions. Remove obsolete runtime environment overrides. If you set
@@ -458,7 +444,7 @@ Card addresses use `suimcp://` and `ui://sui-mcp/`; see
 
 ## DeepBook Predict
 
-These instructions, including personal games, direct orders and recurring proposals, apply to the [Predict source checkout](#developer-checkout-setup). The published npm package at 0.10.2 does not include these tools.
+The 0.11.0 npm package includes public observations, virtual games and real games. [Check the running tools](#1-confirm-the-running-server) before starting. Real funding transactions and orders each require a Review card and individual wallet approval.
 
 For a wallet-free public read, check that your connected server lists `read_get_deepbook_predict` and
 `read_get_predict_url`. Ask for Predict status for a single result, or ask to
@@ -599,7 +585,7 @@ ask for saved rounds in chat with the game ID and wallet address.
 
 ## Direct Predict orders
 
-Use the [Predict checkout](#developer-checkout-setup) with its dedicated data folder and a mainnet wallet connection. Keep folders and backups from `sui-mcp.local-data.3`, `.4`, `.5` or `.6` with the matching installation. The checkout uses `sui-mcp.local-data.7`. Restoring a compatible backup replaces local risk records. Imported games and orders are history only.
+Use a current WalletConnect connection with its saved Sui mainnet read address. Restoring a compatible backup replaces local risk records. Imported games and orders are history only.
 
 1. Ask for Predict funds. Check the wallet's SUI for gas, available Predict USDC and other access to the account. For a new account, you can create it alone or include the first USDC deposit in the same transaction. For an existing account, request a deposit if needed. Each funding transaction requires its own Review and wallet approval before you place an order.
 2. State the game’s starting principal, maximum loss and how much USDC to leave in the Predict account on each order. Say zero explicitly if no reserve is needed. Confirm in Settings. The loss limit uses confirmed results across edits and holds back outstanding risk. Other apps can still spend from this account.
@@ -609,7 +595,7 @@ Use the [Predict checkout](#developer-checkout-setup) with its dedicated data fo
 
 ## Recurring Predict proposals
 
-Use the [Predict checkout](#developer-checkout-setup). Direct orders work without a strategy or schedule. For recurring checks the
+Direct orders work without a strategy or schedule. For recurring checks the
 Host needs current-conversation scheduling aligned to UTC minute openings, a conversation identity on tool
 calls, access to Sui MCP during scheduled turns, and interactive cards.
 A schedule can run while the window is closed. A busy or unavailable Host
@@ -668,7 +654,7 @@ Restarting does not cancel a transaction on Sui or confirm remote disconnection.
 Check retained connections in your wallet app. Saved results and the known
 digests of submitted transactions remain available after restart. Nothing is resent automatically.
 An unsubmitted transaction needs a fresh Review and explicit wallet approval.
-In the Predict checkout, a closed strategy proposal cannot be replaced. A direct order requires
+A closed Predict strategy proposal cannot be replaced. A direct order requires
 a separate request. Normal initialization is not a failure warning.
 
 All clients sharing a data folder must use the same package release and the same
@@ -696,7 +682,7 @@ A card accepts one read selection. Moving between chats or recreating its frame 
 
 First-time npm installations automatically create the default data folder and database with built-in mainnet endpoints and initial Sui connection scope. No data-directory override or custom endpoint is required. Wallet-dependent features require a connection; public-address reads do not.
 
-A mismatched existing database is refused before writes; incompatible databases and backups are not migrated or converted. The published 0.10.2 package uses `sui-mcp.local-data.3`. The Predict-enabled source checkout uses `sui-mcp.local-data.7`. Each installation accepts only its own database and backup format. A database with different table, constraint or field definitions also requires an empty data folder. Startup leaves existing files and their committed records in place. Follow [Database format mismatch](#database-format-mismatch) to preserve the old files or explicitly choose a fresh start. Environment overrides keep their existing precedence. See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for the current format, backup scope and card-result retention. Card results do not expire with the input period and can increase DB size. Reset/import removes them along with the affected local data; it is not a card-only space cleanup operation.
+Version 0.11.0 accepts only `sui-mcp.local-data.7`. Startup checks the database schema before writes. Restore also validates the backup contents. There is no conversion or partial import. If the database is incompatible, [keep it intact and use a new folder](#database-format-mismatch). See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for backup scope and card retention. Card results can grow the database after input expires. Reset and restore remove those results along with other local data.
 
 ## Local Settings
 
@@ -720,7 +706,7 @@ keeps its result:
 - check or restart the wallet connection service;
 - select a custom Sui network address or return to a built-in default.
 
-For the Predict checkout, backups exclude virtual games and include real game revisions, strategy text, decisions and order records. Protect the file as private data. Replacement can erase unresolved local exposure records. Imported games are history only. Viewing permissions and live strategy bindings do not transfer.
+Backups exclude virtual games and include real game revisions, strategy text, decisions and order records. Protect the file as private data. Replacement can erase unresolved local exposure records. Imported games are history only. Viewing permissions and live strategy bindings do not transfer.
 
 Backups include chain-qualified address history, reviews, transaction and activity
 records, requested wallet networks and Sui endpoint settings. They do not contain
@@ -1020,11 +1006,11 @@ separate condition and does not by itself shut down the parent read service.
 
 ### Database format mismatch
 
-The startup error `Local database format does not match this runtime` means Sui MCP refused to open the database before writing to it. The folder has a different format or schema from the runtime you launched. Published 0.10.2 expects `sui-mcp.local-data.3`, and the Predict-enabled source checkout expects `sui-mcp.local-data.7`. The old database and its committed records are unchanged, and reinstalling the package leaves them in place. There is no conversion or partial import.
+The startup error `Local database format does not match this runtime` means Sui MCP refused the profile before writing to the database. The format or schema may differ, or the folder may contain files without a usable database. Reinstalling the package does not change the stored format.
 
 An empty tool list by itself does not show this cause. Use the startup error to confirm it.
 
-1. In the previous installation, resolve outstanding wallet requests and recheck any unconfirmed submission by its original digest. This version cannot read or finish that work. Then stop Sui MCP in every participating app and wait for the shared backend to exit.
+1. Stop Sui MCP in every app and wait for the shared server to exit. If you have outstanding wallet requests or a pending disconnection, use the original installation with its own folder to finish that work. [Preserve unresolved transaction references and stop all participating apps](#updating-an-existing-sui-mcp-installation) before switching.
 2. Locate the **old Sui MCP data folder**. If the old installation used `SUI_MCP_DATA_DIR`, that setting identifies the folder. Otherwise use your platform’s default:
 
    | Platform | Default Sui MCP data folder |
@@ -1033,17 +1019,10 @@ An empty tool list by itself does not show this cause. Use the startup error to 
    | Windows | `%APPDATA%\sui-mcp` |
    | Linux | `$XDG_DATA_HOME/sui-mcp`, or `~/.local/share/sui-mcp` when `XDG_DATA_HOME` is unset |
 
-3. Choose what happens to the old records:
-   - **Keep them:** Move or rename the entire old folder to an unused location. Keeping it together preserves the database, its companion files and backups for use with a compatible Sui MCP release. To leave it exactly where it is, set the [optional per-app data path](#updating-an-existing-sui-mcp-installation) to the same empty directory in every app instead. A backup in another format cannot be imported.
-   - **Discard them:** Delete only that old Sui MCP folder. This removes its activity history, saved cards, addresses, network and endpoint settings, WalletConnect sessions and keys, and backups stored inside it. An agent may delete it only when the user explicitly chooses to discard those records.
-4. Reopen the apps with the same data path and review port. Sui MCP creates a fresh database automatically. Existing default registrations need no edits if you moved or deleted the old folder.
-5. Ask for the [running package and version](#1-confirm-the-running-server) in each app. Wallet-dependent features require a new connection in the fresh profile.
+3. Leave that folder and backups intact. To access those records, use the installation that supports their format. For a fresh start, [set a new private data folder](#select-a-new-data-folder) in every app. Never copy the old database or wallet files into it.
+4. Reopen the apps with matching settings and [confirm the running server](#1-confirm-the-running-server). Connect a wallet again if needed.
 
-Deleting local files does not reverse blockchain transactions or remove a
-pairing still shown in your wallet app. Remove an unwanted pairing in the wallet
-itself. Do not resend a transaction to reconstruct local history. Backups stored
-outside the deleted folder remain untouched, and incompatible backups still
-cannot be imported.
+Changing folders cannot cancel a transaction on Sui or remove a pairing from your wallet app. Remove unwanted pairings in the wallet itself. Never resend a transaction to reconstruct local history.
 
 ### Tool calls return `active_account_not_set`
 
@@ -1061,7 +1040,7 @@ If the user supplied a specific Sui address for `read_summarize_wallet_assets` o
 
 A 404 means the requested package or version could not be retrieved from the
 selected registry. Confirm the exact name and version, for example with
-`npm view @zktx.io/sui-mcp@0.10.2 version --registry=https://registry.npmjs.org`.
+`npm view @zktx.io/sui-mcp@0.11.0 version --registry=https://registry.npmjs.org`.
 A new version may not have been published or become visible yet; a mistyped name
 or an alternate/private registry can also explain the response. Check the
 publication result and registry configuration before retrying. Do not assume

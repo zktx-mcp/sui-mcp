@@ -102,6 +102,7 @@ it("keeps prior facts stale until confirmation and separates recovered samples a
   try {
     await import("../src/predict/view.js");
     const markup = node("app").innerHTML;
+    expect(markup).not.toContain('id="comet"');
     expect(markup.match(/<dialog id="[^"]+"/g)).toEqual(['<dialog id="fixed"','<dialog id="games"']);
     expect(markup).not.toMatch(/show-details|Sources and samples|id="prices"/);
     expect(markup).toContain('popovertarget="prior"');
@@ -597,15 +598,17 @@ it("watches only the selected virtual game and clears its position on loss of ac
     hidden:false, getElementById:node, querySelector:() => node("plot"), createElementNS:() => new Node()
   });
   vi.stubGlobal("document",doc);
+  const motion = Object.assign(new EventTarget(), {matches:true});
+  let frame:(()=>void)|undefined;
   vi.stubGlobal("window", Object.assign(new EventTarget(), {
-    location:{pathname:"/predict/simulation/"+gameId}, matchMedia:() => Object.assign(new EventTarget(), {matches:true}),
+    location:{pathname:"/predict/simulation/"+gameId}, matchMedia:() => motion,
+    requestAnimationFrame(run:()=>void) { frame = run; return 1; }, cancelAnimationFrame() { frame = undefined; },
     setTimeout,clearTimeout
   }));
   vi.stubGlobal("ResizeObserver",class { observe() {} });
   const {market,sample} = predictFixture();
   const expiresAt = new Date(Number(market.expires)).toISOString();
-  const channel = new TransformStream<Uint8Array,Uint8Array>();
-  const writer = channel.writable.getWriter();
+  let writer:WritableStreamDefaultWriter<Uint8Array>;
   const point = (time:number,raw:string) => ({time,recorded:time+20,raw,decimals:3,gap:false});
   async function send(frame:SpotFrame) {
     await writer.write(new TextEncoder().encode(JSON.stringify(frame)+"\n"));
@@ -615,7 +618,13 @@ it("watches only the selected virtual game and clears its position on loss of ac
   let held: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   const fetch = vi.fn(async (url:string, init:RequestInit) => {
     const headers = new Headers(init.headers);
-    if (headers.has(PREDICT_STREAM)) return new Response(channel.readable,{headers:{"content-type":"application/x-ndjson"}});
+    if (headers.has(PREDICT_STREAM)) {
+      const channel = new TransformStream<Uint8Array,Uint8Array>();
+      const active = writer = channel.writable.getWriter();
+      // Like fetch, reject a pending body read when the stream times out.
+      init.signal!.addEventListener("abort",() => { void active.abort(); },{once:true});
+      return new Response(channel.readable,{headers:{"content-type":"application/x-ndjson"}});
+    }
     if (url === "/api/predict") return Response.json(await observePredict(() => ({
       clock:async () => ({time:BigInt(Date.now()),checkpoint:1n}), sample:async () => sample
     }),{}));
@@ -655,7 +664,48 @@ it("watches only the selected virtual game and clears its position on loss of ac
     expect(node("position").textContent).toBe("Virtual UP fill · below ref");
     await send({kind:"live",point:point(61401,"44999000")});
     expect(node("position").textContent).toContain("↑ toward");
-    await vi.advanceTimersByTimeAsync(39000);
+    expect(mark("comet")).toBeUndefined();
+    motion.matches = false;
+    motion.dispatchEvent(new Event("change"));
+    await send({kind:"live",point:point(61601,"44999000")});
+    expect(node("position").textContent).toContain("flat");
+    expect(mark("recent").attributes.get("d")).toBe(mark("trace").attributes.get("d"));
+    const wind = () => mark("wind").attributes.get("transform");
+    const initial = wind();
+    await vi.advanceTimersByTimeAsync(200);
+    frame!();
+    const settled = wind();
+    expect(settled).not.toBe(initial);
+    const tip = mark("point").attributes.get("cy");
+    await vi.advanceTimersByTimeAsync(100);
+    frame!();
+    expect(wind()).not.toBe(settled);
+    expect(mark("point").attributes.get("cy")).toBe(tip);
+    expect(mark("wave")).toBeUndefined();
+    // Backfill older prices. The highlight keeps the cubic entering the
+    // last nine seconds, with the exact same controls as the full trace.
+    const history = Array.from({length:13},(_,i) => point(49201+i*1000,"44998000"));
+    await send({kind:"history",active:true,partial:false,points:[
+      ...history,point(61401,"44999000"),point(61601,"44999000")
+    ]});
+    const trace = mark("trace").attributes.get("d")!.split(" C");
+    const recent = mark("recent").attributes.get("d")!.split(" C");
+    expect(trace).toHaveLength(15);
+    expect(recent.slice(1)).toEqual(trace.slice(4));
+    expect(recent[0]).toBe("M"+trace[3]!.split(" ").at(-1));
+    await send({kind:"live",point:point(61801,"45001000")});
+    expect(mark("wave").attributes.get("cy")).toBe(mark("guide").attributes.get("y1"));
+    await send({kind:"live",point:{...point(62001,"44998000"),gap:true}});
+    expect(mark("wave")).toBeUndefined();
+    expect(mark("comet")).toBeUndefined();
+    await send({kind:"live",point:point(62201,"44998000")});
+    expect(mark("recent").attributes.get("d")?.match(/ C/g)).toHaveLength(1);
+    expect(mark("comet")).toBeDefined();
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(mark("comet")).toBeUndefined();
+    expect(mark("wind")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(35600);
+    expect(node("retrySpot").hidden).toBe(false);
     expect(node("phase").textContent).toBe("Last bets");
     expect(node("remaining").textContent).toBe("≈ 00:05");
     await vi.advanceTimersByTimeAsync(4200);
@@ -685,9 +735,18 @@ it("watches only the selected virtual game and clears its position on loss of ac
     await vi.advanceTimersByTimeAsync(PREDICT_POLL_MS);
     const pending = fetch.mock.calls.filter(([url]) => url.endsWith(gameId)).at(-1)![1].signal!;
     expect(pending.aborted).toBe(false);
+    node("retrySpot").dispatchEvent(new Event("click"));
+    const now = Date.now();
+    await send({kind:"clock",ledger:now,limit:"2000",validFor:8000});
+    await send({kind:"live",point:point(now,"45001000")});
+    await send({kind:"live",point:point(now+200,"44999000")});
+    expect(mark("wind")).toBeDefined();
+    expect(mark("wave")).toBeDefined();
     doc.hidden = true;
     doc.dispatchEvent(new Event("visibilitychange"));
     expect(pending.aborted).toBe(true);
+    expect(frame).toBeUndefined();
+    expect(mark("wind")).toBeUndefined();
     held.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(node("settled").textContent).toBe("");

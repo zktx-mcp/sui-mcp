@@ -49,7 +49,7 @@ const protocolResearchDocs = [
 ];
 
 const plannedRoutePaymentPortfolioToolPattern =
-  /read_(preview_portfolio_target|compare_funding_routes|explain_payment_readiness)/;
+  /read[._](preview_portfolio_target|compare_funding_routes|explain_payment_readiness)/;
 
 const unsupportedProtocolAuthorityClaims = [
   /wallet position inventory\s+(is|are)\s+supported/i,
@@ -259,30 +259,25 @@ describe("source policy", () => {
     }
   });
 
-  it("keeps the initial MCP tool registration wrapper migration narrow", () => {
+  it("keeps the MCP registration wrapper transparent for settings and proposal review", () => {
     const wrapperSource = readFileSync(join(process.cwd(), "src/mcp/registerTool.ts"), "utf8");
     expect(wrapperSource).toMatch(/server\.registerTool/);
     expect(wrapperSource).toMatch(/ToolCallback<InputArgs>/);
     expect(wrapperSource).not.toMatch(/okToolResult|errorToolResult|toolErrors|successOutputSchema|userAnswerUse/);
     expect(wrapperSource).not.toMatch(/\btry\b|\bcatch\b/);
 
-    const migratedTools = [
+    const wrappedTools = [
       ["src/mcp/tools/settings/index.ts", "TOOL_NAMES.settingsGetLocalSettings"],
       ["src/mcp/tools/action/prepareSuiActionReview.ts", "TOOL_NAMES.actionCreateProposalReview"]
     ] as const;
 
-    for (const [file, toolName] of migratedTools) {
+    for (const [file, toolName] of wrappedTools) {
       const escapedToolName = toolName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const source = readFileSync(join(process.cwd(), file), "utf8");
 
       expect(source).toMatch(new RegExp(`registerSuiMcpTool\\(\\s*server,\\s*${escapedToolName},`));
       expect(source).not.toMatch(new RegExp(`server\\.registerTool\\(\\s*${escapedToolName},`));
     }
-
-    const remainingDirectRegistrations = toolFiles
-      .map((file) => readFileSync(join(process.cwd(), file), "utf8"))
-      .flatMap((source) => source.match(/server\.registerTool\(/g) ?? []);
-    expect(remainingDirectRegistrations.length).toBeGreaterThan(0);
   });
 
   it("keeps agent behavior docs inside current product boundaries", () => {
@@ -1655,15 +1650,7 @@ describe("source policy", () => {
     const source = publicSurfaceFiles
       .map((file) => readFileSync(join(process.cwd(), file), "utf8"))
       .join("\n");
-    const plannedToolPattern = new RegExp(
-      [
-        "read",
-        "\\.",
-        "(preview_portfolio_target|compare_funding_routes|explain_payment_readiness)"
-      ].join("")
-    );
-
-    expect(source).not.toMatch(plannedToolPattern);
+    expect(source).not.toMatch(plannedRoutePaymentPortfolioToolPattern);
   });
 
   it("keeps classifier-uninspected inventory boundaries separate from product capabilities", () => {
@@ -1691,7 +1678,7 @@ describe("source policy", () => {
       "src/mcp/toolNames.ts",
       "src/mcp/tools/read/index.ts"
     ].map((file) => readFileSync(join(process.cwd(), file), "utf8")).join("\n");
-    const plannedStakeTool = ["read", "summarize_staked_sui"].join(".");
+    const plannedStakeTool = /read[._]summarize_staked_sui/;
     const disallowedSuiJsonRpcStakeTerms = [
       ["get", "Stakes"].join(""),
       ["suix", ["get", "Stakes"].join("")].join("_"),
@@ -1699,8 +1686,8 @@ describe("source policy", () => {
       `@mysten/sui/${["json", "Rpc"].join("")}`
     ];
 
-    expect(publicSource).not.toContain(plannedStakeTool);
-    expect(runtimeSource).not.toContain(plannedStakeTool);
+    expect(publicSource).not.toMatch(plannedStakeTool);
+    expect(runtimeSource).not.toMatch(plannedStakeTool);
     expect(publicSource).toMatch(/uninspectedAssetClasses/);
     expect(publicSource).toMatch(/classifier-uninspected boundaries/i);
     expect(publicSource).toMatch(/not zero-balance claims/i);

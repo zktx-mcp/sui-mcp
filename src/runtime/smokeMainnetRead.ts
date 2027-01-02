@@ -7,6 +7,7 @@ import {
   type SmokeReviewFailure,
   type SmokeReviewResult
 } from "./smokeReview.js";
+import { safeErrorDiagnostic } from "../core/errorDiagnostic.js";
 import { parseSuiAddress } from "../core/suiAddress.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { randomInt } from "node:crypto";
@@ -303,8 +304,8 @@ async function pickRandomLatestTransactionDigest(input: {
 function loadSmokeBootConfig(): ReturnType<typeof loadBootConfig> {
   try {
     return loadBootConfig();
-  } catch (error) {
-    throw new SmokeMainnetError("config_error", error instanceof Error ? error.message : String(error));
+  } catch {
+    throw new SmokeMainnetError("config_error", "Invalid boot configuration.");
   }
 }
 
@@ -335,7 +336,7 @@ function tryWriteSmokeResult(record: Record<string, unknown>): void {
     writeSmokeResult(record);
   } catch (error) {
     process.stderr.write(
-      `smoke:mainnet result recording failed: ${error instanceof Error ? error.message : String(error)}\n`
+      `smoke:mainnet result recording failed: ${JSON.stringify(safeErrorDiagnostic(error))}\n`
     );
   }
 }
@@ -400,9 +401,12 @@ main().then(() => {
     functionActivitySmoke: result.functionActivitySmoke
   }, null, 2)}\n`);
 }, (error: unknown) => {
-  tryWriteSmokeResult(composeSmokeResult({ ok: false, errorCategory: smokeErrorCategory(error) }));
-  process.stderr.write(
-    `smoke:mainnet failed: ${error instanceof Error ? error.message : String(error)}\n`
-  );
+  const errorCategory = smokeErrorCategory(error);
+  tryWriteSmokeResult(composeSmokeResult({ ok: false, errorCategory }));
+  // Only the smoke checks construct these messages from fixed labels and safe codes.
+  const diagnostic = error instanceof SmokeMainnetError || error instanceof SmokeResponseShapeError ||
+    error instanceof SmokeReviewConfigError || error instanceof SmokeReviewVerificationError
+    ? error.message : JSON.stringify(safeErrorDiagnostic(error));
+  process.stderr.write(`smoke:mainnet failed: ${errorCategory} ${diagnostic}\n`);
   process.exit(1);
 });

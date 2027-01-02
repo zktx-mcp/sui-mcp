@@ -108,7 +108,7 @@ describe("parseReceipt", () => {
     }
   });
 
-  it("rejects a non-boolean effectsStatus.success (the drift that showed success as 'failure')", () => {
+  it("rejects a non-boolean effectsStatus.success", () => {
     expect(parseReceipt({ ...validReceipt(), effectsStatus: { success: "true" } })).toBeNull();
     expect(parseReceipt({ ...validReceipt(), effectsStatus: {} })).toBeNull();
     // A non-string error kind on a failed status is also drift.
@@ -122,8 +122,6 @@ describe("parseReceipt", () => {
     expect(parseReceipt({ ...validReceipt(), objectTypes: [] })).toBeNull();
   });
 
-  // --- nested entry drift (the round-3 finding: top-level arrays were fine but
-  // entries were trusted and could render "undefined ...") ---
   it("rejects a balance change entry with a missing or wrong-typed field", () => {
     const missingAddress = validReceipt();
     (missingAddress.balanceChanges as Array<Record<string, unknown>>)[0] = {

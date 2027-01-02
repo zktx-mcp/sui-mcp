@@ -6,7 +6,7 @@ This document owns manual utility and script boundaries. It distinguishes source
 
 Tool behavior references live in `docs/MCP_TOOLS.md`. Installation and client setup live in `docs/MCP_SETUP.md`.
 
-Rows that name MCP tools describe the [source checkout](MCP_SETUP.md#developer-checkout-setup). Published npm 0.10.2 lacks the Predict tools and inputs. Check `implementedTools` on the running server.
+For rows that name MCP tools, check `read_get_server_status.implementedTools` on the running server.
 
 Rows that name `npm` commands or `scripts/` files describe manual utility surfaces only.
 

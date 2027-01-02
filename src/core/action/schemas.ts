@@ -97,7 +97,7 @@ export const assetAmountSchema = z.object({
 }).strict();
 
 export const displayIntentAssetAmountSchema = assetAmountSchema.extend({
-  amountKind: z.literal("display_intent").default("display_intent")
+  amountKind: z.literal("display_intent")
 });
 
 export const assetFlowPreviewSchema = z.object({

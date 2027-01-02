@@ -1656,13 +1656,13 @@ it.each(["different_link", "different_name", "query_in_link", "different_kind", 
   expect(app.readServerResource).not.toHaveBeenCalled(); expect(app.callServerTool).not.toHaveBeenCalled();
 });
 
-it.each(["card", "kind", "input", "uri", "previous_uri", "json", "schema"] as const)("rejects a public saved response with invalid %s", async (failure) => {
+it.each(["card", "kind", "input", "uri", "foreign_scheme", "json", "schema"] as const)("rejects a public saved response with invalid %s", async (failure) => {
   const initial = state("receipt", { state: "closed", reason: "completed", revision: 2, input: { digest: chainReceiptDigest }, data: {} });
   const reply = structuredClone(initial);
   if (failure === "card") reply.cardId = "other-card";
   if (failure === "kind") reply.kind = "account";
   if (failure === "input") reply.input.digest = "other-digest";
-  const resource = savedResource(reply, failure === "uri" ? "suimcp://cards/other-card" : failure === "previous_uri" ? "sayurintent://cards/" + initial.cardId : CARD_RESOURCE_PREFIX + initial.cardId);
+  const resource = savedResource(reply, failure === "uri" ? "suimcp://cards/other-card" : failure === "foreign_scheme" ? "foreign://cards/" + initial.cardId : CARD_RESOURCE_PREFIX + initial.cardId);
   if (failure === "json") resource.contents[0]!.text = "not json";
   if (failure === "schema") resource.contents[0]!.text = JSON.stringify({ cardId: initial.cardId });
   const app = host(async () => { throw new Error("No input authority"); });
@@ -3496,8 +3496,7 @@ it("quotes an earlier stored update message without treating its old instruction
       f.records.failPreparation(session.id, preparation, f.now());
     });
     const oldMessage = "Review update could not be completed. Update this review to try again.";
-    // Explicit persisted-message fixture for a database created by an older
-    // version. The production projection and renderer consume it unchanged.
+    // Stored text can contain an instruction. Only the current card grants actions.
     const database = new Database(`${f.directory}/activity.sqlite`);
     try { database.prepare("UPDATE live_review_sessions SET preparation_error=?,write_contract_version=?,revision=revision+1 WHERE id=?").run(oldMessage, LIVE_REVIEW_SESSION_WRITE_CONTRACT_VERSION, session.id); }
     finally { database.close(); }
@@ -5568,7 +5567,7 @@ it.each(["connected", "failed"] as const)("allows fresh explicit disconnect conf
     get("Confirm disconnect")!.click();
     await vi.waitFor(() => expect(calls).toBe(1));
     await vi.advanceTimersByTimeAsync(0);
-    const check = get("Check status"); if (check && !check.disabled) check.click();
+    expect(vi.mocked(f.transport.disconnect).mock.calls).toHaveLength(baseline);
     await vi.waitFor(() => expect(get("Confirm disconnect")?.disabled).toBe(false));
     get("Confirm disconnect")!.click(); await vi.advanceTimersByTimeAsync(0);
     expect(calls).toBe(2);
@@ -6165,10 +6164,10 @@ it("presents the existing game funds and grant on a healthy scoped Settings card
     coveredMarkets: null, coverage: "Account-wide tied-up funds are unknown.", source: "Fixture observation"
   }) });
   const mcp = await savedWorkflowMcp({ ...f.wallet, cards: f.cards });
+  const app = host(req => mcp.call(req));
   try {
     await f.wallet.approve();
     const proposal = await mcp.create("settings", { predictPreparation: { kind: "start", retainedRaw: "0", principalRaw: "100000000", allowanceRaw: "30000000" } });
-    const app = host(req => mcp.call(req));
     startCard("settings", settingsRenderer);
     app.ontoolresult!(proposal);
     await vi.waitFor(() => expect(root.querySelectorAll("button").find(n => n.textContent === "Confirm budget")?.disabled).toBe(false));
@@ -6177,5 +6176,5 @@ it("presents the existing game funds and grant on a healthy scoped Settings card
     expect(root.textContent).toContain("Queue recordsUnavailable");
     expect(root.textContent).not.toContain("Use Check status");
     expect(f.wallet.run(() => f.wallet.activity.listPredictPreparations(f.wallet.account))).toEqual([]);
-  } finally { await mcp.close(); await f.close(); }
+  } finally { await app.onteardown?.(); await mcp.close(); await f.close(); }
 });

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { actionPlanSchema } from "../action/schemas.js";
 import type {
   ActionPlan,
   InternalSessionStatus,
@@ -188,6 +189,15 @@ export class SqlitePrivateReviewArtifactStore implements PrivateReviewArtifactSt
   }
 }
 
+const livePlansSchema = actionPlanSchema.array();
+
+export function readLivePlans(row: LiveReviewSessionRow): ActionPlan[] {
+  const plans: unknown = JSON.parse(row.plans_json);
+  if (!livePlansSchema.safeParse(plans).success) throw new Error("Invalid live review plan evidence");
+  // Preserve the exact stored values for transition comparisons.
+  return plans as ActionPlan[];
+}
+
 // Reconstruct the ReviewSession from columns + JSON blobs. Optional fields are
 // omitted (not set to undefined) so the shape matches the in-memory store exactly.
 export function sessionFromLiveReviewSessionRow(row: LiveReviewSessionRow): ReviewSession {
@@ -198,7 +208,7 @@ export function sessionFromLiveReviewSessionRow(row: LiveReviewSessionRow): Revi
     createdAt: row.created_at,
     expiresAt: row.expires_at,
     lastActivityAt: row.last_activity_at,
-    plans: JSON.parse(row.plans_json) as ActionPlan[],
+    plans: readLivePlans(row),
     ...(row.account === null ? {} : { account: row.account }),
     ...(row.review_state_json === null ? {} : { reviewState: JSON.parse(row.review_state_json) as ReviewState }),
     ownerId: row.owner_id,

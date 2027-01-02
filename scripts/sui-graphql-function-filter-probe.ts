@@ -361,6 +361,7 @@ async function runProbeTarget(
   try {
     const result = await queryScanAccountTransactions(client, {
       last: FUNCTION_FILTER_PROBE_ROW_LIMIT,
+      callerCursor: false,
       filter: probeTarget.filter,
       limits
     });
@@ -542,7 +543,7 @@ function renderReport(report: ProbeReport): string {
   return `${[
     "# Function Filter Source Probe",
     "",
-    "This ignored note records read-only source-shape evidence for future Phase 4D function diagnostics. It is not product functionality, not a complete-history claim, not a protocol support list, not a route/P&L source, not transaction-building input, and not signing readiness.",
+    "This ignored note records read-only source-shape evidence for function filter diagnostics. It is not product functionality, not a complete-history claim, not a protocol support list, not a route/P&L source, not transaction-building input, and not signing readiness.",
     "",
     "## Metadata",
     "",

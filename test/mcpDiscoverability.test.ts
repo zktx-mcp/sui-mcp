@@ -1323,8 +1323,7 @@ describe("MCP discoverability", () => {
         expect(status.data.implementedTools).not.toContain(failClosedTool);
       }
       expect(reportedToolNames).toEqual(registeredToolNames);
-      expect(registeredToolNames).not.toContain("read.list_flowx_pools");
-      expect(registeredToolNames).not.toContain("read.quote_flowx_swap");
+      for (const name of registeredToolNames) expect(name).not.toMatch(/^read[._](list_flowx_pools|quote_flowx_swap)$/);
     } finally {
       await server.close();
     }
@@ -4062,9 +4061,11 @@ describe("MCP discoverability", () => {
         }
       });
 
-      await expect(client.callTool({ name: "account.clear_active_account" })).rejects.toMatchObject({
-        code: -32602, message: "Tool account.clear_active_account not found"
-      });
+      for (const name of ["account_clear_active_account", "account.clear_active_account"]) {
+        await expect(client.callTool({ name })).rejects.toMatchObject({
+          code: -32602, message: `Tool ${name} not found`
+        });
+      }
       expect(await activityStore.getActiveAccount()).toMatchObject({ address: walletAccount });
 
     } finally {
@@ -4234,9 +4235,11 @@ describe("MCP discoverability", () => {
         error: { kind: "internal_error", details: { message: "Activity store call failed" } }
       });
 
-      await expect(replacementClient.callTool({ name: "account.clear_active_account", arguments: {} })).rejects.toMatchObject({
-        code: -32602, message: "Tool account.clear_active_account not found"
-      });
+      for (const name of ["account_clear_active_account", "account.clear_active_account"]) {
+        await expect(replacementClient.callTool({ name, arguments: {} })).rejects.toMatchObject({
+          code: -32602, message: `Tool ${name} not found`
+        });
+      }
       expect(logger.error).toHaveBeenCalledWith("activity store call failed", { errorClass: "Error" });
       expect(JSON.stringify(logger.error.mock.calls)).not.toContain("local database unavailable");
     } finally {
