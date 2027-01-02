@@ -61,6 +61,7 @@ import {
   SERVER_VERSION
 } from "../src/mcp/serverInfo.js";
 import { TOOL_NAMES } from "../src/mcp/toolNames.js";
+import { unnegatedClaims } from "./helpers/documentClaims.js";
 import { TestSqliteActivityStore } from "./fixtures/sqliteActivity.js";
 import { coinInfoService, MemoryCoinMetadataCache } from "./fixtures/memoryCoinMetadataCache.js";
 import {
@@ -1061,7 +1062,7 @@ describe("MCP discoverability", () => {
       expect(client.getInstructions()).toBe(SERVER_INSTRUCTIONS);
       expect(client.getInstructions()).toContain("mainnet-only");
       expect(client.getInstructions()).toContain("read_get_predict_url (right pane)");
-      expect(client.getInstructions()).toMatch(/Real games only: .*session_check_predict_rounds.*Confirmed game\/round USDC net: read_list_predict_rounds.*Strategy: verify authorized in-chat heartbeat per BTC open/);
+      expect(client.getInstructions()).toMatch(/Real games only: .*session_check_predict_rounds.*Confirmed game\/round USDC net: read_list_predict_rounds.*Real recurring: verify authorized in-chat heartbeat per BTC open/);
       expect(client.getInstructions()).toContain("general P&L");
       expect(client.getInstructions()).toContain("For pair charts use poolName alone. Use poolId only for a user-specified ID.");
       const chart = (await client.listTools()).tools.find(tool => tool.name === "ui_open_chart");
@@ -1079,6 +1080,7 @@ describe("MCP discoverability", () => {
       expect(client.getInstructions()).toContain("userAnswerUse.answerFields");
       expect(client.getInstructions()).toContain("active account context");
       expect(client.getInstructions()).toContain("suimcp://docs/agent-behavior");
+      expect(client.getInstructions()).toContain("Virtual (strategy files: read suimcp://docs/workspace) or real?");
     } finally {
       await server.close();
     }
@@ -1108,6 +1110,7 @@ describe("MCP discoverability", () => {
         "suimcp://docs/mcp-tools",
         "suimcp://docs/readme",
         "suimcp://docs/wallet-connection",
+        "suimcp://docs/workspace",
         "suimcp://protocols/deepbook-margin",
         "suimcp://protocols/deepbook-v3",
         "ui://sui-mcp/account.html",
@@ -1135,6 +1138,33 @@ describe("MCP discoverability", () => {
         });
         const text = firstContent && "text" in firstContent ? firstContent.text : "";
         expect(text.length).toBeGreaterThan(0);
+        if (expectedResource.uri === "suimcp://docs/workspace") {
+          expect(text).toContain(`Sui MCP ${SERVER_VERSION} · \`suimcp://docs/workspace\``);
+          const management = "skills/system/sui-mcp-predict/SKILL.md";
+          const templates = [...text.matchAll(/^`([^`\n]+)`\n\n```markdown\n([\s\S]*?)^```$/gm)];
+          expect(templates.map(match => match[1])).toEqual(["AGENTS.md", management]);
+          expect(text.split("\n").filter(line => line.startsWith("```"))).toHaveLength(4);
+          const [root, skill] = templates.map(match => match[2]!);
+          for (const template of [root, skill]) {
+            expect(template).toContain(`Sui MCP ${SERVER_VERSION}`);
+            expect(template).toContain(expectedResource.uri);
+            expect(template).toContain("skills/user/predict/");
+            expect(template).toContain("records/predict/");
+          }
+          expect(root).toMatch(/^<!-- sui-mcp-predict begin -->\n[\s\S]*\n<!-- sui-mcp-predict end -->\n$/);
+          expect(root).toContain(management);
+          const header = skill!.match(/^---\nname: ([a-z0-9]+(?:-[a-z0-9]+)*)\ndescription: ([^\n]{1,1024})\n---\n/);
+          expect(header?.[1]).toBe(management.split("/").at(-2));
+          expect(header?.[1]?.length).toBeLessThanOrEqual(64);
+          expect(header?.[2]?.trim()).toBeTruthy();
+          expect(skill).toContain("suimcp://docs/agent-behavior");
+          expect(skill).toContain("skills/user/predict/<name>/SKILL.md");
+          // Delegated design needs a public observation before a game exists.
+          const design = skill!.match(/^## Design a strategy\n([\s\S]*?)^## /m)?.[1];
+          expect(design).toBeDefined();
+          const observation = new RegExp(`\\b${TOOL_NAMES.readGetDeepbookPredict}\\b`);
+          expect(unnegatedClaims(design!, management, observation)).not.toHaveLength(0);
+        }
         if (expectedResource.uri === "suimcp://docs/mcp-tools") {
           expect(text).toMatch(/session_wait_predict_simulation[\s\S]*afterExpiry[\s\S]*timed_out/);
           expect(text).toMatch(/session_enter_predict_simulation[\s\S]*Only `filled` creates a position/);

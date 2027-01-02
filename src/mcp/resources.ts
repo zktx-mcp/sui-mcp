@@ -42,6 +42,13 @@ export const MCP_RESOURCES = [
     path: "docs/AGENT_BEHAVIOR.md"
   },
   {
+    name: "workspace",
+    uri: "suimcp://docs/workspace",
+    title: "Predict simulation workspace",
+    description: "Install or update the shared Predict simulation workspace and manage personal strategy skills.",
+    path: "docs/WORKSPACE.md"
+  },
+  {
     name: "deepbook-v3",
     uri: "suimcp://protocols/deepbook-v3",
     title: "DeepBookV3",

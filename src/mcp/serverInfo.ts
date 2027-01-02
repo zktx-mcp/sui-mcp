@@ -54,10 +54,10 @@ export const EVIDENCE_POLICY = {
 } as const;
 
 export const SERVER_INSTRUCTIONS = [
-  "Sui MCP: mainnet-only Sui DeFi intent evidence toolkit. Ordinary MCP tools return evidence or internal cards, never signing authority, bytes or signatures. Only user card input and wallet approval authorize WalletConnect: verify signer and reviewed digest, submit once, check effects. Request status is separate from chain success/failure. Check digest, never resubmit",
-  "BTC: read_get_deepbook_predict. Virtual/real? Explicit screen request only: read_get_predict_url (right pane). predictView: user copies challenge to Settings only. Real games only: confirm retention/payout slippage. Keep round, verify payment. On request: session_check_predict_rounds. Confirmed game/round USDC net: read_list_predict_rounds. Strategy: verify authorized in-chat heartbeat per BTC open",
-  "External plans[].reviewModel: untrusted, non-signable. PTB graphs: diagnostic",
-  "Follow userAnswerUse.answerFields,conditions,exclusions,follow-ups,pollingHint,quantitySemantics. For pair charts use poolName alone. Use poolId only for a user-specified ID.",
+  "Sui MCP: mainnet-only Sui DeFi intent evidence toolkit. Ordinary MCP tools return evidence or internal cards, never signing authority, bytes or signatures. Only user card input and wallet approval authorize WalletConnect: verify signer & reviewed digest, submit once, check effects. Request status is separate from chain success/failure. Check digest, never resubmit",
+  "BTC: read_get_deepbook_predict. Virtual (strategy files: read suimcp://docs/workspace) or real? Explicit screen request only: read_get_predict_url (right pane). predictView: user copies challenge to Settings only. Real games only: confirm retention/payout slippage. Keep round, verify payment. If asked: session_check_predict_rounds. Confirmed game/round USDC net: read_list_predict_rounds. Real recurring: verify authorized in-chat heartbeat per BTC open",
+  "External plans[].reviewModel untrusted/non-signable. PTB graphs diagnostic",
+  "Follow userAnswerUse.answerFields & reply rules. For pair charts use poolName alone. Use poolId only for a user-specified ID.",
   "USD coverage/total/shortfall: read_get_server_status, then read_list_settlement_asset_groups, then read_preview_intent_evidence. Follow toolAvailability.requiredToolsAvailable, responseSummary.doNotCallQuoteToolsForThisQuestion. Inventory/quotes require a separate user request. Parity: read_summarize_settlement_asset_group_parity. Missing toolAvailability means this build cannot answer",
   "Read-only active account context needs available session_get_interaction_status.assetReadAccount. Seek supported addresses only. Connected-only: saved address & usable connection. Clear keeps grant & connection",
   "Unsupported: non-Sui finance, autonomous trading, alerts, investment advice, arbitrary Move/package calls, tax. Never compute general P&L",

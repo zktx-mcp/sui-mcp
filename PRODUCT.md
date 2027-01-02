@@ -186,6 +186,33 @@ view, wallet session and Host schedule.
     that the session can end before the chat and that reconnecting cannot
     recover even pending rounds.
 
+**Optional Predict simulation workspace.** On request the person's agent
+installs or updates the workspace in their opened project using the running
+server's workspace resource and authorized project file operations. Keep
+project writes outside the MCP backend. The root orientation locates the
+files in new conversations. Keep it separate from contributor instructions.
+Preserve existing documents, personal files and unrelated content. Compare
+managed content before use and obtain explicit approval for differences
+before replacing it. A package update alone never changes a project.
+
+Codex and Claude Code explicitly read the root `AGENTS.md` orientation
+and one shared management skill under `skills/system/`. Require both
+managed texts to match and `skills/user/predict/` to exist before any
+strategy or record operation, including after setup in the same request.
+Keep one original per personal strategy there. Supply no default strategy.
+Support creating, listing, inspecting, editing, copying, deleting, running,
+evaluating and improving strategies through that skill. Select by natural
+language without individual app registration. When the person selects one
+strategy, read and apply only that personal strategy. Use multiple strategies
+only as explicitly requested. Clarify ambiguity and retain mandatory runtime
+guidance and safety rules. Workspace strategies are for simulation only.
+
+Save virtual records as Markdown only on request. Create `records/predict/`
+on the first requested save if needed. Allow later conversations
+to use saved observations for evaluation and improvement. Distinguish the
+rules used, source, observation time, game, round, units and gaps from
+current verification. Records never restore a game or confer authority.
+
 The following rules govern real Predict games and account access.
 
 - **Personal viewing.** Require the current connection and saved Sui read
@@ -918,6 +945,7 @@ Use this single responsibility schema when editing documentation:
 | `docs/MCP_SETUP.md` | Installation, MCP client connection, first-use flow, local settings, and troubleshooting. | Long API behavior rules, field contracts, response wording rules, or user-question playbooks. |
 | `docs/MCP_TOOLS.md` | MCP API reference for tool contracts, response fields, statuses, follow-up fields, and output boundaries. | Installation procedures or user-question playbooks. |
 | `docs/AGENT_BEHAVIOR.md` | Answer playbook for user-question flows, tool selection, and response wording. | Tool schemas, field contracts, response-field definitions, or install procedures. |
+| `docs/WORKSPACE.md` | Project installation and update instructions, root orientation and shared management skill templates. | MCP client setup, simulation tool contracts, answer playbook, personal strategy choices or game state. |
 | `docs/WALLET_CONNECTION.md` | Approved wallet connections, active-account read context, private SDK persistence and the distinction between connection and per-transaction approval. | Login, authentication, custody, authority to approve a transaction, full review/API contracts or setup ownership. |
 | `docs/TRANSACTION_ACTIVITY_LOG.md` | Local transaction activity storage, scan, and summary boundaries. | Complete wallet history, P&L, route recommendations, transaction-building input, signing data, or signing readiness. |
 | `docs/UTILITY_INDEX.md` | Manual utility and source-checkout script boundaries, including the distinction between utilities, MCP tools, and packaged product commands. | Promotion of utility scripts as MCP tools, review-time simulation, packaged product commands, transaction builders, signing-readiness signals, or wallet authorization evidence. |

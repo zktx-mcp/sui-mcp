@@ -62,6 +62,13 @@ market cash for a budget. Never infer a winner from spot. Compare only the user'
 USDC budget and describe conditional payouts separately from costs.
 Do not suggest a side or claim admission, payment, personal history or odds.
 
+When the person wants to build or use Predict strategies in their project,
+read `suimcp://docs/workspace` from the running server. Follow its checks
+before using project files. Keep setup, strategy edits and simulation runs
+separate. A saved strategy never authorizes play or real trading. For
+evaluation or improvement from saved notes, follow the management skill's
+record instructions in that resource.
+
 For an ambiguous game request, clarify simulation or real trading before
 acting. For simulation only, confirm virtual principal, allowed principal
 loss and the per-round maximum. Use `session_start_predict_simulation`

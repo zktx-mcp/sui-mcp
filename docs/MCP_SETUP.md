@@ -4,9 +4,9 @@ This is the setup guide for Sui MCP clients. It owns installation, MCP client co
 
 It does not define tool field contracts or response wording. Use `docs/MCP_TOOLS.md` for the MCP API reference and `docs/AGENT_BEHAVIOR.md` for the answer playbook.
 
-Install `@zktx.io/sui-mcp@0.11.0` once with npm and register the command in each app. The package includes [DeepBook Predict](#deepbook-predict). A [source build](#developer-checkout-setup) is optional for contributors.
+Install `@zktx.io/sui-mcp@0.11.1` once with npm and register the command in each app. The package includes [DeepBook Predict](#deepbook-predict). A [source build](#developer-checkout-setup) is optional for contributors.
 
-**Already installed?** [Check the update steps first](#updating-an-existing-sui-mcp-installation). If you installed Sui MCP 0.10.x from npm, keep your old folder and backups and start 0.11.0 in a new folder.
+**Already installed?** [Check the update steps first](#updating-an-existing-sui-mcp-installation). If you installed Sui MCP 0.10.x from npm, keep your old folder and backups and start 0.11.1 in a new folder.
 
 - [Install with npm](#published-package-setup)
 - Choose your app: [Codex](#codex), [Claude Desktop](#claude-desktop), [Claude Code](#claude-code), [Cursor](#cursor), or [Antigravity App](#antigravity-app)
@@ -38,15 +38,15 @@ Interactive cards require the app's MCP Apps support. A local stdio connection a
 Check that the version described by this guide is available:
 
 ```sh
-npm view @zktx.io/sui-mcp@0.11.0 version
+npm view @zktx.io/sui-mcp@0.11.1 version
 ```
 
-Continue only if npm returns `0.11.0`. If the package is unavailable, keep your existing installation and [check the registry](#npm-command-returns-404). Use `npm view @zktx.io/sui-mcp@latest version` to identify the available release and consult its own setup guide before installing it.
+Continue only if npm returns `0.11.1`. If the package is unavailable, keep your existing installation and [check the registry](#npm-command-returns-404). Use `npm view @zktx.io/sui-mcp@latest version` to identify the available release and consult its own setup guide before installing it.
 
 Install the published package:
 
 ```sh
-npm install -g @zktx.io/sui-mcp@0.11.0
+npm install -g @zktx.io/sui-mcp@0.11.1
 ```
 
 Install once in the Node/npm environment your apps use, then register each app separately. `-g` makes the executable available across projects; it does not automatically configure every app or grant access to other operating-system users. The installed version stays in place until you explicitly update it.
@@ -59,7 +59,7 @@ If installation reports a permission error, see [Global installation permission 
 
 Tell the agent which app you use and which published version you want. For example:
 
-> Set up Sui MCP 0.11.0 for **[my app]**. Check that the exact scoped package is available on npm before changing anything. Preserve other servers. Check for existing registrations and data first. Follow the update steps with me if needed. Keep incompatible files and backups untouched and use a new private directory. If startup fails, inspect the app’s Sui MCP log or ask for the error line with private details removed. After reload, call `read_get_server_status` in that app and report the package, version, network and available Predict tools. If you cannot make the call, tell me how to check and leave the running version unconfirmed.
+> Set up Sui MCP 0.11.1 for **[my app]**. Check that the exact scoped package is available on npm before changing anything. Preserve other servers. Check for existing registrations and data first. Follow the update steps with me if needed. Keep incompatible files and backups untouched and use a new private directory. If startup fails, inspect the app’s Sui MCP log or ask for the error line with private details removed. After reload, call `read_get_server_status` in that app and report the package, version, network and available Predict tools. If you cannot make the call, tell me how to check and leave the running version unconfirmed.
 
 ## Codex
 
@@ -181,9 +181,9 @@ After registering your app, paste this into a new chat, not a terminal:
 Use Sui MCP to show its package name, server name, version and network.
 ```
 
-The app should call `read_get_server_status`. Confirm `packageName` is `@zktx.io/sui-mcp`, `serverName` is `sui-mcp`, `version` is `0.11.0` and `network` is `mainnet`. These are the expected identifiers, not a sample observation. If the version differs, use [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation) rather than assuming the new installation replaced a running server.
+The app should call `read_get_server_status`. Confirm `packageName` is `@zktx.io/sui-mcp`, `serverName` is `sui-mcp`, `version` is `0.11.1` and `network` is `mainnet`. These are the expected identifiers, not a sample observation. If the version differs, use [Updating an Existing Sui MCP Installation](#updating-an-existing-sui-mcp-installation) rather than assuming the new installation replaced a running server.
 
-Check `implementedTools` in the same response for the tools you need. For example, 0.11.0 includes `read_get_deepbook_predict`, `read_get_predict_url`, `session_start_predict_simulation` and `session_check_predict_strategy`. If the tools differ, check the command, arguments and data folder in every app. Stop all connections before switching installations. The version alone cannot identify a source revision. MCP resources come from the running installation.
+Check `implementedTools` in the same response for the tools you need. For example, 0.11.1 includes `read_get_deepbook_predict`, `read_get_predict_url`, `session_start_predict_simulation` and `session_check_predict_strategy`. If the tools differ, check the command, arguments and data folder in every app. Stop all connections before switching installations. The version alone cannot identify a source revision. MCP resources come from the running installation.
 
 ### 2. Try a read without connecting a wallet
 
@@ -333,16 +333,16 @@ npm run smoke:mainnet
 
 ## Install from the MCP Registry
 
-If the MCP Registry lists `io.github.zktx-mcp/sui-mcp` version `0.11.0`, select that entry and check that its stdio package is `@zktx.io/sui-mcp@0.11.0`. After registration, confirm the running version with `read_get_server_status`.
+If the MCP Registry lists `io.github.zktx-mcp/sui-mcp` version `0.11.1`, select that entry and check that its stdio package is `@zktx.io/sui-mcp@0.11.1`. After registration, confirm the running version with `read_get_server_status`.
 
 ## Download on demand (npx)
 
-If you prefer npx to a global install, [confirm 0.11.0 is available on npm](#published-package-setup) before replacing the global command in your app registration with this exact-version launch configuration.
+If you prefer npx to a global install, [confirm 0.11.1 is available on npm](#published-package-setup) before replacing the global command in your app registration with this exact-version launch configuration.
 
 ```json
 {
   "command": "npx",
-  "args": ["-y", "@zktx.io/sui-mcp@0.11.0"]
+  "args": ["-y", "@zktx.io/sui-mcp@0.11.1"]
 }
 ```
 
@@ -351,22 +351,22 @@ For Codex, the equivalent is:
 ```toml
 [mcp_servers.sui-mcp]
 command = "npx"
-args = ["-y", "@zktx.io/sui-mcp@0.11.0"]
+args = ["-y", "@zktx.io/sui-mcp@0.11.1"]
 ```
 
-This downloads the requested published package as needed. On native Windows clients that require the command shim, use `cmd` as the command and `["/c", "npx", "-y", "@zktx.io/sui-mcp@0.11.0"]` as its arguments. A cold cache can exceed the app's startup timeout. The global install avoids per-launch package resolution. Keep the exact version in every app's configuration.
+This downloads the requested published package as needed. On native Windows clients that require the command shim, use `cmd` as the command and `["/c", "npx", "-y", "@zktx.io/sui-mcp@0.11.1"]` as its arguments. A cold cache can exceed the app's startup timeout. The global install avoids per-launch package resolution. Keep the exact version in every app's configuration.
 
 ## Switching the Installed Package
 
 ### Updating an Existing Sui MCP Installation
 
-**Upgrading from Sui MCP 0.10.x on npm requires a new folder.** Its databases and backups use `sui-mcp.local-data.3`. Version 0.11.0 accepts only `sui-mcp.local-data.7` and cannot convert or import older formats.
+**Upgrading from Sui MCP 0.10.x on npm requires a new folder.** Its databases and backups use `sui-mcp.local-data.3`. Version 0.11.1 accepts only `sui-mcp.local-data.7` and cannot convert or import older formats.
 
-1. Run `npm view @zktx.io/sui-mcp@0.11.0 version`. If it does not return `0.11.0`, keep your current installation and [check availability](#npm-command-returns-404).
+1. Run `npm view @zktx.io/sui-mcp@0.11.1 version`. If it does not return `0.11.1`, keep your current installation and [check availability](#npm-command-returns-404).
 2. In the original installation, resolve wallet prompts and check unconfirmed transactions by their original digest. Save the review session ID, attempt ID and digest for each unresolved transaction. Never resend to find out what happened. A new folder has no record of these requests. Ending the MCP session also loses virtual games, including pending results.
 3. Disable Sui MCP in every participating app or fully quit those apps. Wait for the shared backend to exit. Closing one window can leave it running.
-4. For any incompatible or uncertain format, keep the [entire old folder](#database-format-mismatch), including SQLite companion files, and all backups intact. Use the **same new private folder** in every app as shown below. Leave an existing compatible 0.11.0 profile at its current path.
-5. For a global installation, run `npm install -g @zktx.io/sui-mcp@0.11.0` once and use the `sui-mcp` command. For [npx](#download-on-demand-npx), update the exact version in every registration.
+4. For any incompatible or uncertain format, keep the [entire old folder](#database-format-mismatch), including SQLite companion files, and all backups intact. Use the **same new private folder** in every app as shown below. Leave an existing compatible 0.11.x profile at its current path.
+5. For a global installation, run `npm install -g @zktx.io/sui-mcp@0.11.1` once and use the `sui-mcp` command. For [npx](#download-on-demand-npx), update the exact version in every registration.
 6. Reopen the connections with the same port and configuration. [Confirm the running server and tools](#1-confirm-the-running-server) in each app. A fresh folder starts with defaults. Reapply custom settings and connect a wallet only if needed.
 
 #### Select a new data folder
@@ -419,7 +419,7 @@ restart first. A previous wallet pairing can remain in the wallet app; remove
 an unwanted pairing there rather than assuming new local storage disconnected it.
 
 Replace the old registration instead of adding a second one. Use
-`sui-mcp` as the default registration name. Install `@zktx.io/sui-mcp@0.11.0`
+`sui-mcp` as the default registration name. Install `@zktx.io/sui-mcp@0.11.1`
 globally and register the `sui-mcp` command, or use the exact-version
 [npx alternative](#download-on-demand-npx). A client-defined alias does not change the package,
 server identity or permissions. Remove obsolete runtime environment overrides. If you set
@@ -442,9 +442,48 @@ select the current installation; no previous-package aliases are supported.
 Card addresses use `suimcp://` and `ui://sui-mcp/`; see
 [MCP Tools](MCP_TOOLS.md#resources).
 
+## Predict simulation workspace
+
+You can play in [ordinary chat](#deepbook-predict) without a folder.
+To keep personal strategies across conversations, open a project folder
+in Codex or Claude Code with Sui MCP connected. Use the same folder in
+both apps. Keep it separate from the server's private data directory.
+
+1. Ask “I want to build Predict simulation strategies in this folder.
+   Set up the Sui MCP workspace here.” Check the folder and allow the
+   agent to read MCP resources and edit project files. Sui MCP supplies
+   the [workspace instructions and templates](WORKSPACE.md). Your agent
+   writes the files. There is no separate installer.
+2. Check for a section in the root `AGENTS.md`, the shared management
+   skill at `skills/system/sui-mcp-predict/SKILL.md` and the folder
+   `skills/user/predict/`. Setup installs no strategy. Once setup is
+   verified, ask the agent to create a named strategy from your rules
+   or have it design one from your goal and current market observations.
+   You can ask for a draft in chat before saving it.
+3. In a new conversation in either app, ask “Show me only my Predict
+   simulation strategy named …” using the strategy's name. The agent
+   reads the project files explicitly. If it needs help, ask it to read
+   `suimcp://docs/workspace` and check this folder. If that fails,
+   [check the running server](#1-confirm-the-running-server), its listed
+   resources and your app's permissions.
+
+Ask separately to run a simulation, or to save a Markdown record for
+later evaluation and improvement. The first save creates `records/predict/`
+if needed. Anyone with access to the folder can
+read the files. Saved notes cannot recover a game after disconnection.
+
+After [updating Sui MCP](#updating-an-existing-sui-mcp-installation),
+ask the agent to update the workspace in each project. The package update
+alone leaves projects untouched. The same request checks an interrupted
+installation. Review differences before approving changes. If you keep
+edits to the managed section or management skill, workspace strategy and record
+operations pause until the files match the running server's templates.
+Ordinary chat simulation remains available. Keep personal rules in
+`skills/user/predict/`. Updates leave your strategies and records untouched.
+
 ## DeepBook Predict
 
-The 0.11.0 npm package includes public observations, virtual games and real games. [Check the running tools](#1-confirm-the-running-server) before starting. Real funding transactions and orders each require a Review card and individual wallet approval.
+The 0.11.1 npm package includes public observations, virtual games and real games. [Check the running tools](#1-confirm-the-running-server) before starting. Real funding transactions and orders each require a Review card and individual wallet approval.
 
 For a wallet-free public read, check that your connected server lists `read_get_deepbook_predict` and
 `read_get_predict_url`. Ask for Predict status for a single result, or ask to
@@ -682,7 +721,7 @@ A card accepts one read selection. Moving between chats or recreating its frame 
 
 First-time npm installations automatically create the default data folder and database with built-in mainnet endpoints and initial Sui connection scope. No data-directory override or custom endpoint is required. Wallet-dependent features require a connection; public-address reads do not.
 
-Version 0.11.0 accepts only `sui-mcp.local-data.7`. Startup checks the database schema before writes. Restore also validates the backup contents. There is no conversion or partial import. If the database is incompatible, [keep it intact and use a new folder](#database-format-mismatch). See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for backup scope and card retention. Card results can grow the database after input expires. Reset and restore remove those results along with other local data.
+Version 0.11.1 accepts only `sui-mcp.local-data.7`. Startup checks the database schema before writes. Restore also validates the backup contents. There is no conversion or partial import. If the database is incompatible, [keep it intact and use a new folder](#database-format-mismatch). See [Local DB Architecture](LOCAL_DB_ARCHITECTURE.md) for backup scope and card retention. Card results can grow the database after input expires. Reset and restore remove those results along with other local data.
 
 ## Local Settings
 
@@ -1040,7 +1079,7 @@ If the user supplied a specific Sui address for `read_summarize_wallet_assets` o
 
 A 404 means the requested package or version could not be retrieved from the
 selected registry. Confirm the exact name and version, for example with
-`npm view @zktx.io/sui-mcp@0.11.0 version --registry=https://registry.npmjs.org`.
+`npm view @zktx.io/sui-mcp@0.11.1 version --registry=https://registry.npmjs.org`.
 A new version may not have been published or become visible yet; a mistyped name
 or an alternate/private registry can also explain the response. Check the
 publication result and registry configuration before retrying. Do not assume

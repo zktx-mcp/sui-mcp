@@ -76,6 +76,10 @@ describe("documentation responsibility boundaries", () => {
         "Answer playbook: user-question flows, tool selection, and response wording boundaries."
       ],
       [
+        "suimcp://docs/workspace",
+        "Install or update the shared Predict simulation workspace and manage personal strategy skills."
+      ],
+      [
         "suimcp://protocols/deepbook-v3",
         "Protocol reference only; use MCP tool responses and read_list_supported_protocols for current support."
       ],
@@ -108,6 +112,7 @@ describe("documentation responsibility boundaries", () => {
       "docs/MCP_SETUP.md",
       "docs/MCP_TOOLS.md",
       "docs/AGENT_BEHAVIOR.md",
+      "docs/WORKSPACE.md",
       "docs/WALLET_CONNECTION.md",
       "docs/TRANSACTION_ACTIVITY_LOG.md",
       "docs/SIGNABLE_ADAPTER_CONTRACT.md",

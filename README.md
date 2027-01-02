@@ -8,10 +8,10 @@ Use [Node.js 24 with npm](https://nodejs.org/en/download) and an app that can ru
 
 **Already using Sui MCP?** Keep your data and backups. Upgrading from Sui MCP 0.10.x on npm requires a new folder. [Follow the update steps before installing](docs/MCP_SETUP.md#updating-an-existing-sui-mcp-installation).
 
-1. Run `npm view @zktx.io/sui-mcp@0.11.0 version` in a terminal. If it returns `0.11.0`, install the scoped package below. Otherwise [check availability](docs/MCP_SETUP.md#npm-command-returns-404) before proceeding. The unscoped package belongs to another project.
+1. Run `npm view @zktx.io/sui-mcp@0.11.1 version` in a terminal. If it returns `0.11.1`, install the scoped package below. Otherwise [check availability](docs/MCP_SETUP.md#npm-command-returns-404) before proceeding. The unscoped package belongs to another project.
 
    ```sh
-   npm install -g @zktx.io/sui-mcp@0.11.0
+   npm install -g @zktx.io/sui-mcp@0.11.1
    ```
 
 2. Add a local **stdio** server in your app. Set both name and command to `sui-mcp`. Leave arguments and environment empty for a new installation. [Codex](docs/MCP_SETUP.md#codex) · [Claude Desktop](docs/MCP_SETUP.md#claude-desktop) · [Claude Code](docs/MCP_SETUP.md#claude-code) · [Cursor](docs/MCP_SETUP.md#cursor) · [Antigravity](docs/MCP_SETUP.md#antigravity-app)
@@ -20,13 +20,14 @@ Use [Node.js 24 with npm](https://nodejs.org/en/download) and an app that can ru
 
    > Show the Sui MCP package, server name, version and network. Is the DeepBook Predict market tool registered? Which USDC trading pairs are in the DeepBook pool list?
 
-Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.11.0` and `mainnet` from `read_get_server_status`, with `read_get_deepbook_predict` in `implementedTools`. The pairs come from the built-in list via `read_list_deepbook_pools`. Live prices require a separate read. [Troubleshooting](docs/MCP_SETUP.md#troubleshooting)
+Expect `@zktx.io/sui-mcp`, `sui-mcp`, `0.11.1` and `mainnet` from `read_get_server_status`, with `read_get_deepbook_predict` in `implementedTools`. The pairs come from the built-in list via `read_list_deepbook_pools`. Live prices require a separate read. [Troubleshooting](docs/MCP_SETUP.md#troubleshooting)
 
 ## Try it
 
 - Ask which coins a public Sui address holds or whether its supported stablecoins could cover a payment. No payment is sent.
 - Ask for the DeepBook SUI/USDC mid price. For a chart, use an app with MCP Apps support. These apps can also show balances in an Account card and receipt facts by transaction ID (digest) in an internal Receipt card.
 - Ask about the current one-minute BTC/USD market on [DeepBook Predict](docs/MCP_SETUP.md#deepbook-predict). You can play with virtual USDC without a wallet. Virtual games last only for the MCP session and never place real orders.
+- To reuse your own simulation strategies, open a folder in Codex or Claude Code and ask the agent to [set up a Predict workspace](docs/MCP_SETUP.md#predict-simulation-workspace). Both apps can use the same files. No strategy is included.
 - To review a swap, [connect a wallet](docs/MCP_SETUP.md#3-optionally-connect-your-wallet-for-asset-reads) and ask to review 10 SUI for USDC with 0.5% maximum slippage. Check the account, spend, minimum output, fees and gas. You can stop here.
 
 **Transactions use real funds.** Only choose **Request wallet approval** if you intend to proceed. Approve each exact transaction in your wallet. The backend verifies the transaction and signer before submitting once. The assistant and card never receive executable transaction bytes or signatures. If a submission reply is lost, Sui MCP checks the same transaction on Sui mainnet. Check the independently verified chain result before acting. Never resend to resolve uncertainty.
@@ -57,6 +58,7 @@ Runtime-facing MCP resources currently include these files from the running inst
 - `docs/MCP_SETUP.md`: Setup guide: installation, MCP client connection, first-use flow, settings, and troubleshooting.
 - `docs/MCP_TOOLS.md`: API reference: tool contracts, response fields, statuses, follow-up fields, and output boundaries.
 - `docs/AGENT_BEHAVIOR.md`: Answer playbook: user-question flows, tool selection, and response wording boundaries.
+- `docs/WORKSPACE.md`: Install or update the shared Predict simulation workspace and manage personal strategy skills.
 - `docs/WALLET_CONNECTION.md`: Wallet connection reference: active read context, private SDK ownership and user-approved transaction requests.
 - `protocols/deepbook-v3.md`: Protocol reference only; use MCP tool responses and read_list_supported_protocols for current support.
 - `protocols/deepbook-margin.md`: Protocol reference only; no margin MCP read tools or signable actions are exposed in this release.

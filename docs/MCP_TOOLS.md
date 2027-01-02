@@ -2375,6 +2375,7 @@ permissions and display facts. Clients must use the returned URI/key values.
 | `suimcp://docs/mcp-tools` | API reference: tool contracts, response fields, statuses, follow-up fields, and output boundaries. |
 | `suimcp://docs/wallet-connection` | Wallet connection reference: active read context, private SDK ownership and user-approved transaction requests. |
 | `suimcp://docs/agent-behavior` | Answer playbook: user-question flows, tool selection, and response wording boundaries. |
+| `suimcp://docs/workspace` | Install or update the shared Predict simulation workspace and manage personal strategy skills. |
 | `suimcp://protocols/deepbook-v3` | Protocol reference only; use MCP tool responses and `read_list_supported_protocols` for current support. |
 | `suimcp://protocols/deepbook-margin` | Protocol reference only; no margin MCP read tools or signable actions are exposed in this release. |
 
@@ -2384,7 +2385,7 @@ Protocol resources are not runtime registries, supported-protocol lists, live li
 
 MCP resources are runtime-facing references that connected AI clients can read.
 
-They are different from contributor-only documents such as `AGENTS.md`, `PRODUCT.md`, implementation architecture notes, utility indexes, and ignored local planning notes.
+The source repository's contributor-only documents such as `AGENTS.md`, `PRODUCT.md`, implementation architecture notes, utility indexes, and ignored local planning notes are separate. The workspace resource supplies a project orientation section for the user's own `AGENTS.md`.
 
 If an answer behavior must affect AI clients, it belongs in server instructions, an MCP resource, an MCP prompt, schemas, or returned evidence fields, with tests.
 
